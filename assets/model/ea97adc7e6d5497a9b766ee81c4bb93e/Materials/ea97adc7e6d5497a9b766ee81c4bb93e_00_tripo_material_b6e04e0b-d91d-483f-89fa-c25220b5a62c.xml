@@ -1,0 +1,9 @@
+<?xml version="1.0"?>
+<material>
+	<technique name="Techniques/PBR/PBRDiffNormal.xml" quality="0" loddistance="0" />
+	<texture unit="diffuse" name="uuid://B8oXoYjXlx5US8hS72qsntlW" />
+	<texture unit="normal" name="uuid://HrVKwWDmBt9Z815P-bFOosIS" />
+	<parameter name="MatDiffColor" value="1 1 1 1" />
+	<parameter name="Metallic" value="0.08" />
+	<parameter name="Roughness" value="0.55" />
+</material>

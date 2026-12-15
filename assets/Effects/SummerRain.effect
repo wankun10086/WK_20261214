@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ParticleSystem version="2" useFixedRelativeBoundingBox="true">
+    <FixedRelativeBoundingBox min="-9.0 -7.5 -9.0" max="9.0 1.5 9.0"/>
+    <Emitter emitterName="SummerRain">
+        <Required material="Effects/Materials/RainStreak.material" screenAlignment="Velocity"
+                  useLocalSpace="false" emitterDuration="1" emitterLoops="0"
+                  killOnDeactivate="true" useMaxDrawCount="true" maxDrawCount="120"/>
+        <Spawn>
+            <Rate type="Constant" constant="185"/>
+        </Spawn>
+        <Modules>
+            <Module type="Lifetime">
+                <Lifetime type="Uniform" min="0.52" max="0.68"/>
+            </Module>
+            <Module type="Size">
+                <StartSize type="Uniform" min="0.055 1.05 0.01" max="0.085 1.55 0.01"/>
+            </Module>
+            <Module type="Location">
+                <StartLocation type="Uniform" min="-7.5 -0.6 -7.5" max="7.5 0.6 7.5"/>
+            </Module>
+            <Module type="Velocity">
+                <StartVelocity type="Uniform" min="1.4 -13.0 0.5" max="2.4 -10.0 1.1"/>
+            </Module>
+            <Module type="ColorOverLife">
+                <ColorOverLife type="Constant" constant="1.45 1.65 1.95"/>
+                <AlphaOverLife type="ConstantCurve">
+                    <Point inVal="0" outVal="0"/>
+                    <Point inVal="0.12" outVal="0.90"/>
+                    <Point inVal="0.82" outVal="0.82"/>
+                    <Point inVal="1" outVal="0"/>
+                </AlphaOverLife>
+            </Module>
+        </Modules>
+    </Emitter>
+</ParticleSystem>

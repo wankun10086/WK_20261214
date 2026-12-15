@@ -1,0 +1,1809 @@
+-- ============================================================================
+-- scripts/gameplay/StartupGameplay3D.lua
+-- 3D 创业全链路 + 2015->2018 跨年实景变身 + 全局 WorldOverlay 标记驱动控制器：
+--   - MQ_08：跨过十字路口到极光咖啡馆 (+13.5,-4) 与周子杰签纸巾 BP（轻切 dialogue 视角 + 极简气泡）
+--   - MQ_09：走进无顶矮墙孵化楼 101 (+20,10) 自动平滑切 office_build 45° 俯视建造视角 ->
+--            踩槽 1 发光圈 (+16,7.5) 花 ¥8,000 建创始双屏工位与白板 -> 周子杰坐下冒 [Bug] 气泡 ->
+--            走近拍肩一键排障，最小原型 v0.1 跑通入账 +¥2,500
+--   - MQ_10：点亮 A 区南门纪念碑 (-9.5,-12.5) 跨年光柱 -> 踩圈触发 4 秒 3D 俯瞰运镜 era_flyover ->
+--            一帧切换 Era_2018_ShortVideo（彩车/补光灯）+ 探店博主阿柒登场 + 通知 UI 弹跨年横幅
+--   - 附加：孵化楼槽 2-4 扩展建造、SQ_04 招募 1 号员工陈小满、以及统一同步 NPC 头顶 !/?/急 标与 3D 导航箭头
+-- 通过解耦回调表驱动 WorldOverlay / MinimalHUD / ContextModal，不耦合具体 UI 控件内部
+-- ============================================================================
+
+local GameState = require("core.GameState")
+local QuestManager = require("core.QuestManager")
+local StartupService = require("core.StartupService")
+local EraChoiceService = require("core.EraChoiceService")
+local TimeCycleManager = require("core.TimeCycleManager")
+local WorldLayout = require("data.world_layout")
+local NpcsData = require("data.npcs_m0")
+
+local OFFICE_BOUNDS = {
+    minX = 13.25,
+    maxX = 26.8,
+    minZ = 4.2,
+    maxZ = 15.8,
+}
+
+local FLYOVER_DURATION = 4.0
+local FLYOVER_SWAP_AT = 1.8
+local DIALOGUE_CAM_DURATION = 2.4
+local MARKER_SYNC_INTERVAL = 0.16
+local COFFEE_PRICE = 18.0
+local COFFEE_STAMINA = 30.0
+local VISUAL_BUBBLE_DIST_SQ = 28.0 * 28.0
+local REGRET_IDS = { "REGRET_01", "REGRET_02", "REGRET_03", "REGRET_04", "REGRET_05" }
+
+---@class StartupGameplayUIBridge
+---@field setMarker? fun(key: string, opts: table)
+---@field removeMarker? fun(key: string)
+---@field setBubble? fun(key: string, opts: table)
+---@field removeBubble? fun(key: string)
+---@field spawnFloatText? fun(pos: Vector3|table, text: string, tone?: string, duration?: number, staticHold?: boolean)
+---@field showNotice? fun(text: string, duration?: number)
+---@field showEraBanner? fun(eraInfo: table, onContinue?: fun())
+---@field onChapter1WrapUp? fun(info?: table)
+---@field onFinale2035? fun(info?: table)
+---@field onEraFlyoverChanged? fun(active: boolean)
+---@field onStateChanged? fun(reason: string)
+---@field openStartupDashboard? fun()
+---@field openTermSheetModal? fun()
+---@field openBankruptcyModal? fun()
+---@field openEraChoice? fun(eraKey: string, cfg: table, onChosen?: fun(opt: table))
+
+---@class StartupGameplayContext
+---@field state table
+---@field street table
+---@field atmosphere table
+---@field player table
+---@field npcs table
+---@field vfx table
+---@field guide table
+---@field interaction table
+---@field ui? StartupGameplayUIBridge
+---@field overlay? table
+---@field hud? table
+---@field modal? table
+
+---@class StartupGameplay3DInstance
+---@field state_ table
+---@field street_ table
+---@field atmosphere_ table
+---@field player_ table
+---@field npcs_ table
+---@field vfx_ table
+---@field guide_ table
+---@field interaction_ table
+---@field ui_ StartupGameplayUIBridge
+---@field inOfficeBounds_ boolean
+---@field dialogueCamTimer_ number
+---@field bugBubbleDelay_ number
+---@field bugBubbleShown_ boolean
+---@field flyoverActive_ boolean
+---@field flyoverElapsed_ number
+---@field flyoverSwapped_ boolean
+---@field pendingEraYear_ integer
+---@field lastEraTrans_ table|nil
+---@field markerSyncTimer_ number
+---@field activeNpcMarkerKeys_ table<string, boolean>
+---@field lastBeaconSig_ string
+local StartupGameplay3DInstance = {}
+StartupGameplay3DInstance.__index = StartupGameplay3DInstance
+
+---@class StartupGameplay3D
+local StartupGameplay3D = {}
+
+--- 安全触发短震动（桌面/无 SDK 兜底）
+---@param style? "light"|"medium"|"heavy"
+local function safeVibrate(style)
+    pcall(function()
+        if sdk ~= nil and sdk.VibrateShort ~= nil then
+            sdk:VibrateShort(style or "light")
+        end
+    end)
+end
+
+--- 读取地标坐标
+---@param key string
+---@param fx number
+---@param fz number
+---@return Vector3
+local function getPointVec3(key, fx, fz)
+    local pt = WorldLayout.GetPoint(key)
+    if pt ~= nil then
+        return Vector3(pt.x, pt.y or 0.0, pt.z)
+    end
+    return Vector3(fx, 0.0, fz)
+end
+
+--- 读取 NPC 预置气泡文案
+---@param npcId string
+---@param key string
+---@param fallback string
+---@return string
+local function getNpcBubble(npcId, key, fallback)
+    local byId = NpcsData.npcs_by_id --[[@as table<string, table>|nil]]
+    local npc = byId and byId[npcId] or nil
+    if npc ~= nil and type(npc.bubbles) == "table" and type(npc.bubbles[key]) == "string" then
+        return npc.bubbles[key]
+    end
+    return fallback
+end
+
+--- 读取 NPC 预置坐标（支持 pos / alt_pos，与 npcs_m0.lua 安全外移坐标实时同步）
+---@param npcId string
+---@param useAlt? boolean
+---@param fallbackX number
+---@param fallbackZ number
+---@return Vector3
+local function getNpcDataPos(npcId, useAlt, fallbackX, fallbackZ)
+    local byId = NpcsData.npcs_by_id --[[@as table<string, table>|nil]]
+    local npc = byId and byId[npcId] or nil
+    if npc ~= nil then
+        local src = (useAlt and type(npc.alt_pos) == "table") and npc.alt_pos or npc.pos
+        if type(src) == "table" then
+            local x = tonumber(src.x or src[1]) or fallbackX
+            local y = tonumber(src.y or src[2]) or 0.0
+            local z = tonumber(src.z or src[3]) or fallbackZ
+            return Vector3(x, y, z)
+        end
+    end
+    return Vector3(fallbackX, 0.0, fallbackZ)
+end
+
+--- 同步 3D 荣誉挂件（SQ_01 合规小红旗 + 南门纪念碑 5 块遗憾铭牌）
+---@param street table|nil
+---@param st table
+local function syncHonorProps(street, st)
+    if street == nil then
+        return
+    end
+    if type(street.SetRedFlagVisible) == "function" then
+        local sq01Done = QuestManager.IsCompleted(st, "SQ_01") or (st.stall ~= nil and st.stall.has_red_flag == true)
+        street:SetRedFlagVisible(sq01Done)
+    end
+    if type(street.SetRegretPlaqueVisible) == "function" then
+        local regProfile = st.profile and st.profile.regret or nil
+        for i = 1, #REGRET_IDS do
+            local rid = REGRET_IDS[i]
+            local fulfilled = QuestManager.IsCompleted(st, rid)
+                or (regProfile ~= nil and regProfile.id == rid and regProfile.fulfilled == true)
+            street:SetRegretPlaqueVisible(rid, fulfilled)
+        end
+    end
+end
+
+--- 水平距离平方
+---@param a Vector3|nil
+---@param b Vector3|nil
+---@return number
+local function distSqXZ(a, b)
+    if a == nil or b == nil then
+        return 1e9
+    end
+    local dx = a.x - b.x
+    local dz = a.z - b.z
+    return dx * dx + dz * dz
+end
+
+--- 查询当前活跃主线对应的南门纪念碑跨年目标年份（2018/2020/2023/2030/2035）
+---@param st table
+---@return { year: integer, label: string, sub: string, headline: string, subtitle: string, milestone: string }|nil
+local function getMonumentEraTarget(st)
+    if type(st) ~= "table" then
+        return nil
+    end
+    local curYear = math.floor(GameState.SafeNum(st.year, 2015))
+    if QuestManager.IsActive(st, "MQ_10") and curYear < 2018 then
+        return {
+            year = 2018,
+            label = "迈入2018新纪元",
+            sub = "踩光柱迈入2018短视频纪元",
+            headline = "2018 · 30秒上热门 · 彩车满街",
+            subtitle = "2015 里程碑已刻入南门纪念碑 · 探店博主阿柒携补光灯登场！",
+            milestone = "烤冷面首夜爆单 + 孵化楼 101 原型跑通",
+        }
+    elseif QuestManager.IsActive(st, "MQ_02_03") and curYear < 2020 then
+        return {
+            year = 2020,
+            label = "迈入2020韧性年",
+            sub = "踩光柱迈入2020韧性年代",
+            headline = "2020 · 韧性年代 · 烟火微光长明",
+            subtitle = "社区团购自提点与新能源充电桩落成 · 去找老陈对接暖心保供！",
+            milestone = "扛过短视频流量潮 · 守住街头实体基本盘",
+        }
+    elseif QuestManager.IsActive(st, "MQ_03_02") and curYear < 2023 then
+        return {
+            year = 2023,
+            label = "迈入2023AI纪元",
+            sub = "踩光柱迈入2023AI重启纪元",
+            headline = "2023 · AI 纪元 · 一人公司开启",
+            subtitle = "灵犀 AI 智创港全息柱点亮 · 可去孵化楼踩槽 4 一键转型一人公司！",
+            milestone = "社区保供历练完成 · 迎来 AI 算力平权新风口",
+        }
+    elseif QuestManager.IsActive(st, "MQ_04_02") and curYear < 2030 then
+        return {
+            year = 2030,
+            label = "迈入2030近未来",
+            sub = "踩光柱迈入2030智慧街区",
+            headline = "2030 · 近未来 · 还没发生的明天",
+            subtitle = "无人机配送坪与智慧光弧门廊落成 · 去南门找苏念共叙十五载青春！",
+            milestone = "灵犀 AI 一人公司步入正轨 · 跨入近未来十年",
+        }
+    elseif QuestManager.IsActive(st, "MQ_05_02") and curYear < 2035 then
+        return {
+            year = 2035,
+            label = "开启2035廿载盛典",
+            sub = "踩光柱开启2035毕业20周年终局",
+            headline = "2035 · 毕业20周年 · 廿载重逢盛典",
+            subtitle = "二十年平行人生尘埃落定 · 南门纪念碑金环点亮，点击生成终局档案！",
+            milestone = "2015→2035 二十周年全时代征程圆满达成",
+        }
+    end
+    return nil
+end
+
+--- 构建解耦 UI 回调桥（同时兼容直接传入 overlay/hud/modal 实例）
+---@param ctx StartupGameplayContext
+---@return StartupGameplayUIBridge
+local function buildUiBridge(ctx)
+    local ui = {}
+    local raw = ctx.ui or {}
+    local overlay = ctx.overlay
+    local hud = ctx.hud
+    local modal = ctx.modal
+
+    ui.setMarker = raw.setMarker or (overlay and function(key, opts) overlay:SetMarker(key, opts) end)
+    ui.removeMarker = raw.removeMarker or (overlay and function(key) overlay:RemoveMarker(key) end)
+    ui.setBubble = raw.setBubble or (overlay and function(key, opts) overlay:SetBubble(key, opts) end)
+    ui.removeBubble = raw.removeBubble or (overlay and function(key) overlay:RemoveBubble(key) end)
+    ui.spawnFloatText = raw.spawnFloatText or (overlay and function(pos, text, tone, dur, staticHold)
+        overlay:SpawnFloatText(pos, text, tone, dur, staticHold)
+    end)
+    ui.showNotice = raw.showNotice or (hud and function(text, dur) hud:ShowNotice(text, dur) end)
+    ui.showEraBanner = raw.showEraBanner or (modal and function(info, onContinue)
+        modal:ShowEraBanner(info, onContinue)
+    end)
+    ui.onChapter1WrapUp = raw.onChapter1WrapUp
+    ui.onFinale2035 = raw.onFinale2035
+    ui.onEraFlyoverChanged = raw.onEraFlyoverChanged
+    ui.onStateChanged = raw.onStateChanged
+    ui.openStartupDashboard = raw.openStartupDashboard
+    ui.openTermSheetModal = raw.openTermSheetModal
+    ui.openBankruptcyModal = raw.openBankruptcyModal
+    ui.openEraChoice = raw.openEraChoice or (modal and function(eraKey, cfg, onChosen)
+        modal:ShowEraChoice(cfg, function(opt)
+            if type(onChosen) == "function" then
+                onChosen(opt)
+            end
+        end)
+    end)
+    return ui
+end
+
+--- 创建 3D 创业与跨年控制器
+---@param ctx StartupGameplayContext
+---@return StartupGameplay3DInstance
+function StartupGameplay3D.Create(ctx)
+    local self = setmetatable({}, StartupGameplay3DInstance)
+    self.state_ = ctx.state
+    self.street_ = ctx.street
+    self.atmosphere_ = ctx.atmosphere
+    self.player_ = ctx.player
+    self.npcs_ = ctx.npcs
+    self.vfx_ = ctx.vfx
+    self.guide_ = ctx.guide
+    self.interaction_ = ctx.interaction
+    self.ui_ = buildUiBridge(ctx)
+
+    self.inOfficeBounds_ = false
+    self.dialogueCamTimer_ = 0.0
+    self.bugBubbleDelay_ = 0.0
+    self.bugBubbleShown_ = false
+    self.flyoverActive_ = false
+    self.flyoverElapsed_ = 0.0
+    self.flyoverSwapped_ = false
+    self.pendingEraYear_ = 2018
+    self.lastEraTrans_ = nil
+    self.markerSyncTimer_ = MARKER_SYNC_INTERVAL
+    self.activeNpcMarkerKeys_ = {}
+    self.lastBeaconSig_ = ""
+
+    self:_registerRings()
+    self:_registerPoints()
+    self:SyncFromState()
+    return self
+end
+
+--- 更新 UI 回调桥
+---@param uiBridge StartupGameplayUIBridge
+function StartupGameplay3DInstance:SetUIBridge(uiBridge)
+    self.ui_ = uiBridge or {}
+end
+
+function StartupGameplay3DInstance:_marker(key, pos, kind, symbol, yOffset)
+    if self.ui_.setMarker ~= nil and pos ~= nil then
+        self.ui_.setMarker(key, {
+            pos = pos,
+            kind = kind,
+            symbol = symbol,
+            yOffset = yOffset or 0.0,
+        })
+    end
+end
+
+function StartupGameplay3DInstance:_removeMarker(key)
+    if self.ui_.removeMarker ~= nil then
+        self.ui_.removeMarker(key)
+    end
+end
+
+function StartupGameplay3DInstance:_bubble(key, pos, text, tag, tone, duration, progress, yOffset)
+    if self.ui_.setBubble ~= nil and pos ~= nil then
+        self.ui_.setBubble(key, {
+            pos = pos,
+            text = text,
+            tag = tag,
+            tone = tone,
+            duration = duration,
+            progress = progress,
+            yOffset = yOffset or 0.0,
+        })
+    end
+end
+
+function StartupGameplay3DInstance:_removeBubble(key)
+    if self.ui_.removeBubble ~= nil then
+        self.ui_.removeBubble(key)
+    end
+end
+
+function StartupGameplay3DInstance:_floatText(pos, text, tone, duration)
+    if self.ui_.spawnFloatText ~= nil and pos ~= nil then
+        self.ui_.spawnFloatText(pos, text, tone or "gold", duration or 1.1, false)
+    end
+end
+
+function StartupGameplay3DInstance:_notice(text, duration)
+    if self.ui_.showNotice ~= nil then
+        self.ui_.showNotice(text, duration or 3.4)
+    end
+end
+
+function StartupGameplay3DInstance:_notifyChanged(reason)
+    if self.ui_.onStateChanged ~= nil then
+        self.ui_.onStateChanged(reason or "startup")
+    end
+end
+
+--- 切入短暂对话轻特写
+---@param lookX number
+---@param lookZ number
+function StartupGameplay3DInstance:_enterBriefDialogue(lookX, lookZ)
+    if self.player_ ~= nil and not self.flyoverActive_ then
+        self.player_:LookAtPoint(lookX, lookZ)
+        local curMode = self.player_:GetCameraMode()
+        if curMode ~= "office_build" and curMode ~= "era_flyover" then
+            self.player_:SetCameraMode("dialogue")
+            self.dialogueCamTimer_ = DIALOGUE_CAM_DURATION
+        end
+    end
+end
+
+--- 注册创业与跨年地面发光圈
+function StartupGameplay3DInstance:_registerRings()
+    if self.guide_ == nil then
+        return
+    end
+    self.guide_:RegisterRing("ring_office_slot1", getPointVec3("office_slot_1", 16.0, 7.5), 1.85, "cyan", true)
+    self.guide_:RegisterRing("ring_office_slot2", getPointVec3("office_slot_2", 23.5, 7.5), 1.75, "cyan", false)
+    self.guide_:RegisterRing("ring_office_slot3", getPointVec3("office_slot_3", 16.0, 13.0), 1.75, "cyan", false)
+    self.guide_:RegisterRing("ring_office_slot4", getPointVec3("office_slot_4", 23.5, 13.0), 1.85, "era", false)
+    self.guide_:RegisterRing("ring_office_bug", getPointVec3("office_slot_1", 16.0, 7.5), 1.7, "urgent", false)
+    -- 纪念碑底座 3.2m×3.2m（对角半宽 2.26m），跨年光圈扩至 2.65m 完整环绕外沿不被遮挡
+    self.guide_:RegisterRing("ring_monument_era", getPointVec3("monument", -9.5, -12.5), 2.65, "era", true)
+end
+
+--- 注册创业/咖啡馆/纪念碑/2018 交互点
+function StartupGameplay3DInstance:_registerPoints()
+    local inter = self.interaction_
+    if inter == nil then
+        return
+    end
+
+    -- 1. 周子杰 (MQ_08 咖啡馆签纸巾 BP + MQ_09 办公室拍肩排障)
+    inter:RegisterPoint({
+        id = "npc:zhou_zijie",
+        interactId = "npc:zhou_zijie",
+        getPos = function()
+            local n = self.npcs_ and self.npcs_:GetNpcNode("zhou_zijie")
+            if n ~= nil then
+                return n.position
+            end
+            local atOffice = self.state_.buildings.office_rented == true
+            return getNpcDataPos("zhou_zijie", atOffice, atOffice and 16.0 or 13.5, atOffice and 8.5 or -4.0)
+        end,
+        radius = 2.6,
+        mode = "prompt",
+        priority = 27,
+        getActionKind = function()
+            if self.state_.buildings.office_rented and self.state_.buildings.office_bug_active then
+                return "bug"
+            end
+            return "talk"
+        end,
+        getLabel = function()
+            if self.state_.buildings.office_rented and self.state_.buildings.office_bug_active then
+                return "拍肩一起排障"
+            elseif self.state_.buildings.office_rented and not self.state_.startup.bankrupt_sealed then
+                return "管理创业公司"
+            elseif QuestManager.IsActive(self.state_, "MQ_08") then
+                return "与周子杰签BP"
+            end
+            return "找周子杰聊聊"
+        end,
+        getSubLabel = function()
+            if self.state_.buildings.office_rented and self.state_.buildings.office_bug_active then
+                if not self.state_.buildings.office_prototype_done then
+                    return "原型v0.1 · +¥2,500"
+                end
+                return "PMF+8% · +¥500"
+            elseif self.state_.buildings.office_rented and not self.state_.startup.bankrupt_sealed then
+                return "查看跑道 / 4槽扩建 / 融资双轨"
+            elseif QuestManager.IsActive(self.state_, "MQ_08") then
+                return "极光咖啡馆签下纸巾计划书"
+            end
+            return "技术室友 / 联合创始人"
+        end,
+        landmarkName = "周子杰",
+        landmarkDesc = "技术室友，在极光咖啡馆等你共创产品。",
+        onTrigger = function()
+            self:_onTalkZhouZijie()
+        end,
+    })
+
+    -- 2. 极光咖啡馆露天吧台北端 (移至 (14.8, 0, -1.2)，距周子杰 3.09m 避开建筑与吧台碰撞盒)
+    inter:RegisterPoint({
+        id = "LM_C1_patio",
+        interactId = "LM_C1_patio",
+        pos = Vector3(14.8, 0.0, -1.2),
+        radius = 2.2,
+        mode = "prompt",
+        priority = 16,
+        actionKind = "interact",
+        getLabel = function()
+            if QuestManager.IsActive(self.state_, "MQ_08") then
+                return "签下纸巾BP"
+            end
+            return "来杯手冲咖啡"
+        end,
+        getSubLabel = function()
+            if QuestManager.IsActive(self.state_, "MQ_08") then
+                return "与周子杰开启创业第一步"
+            end
+            if not QuestManager.IsCompleted(self.state_, "MQ_03") then
+                return "先完成夜市首采再来歇脚"
+            end
+            local curSta = tonumber(self.state_.resources.stamina) or 0.0
+            local maxSta = tonumber(self.state_.resources.stamina_max) or 100.0
+            if curSta >= maxSta - 0.01 then
+                return "体力已满 · 无需消费"
+            end
+            return string.format("花费 ¥%d · 恢复体力 +%d", math.floor(COFFEE_PRICE), math.floor(COFFEE_STAMINA))
+        end,
+        landmarkName = "极光咖啡馆",
+        landmarkDesc = "喝咖啡回体力，也是创业梦想的起点。",
+        onTrigger = function()
+            self:_onInteractCafePatio()
+        end,
+    })
+
+    -- 3. 天使投资人顾明川（原型跑通后开放路演 Term Sheet 3 选 1）
+    inter:RegisterPoint({
+        id = "npc:gu_mingchuan",
+        interactId = "npc:gu_mingchuan",
+        getPos = function()
+            local n = self.npcs_ and self.npcs_:GetNpcNode("gu_mingchuan")
+            return n and n.position or getNpcDataPos("gu_mingchuan", false, 22.6, -8.5)
+        end,
+        radius = 2.6,
+        mode = "prompt",
+        priority = 17,
+        actionKind = "talk",
+        getLabel = function()
+            if self.state_.buildings.office_prototype_done and not self.state_.startup.bankrupt_sealed then
+                return "路演洽谈融资"
+            end
+            return "拜访顾明川"
+        end,
+        getSubLabel = function()
+            if self.state_.buildings.office_prototype_done and not self.state_.startup.bankrupt_sealed then
+                return "天使轮 / A 轮 Term Sheet 3 选 1"
+            end
+            return "极光咖啡馆天使投资人"
+        end,
+        onTrigger = function()
+            self:_onTalkGuMingchuan()
+        end,
+    })
+
+    -- 3b. 破产查封门牌交互点（仅 bankrupt_sealed 时启用，东山再起）
+    inter:RegisterPoint({
+        id = "office_bankrupt_seal",
+        interactId = "office_bankrupt_seal",
+        pos = Vector3(13.0, 0.0, 9.0),
+        radius = 2.6,
+        mode = "prompt",
+        priority = 36,
+        actionKind = "interact",
+        label = "查封门牌·东山再起",
+        getSubLabel = function()
+            local debt = GameState.SafeNum(self.state_.debt_and_buffs and self.state_.debt_and_buffs.personal_debt, 0.0)
+            if debt > 0.5 then
+                return string.format("待还 %s · 查看夜市翻身", GameState.FormatMoney(debt))
+            end
+            return "债务已清零 · 花 ¥8,000 撕封条重启"
+        end,
+        enabled = false,
+        onTrigger = function()
+            if type(self.ui_.openBankruptcyModal) == "function" then
+                self.ui_.openBankruptcyModal()
+            end
+        end,
+    })
+
+    -- 4. 孵化楼 101 槽 1：租下创始双屏工位与白板 (MQ_09 第一步，-¥8,000)
+    inter:RegisterPoint({
+        id = "office_pad_slot1",
+        interactId = "office_pad_slot1",
+        pos = getPointVec3("office_slot_1", 16.0, 7.5),
+        radius = 2.1,
+        mode = "auto_hold",
+        holdDuration = 1.0,
+        ringId = "ring_office_slot1",
+        priority = 33,
+        actionKind = "build",
+        label = "租孵化楼首工位",
+        getSubLabel = function()
+            local ok, _, cost = StartupService.CanRentOffice(self.state_)
+            if ok then
+                return string.format("花费 %s · 建双屏工位与白板", GameState.FormatMoney(cost))
+            end
+            local need = math.max(0.0, cost - (self.state_.resources.cash or 0.0))
+            return string.format("押金 %s（还差 %s）", GameState.FormatMoney(cost), GameState.FormatMoney(need))
+        end,
+        canAutoTrigger = function()
+            local ok = StartupService.CanRentOffice(self.state_)
+            return ok
+        end,
+        enabled = false,
+        onTrigger = function()
+            self:RentOfficeNow()
+        end,
+    })
+
+    -- 5. 孵化楼 101 周子杰 Bug 气泡拍肩排障点 (MQ_09 第二步，+¥2,500)
+    inter:RegisterPoint({
+        id = "office_bug_zhou",
+        interactId = "office_bug_zhou",
+        getPos = function()
+            local n = self.npcs_ and self.npcs_:GetNpcNode("zhou_zijie")
+            if n ~= nil and self.state_.buildings.office_rented then
+                return n.position
+            end
+            return getNpcDataPos("zhou_zijie", true, 16.0, 8.5)
+        end,
+        radius = 2.7,
+        mode = "prompt",
+        ringId = "ring_office_bug",
+        priority = 38,
+        actionKind = "bug",
+        label = "拍肩一起排障",
+        getSubLabel = function()
+            if not self.state_.buildings.office_prototype_done then
+                return "原型v0.1 · +¥2,500"
+            end
+            return "PMF+8% · +¥500"
+        end,
+        enabled = false,
+        onTrigger = function()
+            self:ResolveOfficeBugNow()
+        end,
+    })
+
+    -- 6. 孵化楼 101 槽 2-4 扩展建造槽（玩家资金充裕或进入 2023 后可直接踩圈建造）
+    local extraSlots = {
+        { idx = 2, id = "office_pad_slot2", pointKey = "office_slot_2", ringId = "ring_office_slot2", label = "建白板咖啡角", fx = 23.5, fz = 7.5 },
+        { idx = 3, id = "office_pad_slot3", pointKey = "office_slot_3", ringId = "ring_office_slot3", label = "建服务器机柜", fx = 16.0, fz = 13.0 },
+        { idx = 4, id = "office_pad_ai_terminal", pointKey = "office_slot_4", ringId = "ring_office_slot4", label = "建灵犀AI终端", fx = 23.5, fz = 13.0 },
+    }
+    for i = 1, #extraSlots do
+        local s = extraSlots[i]
+        local slotIdx = s.idx
+        inter:RegisterPoint({
+            id = s.id,
+            interactId = s.id,
+            pos = getPointVec3(s.pointKey, s.fx, s.fz),
+            radius = 2.0,
+            mode = "auto_hold",
+            holdDuration = 1.0,
+            ringId = s.ringId,
+            priority = 24,
+            actionKind = "build",
+            getLabel = function()
+                if slotIdx == 4 and (self.state_.year or 2015) >= 2023 and StartupService.CanPivotToOPC(self.state_) then
+                    return "转型AI一人公司"
+                end
+                return s.label
+            end,
+            getSubLabel = function()
+                if slotIdx == 4 and (self.state_.year or 2015) >= 2023 and StartupService.CanPivotToOPC(self.state_) then
+                    return "2023 AI风口 · 免费点亮槽4全息舱"
+                end
+                local ok, reason, cost = StartupService.CanBuildSlot(self.state_, slotIdx)
+                if ok then
+                    return string.format("花费 %s 原地建造", GameState.FormatMoney(cost))
+                end
+                return reason
+            end,
+            canAutoTrigger = function()
+                if StartupService.CanBuildSlot(self.state_, slotIdx) then
+                    return true
+                end
+                if slotIdx == 4 and (self.state_.year or 2015) >= 2023 and StartupService.CanPivotToOPC(self.state_) then
+                    return true
+                end
+                return false
+            end,
+            enabled = false,
+            onTrigger = function()
+                self:BuildOfficeSlotNow(slotIdx)
+            end,
+        })
+    end
+
+    -- 7. A 区南门纪念碑跨年光柱 (MQ_10/MQ_02_03/MQ_03_02/MQ_04_02/MQ_05_02 动态目标年份)
+    inter:RegisterPoint({
+        id = "LM_A5_monument",
+        interactId = "LM_A5_monument",
+        pos = getPointVec3("monument", -9.5, -12.5),
+        radius = 2.8,
+        mode = "auto_hold",
+        holdDuration = 1.0,
+        ringId = "ring_monument_era",
+        priority = 35,
+        actionKind = "era",
+        getLabel = function()
+            local t = getMonumentEraTarget(self.state_)
+            return t and t.label or "开启新纪元"
+        end,
+        getSubLabel = function()
+            local t = getMonumentEraTarget(self.state_)
+            return t and t.sub or "踩光柱跨越时代里程碑"
+        end,
+        enabled = false,
+        onTrigger = function()
+            local t = getMonumentEraTarget(self.state_)
+            self:StartEraTransition(t and t.year or 2018)
+        end,
+    })
+
+    -- 8. 2018 探店博主阿柒 (MQ_02_01，巡逻半径放宽至 3.2m 并实时跟随巡逻坐标)
+    inter:RegisterPoint({
+        id = "npc:a_qi",
+        interactId = "npc:a_qi",
+        getPos = function()
+            local n = self.npcs_ and self.npcs_:GetNpcNode("a_qi")
+            return n and n.position or getNpcDataPos("a_qi", true, -13.6, 4.6)
+        end,
+        radius = 3.2,
+        mode = "prompt",
+        priority = 26,
+        actionKind = "talk",
+        label = "与探店博主阿柒对话",
+        subLabel = "2018 抖抖探店爆单挑战",
+        enabled = false,
+        onTrigger = function()
+            self:_onTalkAQi()
+        end,
+    })
+
+    -- 9. D 区支线：1 号员工陈小满 (MQ_09 完成后或 SQ_04 可接后启用) & 星云总监陆志远 (靠近 D 区且可见时启用)
+    inter:RegisterPoint({
+        id = "npc:chen_xiaoman",
+        interactId = "npc:chen_xiaoman",
+        getPos = function()
+            local n = self.npcs_ and self.npcs_:GetNpcNode("chen_xiaoman")
+            if n ~= nil then
+                return n.position
+            end
+            local hired = QuestManager.IsCompleted(self.state_, "SQ_04")
+            return getNpcDataPos("chen_xiaoman", hired, hired and 21.8 or 11.0, hired and 8.4 or 17.3)
+        end,
+        radius = 2.6,
+        mode = "prompt",
+        priority = 22,
+        actionKind = "talk",
+        getLabel = function()
+            local st = QuestManager.GetState(self.state_, "SQ_04")
+            if st == "AVAILABLE" or st == "ACTIVE" then
+                return "招募1号员工陈小满"
+            end
+            return "和陈小满聊聊"
+        end,
+        subLabel = "全能运营客服骨干",
+        enabled = false,
+        onTrigger = function()
+            self:_onTalkChenXiaoman()
+        end,
+    })
+
+    inter:RegisterPoint({
+        id = "npc:lu_zhiyuan",
+        interactId = "npc:lu_zhiyuan",
+        getPos = function()
+            local n = self.npcs_ and self.npcs_:GetNpcNode("lu_zhiyuan")
+            return n and n.position or getNpcDataPos("lu_zhiyuan", false, 0.0, 19.0)
+        end,
+        radius = 2.6,
+        mode = "prompt",
+        priority = 15,
+        actionKind = "talk",
+        label = "与陆志远寒暄",
+        subLabel = "星云科技总监",
+        enabled = false,
+        onTrigger = function()
+            local luNode = self.npcs_ and self.npcs_:GetNpcNode("lu_zhiyuan")
+            if luNode ~= nil then
+                local okEn, isEn = pcall(function() return luNode:IsEnabled() == true end)
+                if okEn and not isEn then
+                    return
+                end
+            end
+            local fallbackPos = getNpcDataPos("lu_zhiyuan", false, 0.0, 19.0) + Vector3(0.0, 2.15, 0.0)
+            local head = (self.npcs_ and self.npcs_:GetNpcHeadWorldPos("lu_zhiyuan")) or fallbackPos
+            self:_bubble("npc_lu_zhiyuan", head, getNpcBubble("lu_zhiyuan", "greeting", "路边小摊也挺热闹，年轻人加油。"), "陆志远", "blue", 3.8)
+        end,
+    })
+end
+
+--- 检查并派发 REGRET_04（跌倒后脱下长衫）逆袭里程碑完成事件
+function StartupGameplay3DInstance:_tryTriggerRegret04()
+    local st = self.state_
+    if not QuestManager.IsActive(st, "REGRET_04") then
+        return
+    end
+    local debtCleared = (st.debt_and_buffs ~= nil and st.debt_and_buffs.debt_cleared == true)
+    local resilienceReady = QuestManager.IsCompleted(st, "MQ_06")
+        and ((st.buildings.stall_level or 0) >= 2)
+        and (st.buildings.office_prototype_done == true)
+    if debtCleared or resilienceReady then
+        local rOut = QuestManager.Notify(st, "earn", "resilience_milestone", 1)
+        self:_handleQuestNotifyResults(rOut)
+    end
+end
+
+--- 同步所有创业/跨年交互点、发光圈与 3D 状态（启动/读档/预设切换后调用）
+function StartupGameplay3DInstance:SyncFromState()
+    local st = self.state_
+    -- 幂等兜底同步已有进度，防止任何旧档或越序路径软锁
+    if type(QuestManager.SyncExistingProgress) == "function" then
+        local syncOut = QuestManager.SyncExistingProgress(st)
+        if type(syncOut) == "table" and syncOut.changed then
+            self:_handleQuestNotifyResults(syncOut)
+        end
+    end
+    self:_tryTriggerRegret04()
+
+    local b = st.buildings
+    local su = st.startup
+    local inter = self.interaction_
+    local guide = self.guide_
+
+    local mq09Active = QuestManager.IsActive(st, "MQ_09")
+    local mq0401Active = QuestManager.IsActive(st, "MQ_04_01")
+    local officeRented = (b.office_rented == true)
+    local isSealed = (su.bankrupt_sealed == true)
+    -- 严格要求 MQ_09 激活后才启用首工位租用圈，杜绝提前租房软锁 MQ_08/MQ_09
+    local canShowSlot1 = (not officeRented) and (not isSealed) and mq09Active
+    local bugActive = officeRented and (not isSealed) and (b.office_bug_active == true)
+    local eraTarget = getMonumentEraTarget(st)
+    local eraReady = (eraTarget ~= nil) and (not self.flyoverActive_)
+    local era2018 = (st.year or 2015) >= 2018
+
+    local sq04State = QuestManager.GetState(st, "SQ_04")
+    local sq04Done = (sq04State == "COMPLETED")
+    local chenEnabled = QuestManager.IsCompleted(st, "MQ_09")
+        or sq04State == "AVAILABLE"
+        or sq04State == "ACTIVE"
+        or sq04Done
+
+    local protoDone = (b.office_prototype_done == true)
+    local showSlot2 = officeRented and protoDone and (not isSealed) and (b.office_slots[2] ~= true) and StartupService.CanBuildSlot(st, 2)
+    local showSlot3 = officeRented and protoDone and (not isSealed) and (b.office_slots[3] ~= true) and StartupService.CanBuildSlot(st, 3)
+    local showSlot4 = ((st.year or 2015) >= 2023)
+        and (not isSealed)
+        and (b.office_slots[4] ~= true)
+        and (
+            (officeRented and protoDone and StartupService.CanBuildSlot(st, 4))
+            or (mq0401Active and StartupService.CanPivotToOPC(st))
+        )
+
+    if inter ~= nil then
+        inter:SetPointEnabled("office_pad_slot1", canShowSlot1)
+        inter:SetPointEnabled("office_bug_zhou", bugActive)
+        inter:SetPointEnabled("office_bankrupt_seal", isSealed)
+        inter:SetPointEnabled("office_pad_slot2", showSlot2)
+        inter:SetPointEnabled("office_pad_slot3", showSlot3)
+        inter:SetPointEnabled("office_pad_ai_terminal", showSlot4)
+        inter:SetPointEnabled("LM_A5_monument", eraReady)
+        inter:SetPointEnabled("npc:a_qi", era2018)
+        inter:SetPointEnabled("npc:chen_xiaoman", chenEnabled)
+    end
+
+    if guide ~= nil then
+        guide:SetRingVisible("ring_office_slot1", canShowSlot1)
+        guide:SetRingVisible("ring_office_bug", bugActive)
+        guide:SetRingVisible("ring_office_slot2", showSlot2)
+        guide:SetRingVisible("ring_office_slot3", showSlot3)
+        guide:SetRingVisible("ring_office_slot4", showSlot4)
+        guide:SetRingVisible("ring_monument_era", eraReady)
+    end
+
+    if self.street_ ~= nil then
+        self.street_:SetEra(st.world.era_year or st.year or 2015)
+        self.street_:SetOfficeRented(officeRented)
+        self.street_:SetOfficeBankruptSeal(isSealed)
+        for slotIdx = 1, 4 do
+            local built = (b.office_slots[slotIdx] == true) or (slotIdx == 1 and officeRented)
+            self.street_:SetOfficeSlotBuilt(slotIdx, built)
+        end
+        self.street_:SetMonumentLit(era2018 or eraReady)
+        syncHonorProps(self.street_, st)
+    end
+
+    if self.npcs_ ~= nil then
+        self.npcs_:SetZhouZijieAtOffice(officeRented and (not isSealed))
+        self.npcs_:SetEra(st.world.era_year or st.year or 2015)
+        if type(self.npcs_.SetChenXiaomanHired) == "function" then
+            self.npcs_:SetChenXiaomanHired(sq04Done)
+        elseif sq04Done then
+            local altP = getNpcDataPos("chen_xiaoman", true, 21.8, 8.4)
+            self.npcs_:SetNpcEnabled("chen_xiaoman", true)
+            self.npcs_:SetNpcPosition("chen_xiaoman", altP.x, altP.z, -90.0)
+        else
+            local homeP = getNpcDataPos("chen_xiaoman", false, 11.0, 17.3)
+            self.npcs_:SetNpcPosition("chen_xiaoman", homeP.x, homeP.z, 180.0)
+        end
+    end
+
+    if self.atmosphere_ ~= nil then
+        self.atmosphere_:SetEraLightTint(st.world.era_year or st.year or 2015)
+        self.atmosphere_:SetOfficeAlert((su.runway_alert == true) and (not isSealed))
+    end
+
+    -- 同步 Bug 气泡状态
+    if not bugActive and self.bugBubbleShown_ then
+        self.bugBubbleShown_ = false
+        self:_removeBubble("office_bug_zhou")
+    end
+
+    self:SyncOverlayAndGuide(self.player_ and self.player_:GetPosition() or nil)
+end
+
+--- MQ_08：在极光咖啡馆与周子杰交谈并签下纸巾 BP（严格要求 MQ_08 激活）
+function StartupGameplay3DInstance:_onTalkZhouZijie()
+    local st = self.state_
+    -- 若已在孵化楼且有活跃 Bug，直接走拍肩排障！
+    if st.buildings.office_rented and st.buildings.office_bug_active then
+        self:ResolveOfficeBugNow()
+        return
+    end
+
+    local atOffice = st.buildings.office_rented == true
+    local fallbackBase = getNpcDataPos("zhou_zijie", atOffice, atOffice and 16.0 or 13.5, atOffice and 8.5 or -4.0)
+    local zhouHead = (self.npcs_ and self.npcs_:GetNpcHeadWorldPos("zhou_zijie")) or (fallbackBase + Vector3(0.0, 2.15, 0.0))
+    self:_enterBriefDialogue(zhouHead.x, zhouHead.z)
+
+    if QuestManager.IsActive(st, "MQ_08") then
+        local ok, msg = StartupService.SignNapkinBP(st)
+        if ok then
+            local out = QuestManager.Notify(st, "talk", "zhou_zijie", 1)
+            if self.vfx_ ~= nil then
+                self.vfx_:PlayQuestComplete()
+            end
+            safeVibrate("light")
+
+            self:_bubble("npc_zhou_zijie", zhouHead, getNpcBubble("zhou_zijie", "greeting", "摊位稳了？来孵化楼一起做产品！"), "周子杰", "blue", 4.8)
+            self:_floatText(zhouHead + Vector3(0.0, 0.3, 0.0), "签下纸巾BP!", "blue", 1.2)
+
+            -- 顺路联动雅座投资人顾明川飘出环境台词
+            local guHead = self.npcs_ and self.npcs_:GetNpcHeadWorldPos("gu_mingchuan")
+            if guHead ~= nil then
+                self:_bubble("npc_gu_mingchuan", guHead, getNpcBubble("gu_mingchuan", "greeting", "好生意很多，我投跑通闭环的。"), "顾明川", "amber", 4.5)
+            end
+
+            self:_notice(msg, 3.8)
+            self:_handleQuestNotifyResults(out)
+            self:SyncFromState()
+            self:_notifyChanged("sign_bp")
+        end
+    elseif st.buildings.office_rented and not st.startup.bankrupt_sealed then
+        self:_bubble("npc_zhou_zijie", zhouHead, getNpcBubble("zhou_zijie", "turnin", "第一版跑通！可以找顾总路演或扩建工位了。"), "周子杰", "green", 3.6)
+        if st.buildings.office_prototype_done and type(self.ui_.openStartupDashboard) == "function" then
+            self.ui_.openStartupDashboard()
+        end
+    elseif st.startup.bp_signed then
+        self:_bubble("npc_zhou_zijie", zhouHead, getNpcBubble("zhou_zijie", "idle", "桌子齐了！今晚我把原型写出来。"), "周子杰", "blue", 3.5)
+    else
+        -- MQ_08 激活前仅友好闲聊，绝不提前签 BP 或解锁孵化楼
+        self:_bubble("npc_zhou_zijie", zhouHead, "先去夜市把小摊做稳，赚够启动资金咱们再签计划书！", "周子杰", "blue", 4.2)
+        self:_notice("周子杰：等摊位升级并配齐帮工后，再来极光咖啡馆谈创业！", 3.0)
+    end
+end
+
+--- 极光咖啡馆露天吧台交互（MQ_03 前禁消费 + 满体力禁扣费，彻底杜绝开局咖啡破产）
+function StartupGameplay3DInstance:_onInteractCafePatio()
+    local st = self.state_
+    if QuestManager.IsActive(st, "MQ_08") then
+        self:_onTalkZhouZijie()
+        return
+    end
+    if not QuestManager.IsCompleted(st, "MQ_03") then
+        self:_notice("先去西边夜市补给点买料支摊，站稳脚跟再来喝咖啡吧！", 2.8)
+        return
+    end
+    local curStamina = tonumber(st.resources.stamina) or 0.0
+    local maxStamina = tonumber(st.resources.stamina_max) or 100.0
+    if curStamina >= maxStamina - 0.01 then
+        self:_notice("体力已经满格啦，省下这杯咖啡钱！", 2.5)
+        return
+    end
+
+    if (st.resources.cash or 0.0) < COFFEE_PRICE then
+        self:_notice("现金不足，手冲咖啡需 ¥18。", 2.5)
+        return
+    end
+    st.resources.cash = st.resources.cash - COFFEE_PRICE
+    st.resources.stamina = GameState.Clamp(curStamina + COFFEE_STAMINA, 0.0, maxStamina)
+    local pos = Vector3(14.8, 0.0, -1.2)
+    if self.vfx_ ~= nil then
+        self.vfx_:PlayUiClick()
+    end
+    self:_floatText(pos + Vector3(0.0, 1.8, 0.0), "-¥18 体力+30", "green", 1.1)
+    self:_notice("喝完极光手冲咖啡，精神抖擞！", 2.4)
+    self:_notifyChanged("drink_coffee")
+end
+
+--- 拜访顾明川（原型跑通后打开 Term Sheet 3 选 1 博弈面板）
+function StartupGameplay3DInstance:_onTalkGuMingchuan()
+    local fallbackHead = getNpcDataPos("gu_mingchuan", false, 22.6, -8.5) + Vector3(0.0, 2.15, 0.0)
+    local head = (self.npcs_ and self.npcs_:GetNpcHeadWorldPos("gu_mingchuan")) or fallbackHead
+    self:_enterBriefDialogue(head.x, head.z)
+    local st = self.state_
+    if st.buildings.office_prototype_done and not st.startup.bankrupt_sealed then
+        self:_bubble("npc_gu_mingchuan", head, getNpcBubble("gu_mingchuan", "quest", "带原型来，给你十五分钟讲清楚。"), "顾明川", "amber", 3.8)
+        if type(self.ui_.openTermSheetModal) == "function" then
+            self.ui_.openTermSheetModal()
+        end
+    else
+        self:_bubble("npc_gu_mingchuan", head, getNpcBubble("gu_mingchuan", "greeting", "好生意很多，我投跑通闭环的。"), "顾明川", "amber", 4.2)
+    end
+end
+
+--- MQ_09 第一步：踩槽 1 花 ¥8,000 租下孵化楼 101 创始双屏工位与需求白板（严格要求 MQ_09 激活）
+---@return boolean ok, string msg
+function StartupGameplay3DInstance:RentOfficeNow()
+    local st = self.state_
+    if not QuestManager.IsActive(st, "MQ_09") then
+        local blockMsg = "请先推进主线至【租下创业首工位】再来租孵化楼 101！"
+        self:_notice(blockMsg, 2.8)
+        return false, blockMsg
+    end
+    local canRent, reason, cost = StartupService.CanRentOffice(st)
+    if not canRent then
+        self:_notice(reason, 2.8)
+        return false, reason
+    end
+
+    local ok, msg = StartupService.RentOffice(st)
+    if not ok then
+        self:_notice(msg, 2.8)
+        return false, msg
+    end
+
+    local slot1Pos = getPointVec3("office_slot_1", 16.0, 7.5)
+    if self.street_ ~= nil then
+        self.street_:SetOfficeRented(true)
+    end
+    if self.npcs_ ~= nil then
+        self.npcs_:SetZhouZijieAtOffice(true)
+    end
+    if self.vfx_ ~= nil then
+        self.vfx_:PlayBuildUpgrade(slot1Pos + Vector3(0.0, 1.0, 0.0))
+        self.vfx_:PlayQuestComplete()
+    end
+    safeVibrate("light")
+
+    self:_floatText(slot1Pos + Vector3(0.0, 2.1, 0.0), "-" .. GameState.FormatMoney(cost), "cost", 1.1)
+    self:_floatText(slot1Pos + Vector3(0.0, 2.6, 0.0), "孵化楼101首工位落成!", "blue", 1.4)
+
+    local zhouHead = self.npcs_ and self.npcs_:GetNpcHeadWorldPos("zhou_zijie") or (slot1Pos + Vector3(0.0, 2.15, 0.0))
+    self:_bubble("npc_zhou_zijie", zhouHead, getNpcBubble("zhou_zijie", "idle", "桌子齐了！今晚我把原型写出来。"), "周子杰", "blue", 1.5)
+    self.bugBubbleDelay_ = 1.35
+    self.bugBubbleShown_ = false
+
+    local out = QuestManager.Notify(st, "build", "office_pad_slot1", 1)
+    self:_handleQuestNotifyResults(out)
+    self:_notice(msg, 3.6)
+    self:SyncFromState()
+    self:_notifyChanged("rent_office")
+    return true, msg
+end
+
+--- MQ_09 第二步及日常：走近拍肩帮周子杰解 Bug（首次跑通原型 v0.1 入账 +¥2,500）
+---@return boolean ok, string msg
+function StartupGameplay3DInstance:ResolveOfficeBugNow()
+    local st = self.state_
+    local ok, msg, detail = StartupService.ResolveOfficeBug(st)
+    if not ok then
+        self:_notice(msg, 2.4)
+        return false, msg
+    end
+
+    local slot1Pos = getPointVec3("office_slot_1", 16.0, 7.5)
+    local zhouHead = self.npcs_ and self.npcs_:GetNpcHeadWorldPos("zhou_zijie") or (slot1Pos + Vector3(0.0, 2.15, 0.0))
+
+    self.bugBubbleShown_ = false
+    self.bugBubbleDelay_ = 0.0
+    self:_removeBubble("office_bug_zhou")
+
+    if self.vfx_ ~= nil then
+        self.vfx_:PlayCoinBurst(slot1Pos + Vector3(0.0, 1.4, 0.0))
+        self.vfx_:PlayQuestComplete()
+    end
+    safeVibrate("light")
+
+    if detail ~= nil then
+        self:_floatText(zhouHead, detail.cash_award_text or "+¥2,500", "gold", 1.35)
+        if detail.is_first_prototype then
+            self:_floatText(zhouHead + Vector3(0.0, 0.45, 0.0), "原型 v0.1 跑通!", "blue", 1.45)
+        else
+            self:_floatText(zhouHead + Vector3(0.0, 0.45, 0.0), "Bug 已修复 PMF+8%", "blue", 1.2)
+        end
+    end
+
+    self:_bubble("npc_zhou_zijie", zhouHead, getNpcBubble("zhou_zijie", "turnin", "第一版跑通！可以找顾总路演了。"), "周子杰", "green", 4.6)
+
+    local out = QuestManager.Notify(st, "interact_prop", "office_bug_zhou", 1)
+    self:_handleQuestNotifyResults(out)
+    -- 同步检测 REGRET_04（跌倒后脱下长衫）：度过 MQ_06 + Lv2 摊 + 跑通原型即达成逆袭闭环
+    self:_tryTriggerRegret04()
+    self:_notice(msg, 3.8)
+    self:SyncFromState()
+    self:_notifyChanged("resolve_office_bug")
+    return true, msg
+end
+
+--- Phase 2：签署 Term Sheet（注入公司专户并应用稀释/担保/折扣）
+---@param sheetId string|integer
+---@return boolean ok, string msg
+function StartupGameplay3DInstance:AcceptTermSheetNow(sheetId)
+    local st = self.state_
+    local ok, msg = StartupService.AcceptTermSheet(st, sheetId)
+    if not ok then
+        self:_notice(msg, 2.8)
+        return false, msg
+    end
+    local guHead = self.npcs_ and self.npcs_:GetNpcHeadWorldPos("gu_mingchuan") or Vector3(22.6, 2.2, -8.5)
+    if self.vfx_ ~= nil then
+        self.vfx_:PlayCoinBurst(guHead)
+        self.vfx_:PlayQuestComplete()
+    end
+    safeVibrate("medium")
+    self:_floatText(guHead, "融资到账!", "gold", 1.4)
+    self:_notice(msg, 3.8)
+    self:SyncFromState()
+    self:_notifyChanged("accept_term_sheet")
+    return true, msg
+end
+
+--- Phase 2：切换自力更生现金流派 vs 融资扩张派
+---@param mode string
+---@return boolean ok, string msg
+function StartupGameplay3DInstance:SwitchStartupModeNow(mode)
+    local ok, msg = StartupService.SetMode(self.state_, mode)
+    self:_notice(msg, 2.8)
+    if ok then
+        self:SyncFromState()
+        self:_notifyChanged("startup_mode")
+    end
+    return ok, msg
+end
+
+--- Phase 2：个人向公司专户紧急注资
+---@param amount number
+---@return boolean ok, string msg
+function StartupGameplay3DInstance:InjectCompanyCashNow(amount)
+    local ok, msg = StartupService.InjectCompanyCash(self.state_, amount)
+    self:_notice(msg, 2.8)
+    if ok then
+        local slot1 = getPointVec3("office_slot_1", 16.0, 7.5)
+        self:_floatText(slot1 + Vector3(0.0, 2.2, 0.0), string.format("注资 +%s", GameState.FormatMoney(amount)), "blue", 1.2)
+        self:SyncFromState()
+        self:_notifyChanged("inject_company_cash")
+    end
+    return ok, msg
+end
+
+--- Phase 2：自力更生现金流派向创始人分红
+---@param amount number
+---@return boolean ok, string msg
+function StartupGameplay3DInstance:WithdrawDividendNow(amount)
+    local ok, msg = StartupService.WithdrawDividend(self.state_, amount)
+    self:_notice(msg, 2.8)
+    if ok then
+        if self.vfx_ ~= nil then
+            self.vfx_:PlayCoinBurst(getPointVec3("office_slot_1", 16.0, 7.5) + Vector3(0.0, 1.4, 0.0))
+        end
+        self:SyncFromState()
+        self:_notifyChanged("withdraw_dividend")
+    end
+    return ok, msg
+end
+
+--- Phase 2：触发公司清盘查封，脱下长衫重回夜市还债
+---@param opts? table
+---@return boolean ok, string msg
+function StartupGameplay3DInstance:TriggerBankruptcyNow(opts)
+    local st = self.state_
+    local ok, msg, _ = StartupService.TriggerBankruptcy(st, opts)
+    if not ok then
+        self:_notice(msg, 2.8)
+        return false, msg
+    end
+    if self.vfx_ ~= nil then
+        self.vfx_:PlayBuildUpgrade(Vector3(13.0, 1.5, 9.0))
+    end
+    safeVibrate("heavy")
+    self:_notice(msg, 4.2)
+    self:SyncFromState()
+    self:_notifyChanged("bankruptcy_sealed")
+    return true, msg
+end
+
+--- Phase 2：手动偿还个人连带担保债（清零后自动结算 REGRET_04 并刷新荣誉铭牌）
+---@param amount number
+---@return boolean ok, string msg
+function StartupGameplay3DInstance:RepayDebtNow(amount)
+    local st = self.state_
+    local ok, msg, detail = StartupService.RepayDebt(st, amount)
+    self:_notice(msg, 3.2)
+    if ok then
+        if detail and detail.debt_just_cleared then
+            if self.vfx_ ~= nil then
+                self.vfx_:PlayQuestComplete()
+            end
+            self:_tryTriggerRegret04()
+        end
+        self:SyncFromState()
+        self:_notifyChanged("repay_debt")
+    end
+    return ok, msg
+end
+
+--- Phase 2：还清债务后撕掉孵化楼 101 封条东山再起
+---@return boolean ok, string msg
+function StartupGameplay3DInstance:ReopenOfficeNow()
+    local st = self.state_
+    local ok, msg = StartupService.ReopenOffice(st)
+    self:_notice(msg, 3.6)
+    if ok then
+        if self.vfx_ ~= nil then
+            self.vfx_:PlayBuildUpgrade(Vector3(13.0, 1.5, 9.0))
+            self.vfx_:PlayQuestComplete()
+        end
+        self:_floatText(Vector3(13.0, 2.5, 9.0), "撕封条·东山再起!", "gold", 1.5)
+        self:SyncFromState()
+        self:_notifyChanged("reopen_office")
+    end
+    return ok, msg
+end
+
+--- 建造孵化楼扩展槽位 (2..4)
+---@param slotIdx integer
+---@return boolean ok, string msg
+function StartupGameplay3DInstance:BuildOfficeSlotNow(slotIdx)
+    local st = self.state_
+    -- 2023 AI 纪元下响应 MQ_04_01 或尚未转 OPC 时踩槽 4，优先走免费 OPC 转型，不再误扣 ¥50,000
+    if slotIdx == 4 and (st.year or 2015) >= 2023 and StartupService.CanPivotToOPC(st) then
+        return self:PivotToOPCNow()
+    end
+    local ok, msg = StartupService.BuildSlot(st, slotIdx)
+    if not ok then
+        self:_notice(msg, 2.6)
+        return false, msg
+    end
+
+    local slotInfo = WorldLayout.OFFICE_SLOTS[slotIdx]
+    local pos = slotInfo and Vector3(slotInfo.pos.x, 0.0, slotInfo.pos.z) or getPointVec3("incubator_office", 20.0, 10.0)
+    if self.street_ ~= nil then
+        self.street_:SetOfficeSlotBuilt(slotIdx, true)
+    end
+    if self.vfx_ ~= nil then
+        self.vfx_:PlayBuildUpgrade(pos + Vector3(0.0, 1.0, 0.0))
+    end
+    safeVibrate("light")
+    self:_floatText(pos + Vector3(0.0, 2.0, 0.0), msg, "blue", 1.3)
+    self:_notice(msg, 3.0)
+    if slotIdx == 4 then
+        local out = QuestManager.Notify(st, "build", "office_pad_ai_terminal", 1)
+        self:_handleQuestNotifyResults(out)
+        self:SyncFromState()
+        self:_notifyChanged("build_office_slot")
+        if (st.year or 2015) >= 2023 then
+            self:_promptEraChoice("era_2023_ai_wave")
+        end
+        return true, msg
+    end
+    self:SyncFromState()
+    self:_notifyChanged("build_office_slot")
+    return true, msg
+end
+
+--- Phase 3：2023 一键转型灵犀 AI 一人公司 (OPC) 并点亮槽 4 AI 全息终端
+---@return boolean ok, string msg
+function StartupGameplay3DInstance:PivotToOPCNow()
+    local st = self.state_
+    local ok, msg = StartupService.PivotToOPC(st)
+    if not ok then
+        self:_notice(msg, 2.8)
+        return false, msg
+    end
+    local slot4Pos = getPointVec3("office_slot_4", 23.5, 13.0)
+    if self.street_ ~= nil then
+        self.street_:SetOfficeRented(true)
+        self.street_:SetOfficeBankruptSeal(false)
+        self.street_:SetOfficeSlotBuilt(4, true)
+    end
+    if self.npcs_ ~= nil then
+        self.npcs_:SetZhouZijieAtOffice(true)
+    end
+    if self.vfx_ ~= nil then
+        self.vfx_:PlayBuildUpgrade(slot4Pos + Vector3(0.0, 1.2, 0.0))
+        self.vfx_:PlayQuestComplete()
+    end
+    safeVibrate("medium")
+    self:_floatText(slot4Pos + Vector3(0.0, 2.2, 0.0), "灵犀AI一人公司成立!", "blue", 1.5)
+    self:_notice(msg, 3.8)
+
+    local out = QuestManager.Notify(st, "build", "office_pad_ai_terminal", 1)
+    self:_handleQuestNotifyResults(out)
+    self:SyncFromState()
+    self:_notifyChanged("pivot_opc")
+    self:_promptEraChoice("era_2023_ai_wave")
+    return true, msg
+end
+
+--- 触发 2023 AI 浪潮时代 3 选 1 抉择（无 UI 时自动默认稳健路线）
+---@param eraKey string
+function StartupGameplay3DInstance:_promptEraChoice(eraKey)
+    local st = self.state_
+    if EraChoiceService.HasChosen(st, eraKey) then
+        return
+    end
+    local cfg = EraChoiceService.GetChoiceConfig(eraKey, st)
+    if cfg == nil then
+        return
+    end
+    if type(self.ui_.openEraChoice) == "function" then
+        self.ui_.openEraChoice(eraKey, cfg)
+    else
+        local opt = cfg.options and cfg.options[1]
+        if opt ~= nil then
+            EraChoiceService.ApplyChoice(st, eraKey, opt.id)
+            self:SyncFromState()
+            self:_notifyChanged("era_choice_" .. eraKey)
+        end
+    end
+end
+
+--- SQ_04：D 区招聘亭招募 1 号员工陈小满
+function StartupGameplay3DInstance:_onTalkChenXiaoman()
+    local st = self.state_
+    local hired = QuestManager.IsCompleted(st, "SQ_04")
+    local fallbackBase = getNpcDataPos("chen_xiaoman", hired, hired and 21.8 or 11.0, hired and 8.4 or 17.3)
+    local head = (self.npcs_ and self.npcs_:GetNpcHeadWorldPos("chen_xiaoman")) or (fallbackBase + Vector3(0.0, 2.15, 0.0))
+    self:_enterBriefDialogue(head.x, head.z)
+
+    local sqState = QuestManager.GetState(st, "SQ_04")
+    if sqState == "AVAILABLE" then
+        QuestManager.Notify(st, "talk", "chen_xiaoman", 1)
+    end
+    if QuestManager.IsActive(st, "SQ_04") then
+        local out = QuestManager.Notify(st, "hire", "chen_xiaoman", 1)
+        if self.vfx_ ~= nil then
+            self.vfx_:PlayQuestComplete()
+        end
+        local altP = getNpcDataPos("chen_xiaoman", true, 21.8, 8.4)
+        if self.npcs_ ~= nil then
+            if type(self.npcs_.SetChenXiaomanHired) == "function" then
+                self.npcs_:SetChenXiaomanHired(true)
+            else
+                self.npcs_:SetNpcPosition("chen_xiaoman", altP.x, altP.z, -90.0)
+            end
+        end
+        local newHead = (self.npcs_ and self.npcs_:GetNpcHeadWorldPos("chen_xiaoman")) or (altP + Vector3(0.0, 2.15, 0.0))
+        self:_bubble("npc_chen_xiaoman", newHead, getNpcBubble("chen_xiaoman", "turnin", "我运营客服都能干，明天就入职！"), "陈小满", "green", 4.5)
+        self:_notice("陈小满已入驻孵化楼 101！团队研发提速 +35%！", 3.6)
+        self:_handleQuestNotifyResults(out)
+        self:SyncFromState()
+        self:_notifyChanged("hire_chen_xiaoman")
+    else
+        self:_bubble("npc_chen_xiaoman", head, getNpcBubble("chen_xiaoman", "greeting", "你好，请问你们小团队招新人吗？"), "陈小满", "green", 3.8)
+    end
+end
+
+--- MQ_10：踩 A 区纪念碑跨年光柱 -> 4 秒 3D 俯瞰运镜 -> 一帧切 Era_2018_ShortVideo + 阿柒登场 + 跨年横幅
+---@param targetYear? integer 默认 2018
+---@return boolean started
+function StartupGameplay3DInstance:StartEraTransition(targetYear)
+    if self.flyoverActive_ then
+        return false
+    end
+    local st = self.state_
+    local nextYear = math.floor(tonumber(targetYear) or 2018)
+    self.flyoverActive_ = true
+    self.flyoverElapsed_ = 0.0
+    self.flyoverSwapped_ = false
+    self.pendingEraYear_ = nextYear
+    self.lastEraTrans_ = nil
+
+    if type(self.ui_.onEraFlyoverChanged) == "function" then
+        pcall(self.ui_.onEraFlyoverChanged, true)
+    end
+
+    TimeCycleManager.SetPaused(st, true)
+    local monPos = getPointVec3("monument", -9.5, -12.5)
+    if self.street_ ~= nil then
+        self.street_:SetMonumentLit(true)
+    end
+    if self.vfx_ ~= nil then
+        self.vfx_:PlayBuildUpgrade(monPos + Vector3(0.0, 1.5, 0.0))
+        self.vfx_:PlayQuestComplete()
+    end
+    safeVibrate("medium")
+
+    local curYr = math.floor(GameState.SafeNum(st.year, 2015))
+    self:_notice(string.format("铭刻 %d 年街区里程碑 · 正在迈入 %d 年...", curYr, nextYear), 3.6)
+
+    if self.player_ ~= nil and self.player_.StartEraFlyover ~= nil then
+        self.player_:StartEraFlyover(FLYOVER_DURATION, Vector3(0.0, 1.5, 0.0), function()
+            self:_finishEraFlyover()
+        end)
+    else
+        -- 无相机环境直接执行一帧切换并完成
+        self:_executeEraWorldSwap()
+        self:_finishEraFlyover()
+    end
+    return true
+end
+
+--- 内部：在 4 秒俯瞰运镜中段执行一帧实景年代切换 + 阿柒登场
+function StartupGameplay3DInstance:_executeEraWorldSwap()
+    if self.flyoverSwapped_ then
+        return
+    end
+    self.flyoverSwapped_ = true
+    local st = self.state_
+    local targetYear = self.pendingEraYear_ or 2018
+
+    local trans = TimeCycleManager.AdvanceEra(st, targetYear)
+    self.lastEraTrans_ = trans
+
+    if self.street_ ~= nil then
+        self.street_:SetEra(targetYear)
+        self.street_:SetMonumentLit(true)
+    end
+    if self.atmosphere_ ~= nil then
+        self.atmosphere_:SetEraLightTint(targetYear)
+        self.atmosphere_:SetWeather("clear")
+    end
+    if self.npcs_ ~= nil then
+        self.npcs_:SetEra(targetYear)
+        -- 让探店博主阿柒亮相安全人行道位置（避开顾客 1 号排队槽）
+        if targetYear >= 2018 then
+            local aqiStart = getNpcDataPos("a_qi", true, -13.6, 4.6)
+            self.npcs_:SetNpcEnabled("a_qi", true)
+            self.npcs_:SetNpcPosition("a_qi", aqiStart.x, aqiStart.z, 90.0)
+            self.npcs_:SetNpcPatrolEnabled("a_qi", true)
+            local aqiHead = (self.npcs_:GetNpcHeadWorldPos("a_qi")) or (aqiStart + Vector3(0.0, 2.15, 0.0))
+            self:_bubble("npc_a_qi", aqiHead, getNpcBubble("a_qi", "greeting", "三秒镜头让你爆单，敢不敢接？"), "阿柒", "amber", 7.0)
+        end
+    end
+
+    if self.vfx_ ~= nil then
+        self.vfx_:PlayBuildUpgrade(Vector3(0.0, 2.0, 0.0))
+    end
+
+    local out = QuestManager.Notify(st, "move", "LM_A5_monument", 1)
+    self:_handleQuestNotifyResults(out)
+    self:SyncFromState()
+    self:_notifyChanged("era_swap")
+end
+
+--- 内部：4 秒运镜结束，恢复控制并弹出跨年 2018 时代头条横幅
+function StartupGameplay3DInstance:_finishEraFlyover()
+    if not self.flyoverSwapped_ then
+        self:_executeEraWorldSwap()
+    end
+    self.flyoverActive_ = false
+    TimeCycleManager.SetPaused(self.state_, false)
+    if type(self.ui_.onEraFlyoverChanged) == "function" then
+        pcall(self.ui_.onEraFlyoverChanged, false)
+    end
+
+    local targetYear = math.floor(tonumber(self.pendingEraYear_) or 2018)
+    local trans = self.lastEraTrans_ or { to_year = targetYear }
+
+    local eraCopy = {
+        [2018] = {
+            headline = trans.screen_title or "2018 · 30秒上热门 · 彩车满街",
+            subtitle = "2015 里程碑已刻入南门纪念碑 · 探店博主阿柒携补光灯登场！",
+            milestone = "烤冷面首夜爆单 + 孵化楼 101 原型跑通",
+        },
+        [2020] = {
+            headline = trans.screen_title or "2020 · 韧性年代 · 烟火微光长明",
+            subtitle = "社区团购自提点与新能源充电桩落成 · 去找老陈对接暖心保供！",
+            milestone = "扛过短视频流量潮 · 守住街头实体基本盘",
+        },
+        [2023] = {
+            headline = trans.screen_title or "2023 · AI 纪元 · 一人公司开启",
+            subtitle = "灵犀 AI 智创港全息柱点亮 · 可去孵化楼踩槽 4 一键转型一人公司！",
+            milestone = "社区保供历练完成 · 迎来 AI 算力平权新风口",
+        },
+        [2030] = {
+            headline = trans.screen_title or "2030 · 近未来 · 还没发生的明天",
+            subtitle = "无人机配送坪与智慧光弧门廊落成 · 去南门找苏念共叙十五载青春！",
+            milestone = "灵犀 AI 一人公司步入正轨 · 跨入近未来十年",
+        },
+        [2035] = {
+            headline = trans.screen_title or "2035 · 毕业20周年 · 廿载重逢盛典",
+            subtitle = "二十年平行人生尘埃落定 · 南门纪念碑金环点亮，点击生成终局档案！",
+            milestone = "2015→2035 二十周年全时代征程圆满达成",
+        },
+    }
+    local copy = eraCopy[targetYear] or eraCopy[2018]
+
+    if self.ui_.showEraBanner ~= nil then
+        self.ui_.showEraBanner({
+            eraYear = trans.to_year or targetYear,
+            headline = copy.headline,
+            subtitle = copy.subtitle,
+            milestoneText = copy.milestone,
+        }, function()
+            if targetYear >= 2035 and type(self.ui_.onFinale2035) == "function" then
+                pcall(self.ui_.onFinale2035, { eraYear = targetYear })
+            end
+        end)
+    elseif targetYear >= 2035 and type(self.ui_.onFinale2035) == "function" then
+        pcall(self.ui_.onFinale2035, { eraYear = targetYear })
+    else
+        self:_notice(string.format("已迈入 %d 新纪元！继续探索全新 3D 街区！", targetYear), 4.0)
+    end
+
+    self:SyncFromState()
+    self:_notifyChanged("era_flyover_done")
+end
+
+--- 第二章衔接：与探店博主阿柒交谈 (MQ_02_01，完成后弹出温暖阶段收束引导)
+function StartupGameplay3DInstance:_onTalkAQi()
+    local st = self.state_
+    local fallbackHead = getNpcDataPos("a_qi", true, -13.6, 4.6) + Vector3(0.0, 2.15, 0.0)
+    local head = (self.npcs_ and self.npcs_:GetNpcHeadWorldPos("a_qi")) or fallbackHead
+    self:_enterBriefDialogue(head.x, head.z)
+
+    if QuestManager.IsActive(st, "MQ_02_01") then
+        local out = QuestManager.Notify(st, "talk", "a_qi", 1)
+        if self.vfx_ ~= nil then
+            self.vfx_:PlayQuestComplete()
+        end
+        self:_bubble("npc_a_qi", head, getNpcBubble("a_qi", "turnin", "播放破百万！明天多备三箱料！"), "阿柒", "amber", 4.8)
+        self:_notice("第一章·2015→2018 阶段完成！可查看人生小票或继续经营！", 4.2)
+        self:_handleQuestNotifyResults(out)
+        self:SyncFromState()
+        self:_notifyChanged("mq_02_01")
+        if type(self.ui_.onChapter1WrapUp) == "function" then
+            pcall(self.ui_.onChapter1WrapUp, {
+                eraYear = st.year or 2018,
+                title = "第一章·2015→2018 阶段完成",
+                subtitle = "你已走过毕业摆摊、创业启航与 2018 新纪元！现在可查看【平行人生纪念小票】，或留在街区自由经营与体验限时动态委托。",
+            })
+        end
+    else
+        self:_bubble("npc_a_qi", head, getNpcBubble("a_qi", "idle", "老板再颠个勺，特写贼带感！"), "阿柒", "amber", 3.5)
+    end
+end
+
+--- 处理任务推进回调
+---@param out table|nil
+function StartupGameplay3DInstance:_handleQuestNotifyResults(out)
+    if type(out) ~= "table" then
+        return
+    end
+    if type(out.completed) == "table" then
+        for i = 1, #out.completed do
+            local rec = out.completed[i]
+            if rec.quest_id == "MQ_09" then
+                self:_notice("主线推进：西边夜市自动赚钱 + 东边创业启航！回南门纪念碑迈入 2018！", 4.5)
+            elseif type(rec.quest_id) == "string" and string.sub(rec.quest_id, 1, 7) == "REGRET_" then
+                if self.vfx_ ~= nil then
+                    self.vfx_:PlayQuestComplete()
+                end
+                self:_notice(string.format("弥补当年遗憾【%s】！南门纪念碑铭牌已点亮！", tostring(rec.title or rec.quest_id)), 4.2)
+            end
+        end
+    end
+end
+
+--- 同步全街区 NPC 头顶 !/?/急 标与 QuestVisualGuide 主光柱/脚底箭头
+---@param playerPos Vector3|nil
+function StartupGameplay3DInstance:SyncOverlayAndGuide(playerPos)
+    local st = self.state_
+
+    -- 0. 动态控制陆志远交互点：仅在玩家接近 D 区、year >= 2015 且角色可见时响应
+    if self.interaction_ ~= nil and self.npcs_ ~= nil then
+        local luNode = self.npcs_:GetNpcNode("lu_zhiyuan")
+        local luVisible = false
+        if luNode ~= nil then
+            local okEn, isEn = pcall(function()
+                return luNode:IsEnabled() == true
+            end)
+            luVisible = okEn and isEn
+        end
+        local nearZoneD = false
+        if playerPos ~= nil and luNode ~= nil then
+            nearZoneD = (playerPos.z >= 10.0) or (distSqXZ(playerPos, luNode.position) <= (14.0 * 14.0))
+        end
+        self.interaction_:SetPointEnabled("npc:lu_zhiyuan", luVisible and nearZoneD and ((st.year or 2015) >= 2015))
+    end
+
+    -- 1. 同步所有可见 NPC 头顶任务标记 (! / ? / 急)
+    if self.npcs_ ~= nil and self.ui_.setMarker ~= nil then
+        ---@type table<string, boolean>
+        local activeKeys = {}
+        local anchors = self.npcs_:GetVisibleNpcAnchors()
+        for i = 1, #anchors do
+            local a = anchors[i]
+            local qInfo = QuestManager.GetQuestsByNpc(st, a.id)
+            local mType = tostring((qInfo and qInfo.marker) or "none")
+            if mType ~= "none" then
+                local mKey = "npc_marker_" .. a.id
+                activeKeys[mKey] = true
+                self.activeNpcMarkerKeys_[mKey] = true
+
+                local kind = "main"
+                local symbol = "!"
+                if mType == "urgent" then
+                    kind = "urgent"
+                    symbol = "急"
+                elseif mType == "turnin" then
+                    kind = "turnin"
+                    symbol = "?"
+                elseif mType == "side_avail" then
+                    kind = "side"
+                    symbol = "!"
+                end
+                -- 急标抬升至 yOffset=1.15（总高 ~3.30m），45° 俯视下与 [Bug] 气泡 (1.90m) 彻底分离零重叠
+                local yOff = (kind == "urgent") and 1.15 or 0.55
+                self:_marker(mKey, a.headPos, kind, symbol, yOff)
+            end
+        end
+
+        -- 跨年主线激活时在南门纪念碑上空点亮星标
+        if getMonumentEraTarget(st) ~= nil and not self.flyoverActive_ then
+            local mKey = "monument_era_marker"
+            activeKeys[mKey] = true
+            self.activeNpcMarkerKeys_[mKey] = true
+            self:_marker(mKey, getPointVec3("monument", -9.5, -12.5) + Vector3(0.0, 3.6, 0.0), "era", "★", 0.0)
+        end
+
+        -- Phase 2：跑道红警或查封封条头顶 3D 提示标
+        local su = st.startup
+        if su ~= nil and su.bankrupt_sealed == true then
+            local sKey = "office_seal_marker"
+            activeKeys[sKey] = true
+            self.activeNpcMarkerKeys_[sKey] = true
+            self:_marker(sKey, Vector3(13.0, 2.75, 9.0), "urgent", "封", 0.0)
+        elseif su ~= nil and su.active and su.runway_alert == true then
+            local rKey = "office_runway_marker"
+            activeKeys[rKey] = true
+            self.activeNpcMarkerKeys_[rKey] = true
+            self:_marker(rKey, Vector3(20.0, 3.10, 10.0), "urgent", "警", 0.0)
+        end
+
+        for key, _ in pairs(self.activeNpcMarkerKeys_) do
+            if not activeKeys[key] then
+                self:_removeMarker(key)
+                self.activeNpcMarkerKeys_[key] = nil
+            end
+        end
+    end
+
+    -- 2. 同步 QuestVisualGuide 主追踪光柱与脚底 3D 导航箭头（支持动态追踪移动中的巡逻 NPC）
+    if self.guide_ ~= nil then
+        local tempPos = self.interaction_ and self.interaction_:GetTempNavTarget() or nil
+        if tempPos ~= nil then
+            self.guide_:SetTrackedTarget(tempPos)
+            local sig = string.format(
+                "temp_%d_%d",
+                math.floor(tempPos.x * 10.0 + 0.5),
+                math.floor(tempPos.z * 10.0 + 0.5)
+            )
+            if sig ~= self.lastBeaconSig_ then
+                self.lastBeaconSig_ = sig
+                self.guide_:SetMainBeacon(tempPos, "cyan")
+            end
+        else
+            local tracked = QuestManager.GetTrackedQuest(st)
+            local targetPos = QuestManager.GetTrackedTargetPos(st)
+            -- 对 talk 目标（或当前活跃子目标为 talk），实时读取 NPC 节点当前坐标跟随巡逻角色
+            if tracked ~= nil and self.npcs_ ~= nil then
+                local dynamicNpcId = nil
+                if type(tracked.sub_objectives) == "table" and tracked.active_sub_index ~= nil then
+                    local actSub = tracked.sub_objectives[tracked.active_sub_index]
+                    if type(actSub) == "table" and actSub.objective_type == "talk" and type(actSub.target_id) == "string" then
+                        dynamicNpcId = actSub.target_id
+                    end
+                elseif tracked.objective_type == "talk" and type(tracked.target_id) == "string" then
+                    dynamicNpcId = tracked.target_id
+                end
+                if dynamicNpcId ~= nil then
+                    local npcNode = self.npcs_:GetNpcNode(dynamicNpcId)
+                    if npcNode ~= nil then
+                        local np = npcNode.position
+                        targetPos = { x = np.x, y = 0.0, z = np.z }
+                    end
+                end
+            end
+            if targetPos ~= nil and not self.flyoverActive_ then
+                self.guide_:SetTrackedTarget(targetPos)
+                local preset = "gold"
+                if tracked ~= nil then
+                    if tracked.objective_type == "move" and tracked.target_id == "LM_A5_monument" then
+                        preset = "era"
+                    elseif (tracked.time_limit or 0) > 0 then
+                        preset = "urgent"
+                    elseif tracked.quest_id == "MQ_08" or tracked.quest_id == "MQ_09" or tracked.quest_id == "MQ_04_01" then
+                        preset = "cyan"
+                    end
+                end
+                local sig = string.format(
+                    "q_%s_%d_%d_%s",
+                    tracked and tracked.quest_id or "",
+                    math.floor((targetPos.x or 0.0) * 10.0 + 0.5),
+                    math.floor((targetPos.z or 0.0) * 10.0 + 0.5),
+                    preset
+                )
+                if sig ~= self.lastBeaconSig_ then
+                    self.lastBeaconSig_ = sig
+                    self.guide_:SetMainBeacon(targetPos, preset)
+                end
+            else
+                self.guide_:SetTrackedTarget(nil)
+                if self.lastBeaconSig_ ~= "" then
+                    self.lastBeaconSig_ = ""
+                    self.guide_:SetMainBeacon(nil)
+                end
+            end
+        end
+    end
+
+    -- 3. 同步周子杰 [Bug] 急需拍肩气泡（地面锚点 + yOffset=1.90m，与红急标 ~3.30m 彻底分离）
+    local b = st.buildings
+    if b.office_rented and b.office_bug_active and self.bugBubbleDelay_ <= 0.0 then
+        local zhouNode = self.npcs_ and self.npcs_:GetNpcNode("zhou_zijie")
+        local zhouGround = (zhouNode ~= nil and Vector3(zhouNode.position.x, 0.0, zhouNode.position.z))
+            or getNpcDataPos("zhou_zijie", true, 16.0, 8.5)
+        local nearOffice = (playerPos == nil) or (distSqXZ(playerPos, zhouGround) <= VISUAL_BUBBLE_DIST_SQ)
+        if nearOffice then
+            self.bugBubbleShown_ = true
+            self:_bubble("office_bug_zhou", zhouGround, getNpcBubble("zhou_zijie", "quest", "接口卡壳了，快过来帮我拍板！"), "Bug", "bug", nil, nil, 1.90)
+        elseif self.bugBubbleShown_ then
+            self.bugBubbleShown_ = false
+            self:_removeBubble("office_bug_zhou")
+        end
+    elseif self.bugBubbleShown_ then
+        self.bugBubbleShown_ = false
+        self:_removeBubble("office_bug_zhou")
+    end
+end
+
+--- 判断是否正在跨年俯瞰运镜中
+---@return boolean
+function StartupGameplay3DInstance:IsEraFlyoverActive()
+    return self.flyoverActive_
+end
+
+--- 每帧逻辑更新（由 main.lua 唯一 Update 分发）
+---@param dt number
+---@param playerPos Vector3|nil
+function StartupGameplay3DInstance:Update(dt, playerPos)
+    local step = math.max(0.0, tonumber(dt) or 0.0)
+    local st = self.state_
+
+    -- 1. 4 秒跨年运镜中段一帧切换 2018 实景
+    if self.flyoverActive_ then
+        self.flyoverElapsed_ = self.flyoverElapsed_ + step
+        if (not self.flyoverSwapped_) and self.flyoverElapsed_ >= FLYOVER_SWAP_AT then
+            self:_executeEraWorldSwap()
+        end
+        return
+    end
+
+    -- 2. 简短对话视角计时归位
+    if self.dialogueCamTimer_ > 0.0 then
+        self.dialogueCamTimer_ = self.dialogueCamTimer_ - step
+        if self.dialogueCamTimer_ <= 0.0 and self.player_ ~= nil and self.player_:GetCameraMode() == "dialogue" then
+            self.player_:SetCameraMode(self.inOfficeBounds_ and "office_build" or "explore")
+        end
+    end
+
+    -- 3. 走进无顶矮墙孵化楼 101 自动平滑切 office_build 45° 俯视建造视角！
+    if playerPos ~= nil and self.player_ ~= nil then
+        local inside = (playerPos.x >= OFFICE_BOUNDS.minX and playerPos.x <= OFFICE_BOUNDS.maxX
+            and playerPos.z >= OFFICE_BOUNDS.minZ and playerPos.z <= OFFICE_BOUNDS.maxZ)
+        if inside ~= self.inOfficeBounds_ then
+            self.inOfficeBounds_ = inside
+            local curMode = self.player_:GetCameraMode()
+            if inside then
+                if curMode ~= "era_flyover" then
+                    self.player_:SetCameraMode("office_build")
+                end
+            else
+                if curMode == "office_build" then
+                    self.player_:SetCameraMode("explore")
+                end
+            end
+        end
+    end
+
+    -- 4. 租下首工位后 1.35s 弹出首个 [Bug] 急需拍肩提示气泡
+    if self.bugBubbleDelay_ > 0.0 then
+        self.bugBubbleDelay_ = self.bugBubbleDelay_ - step
+        if self.bugBubbleDelay_ <= 0.0 then
+            self.bugBubbleDelay_ = 0.0
+            if st.buildings.office_rented and st.buildings.office_bug_active then
+                self:_notice("周子杰工位冒出 [Bug] 气泡！快走近拍肩排障！", 3.5)
+                self:SyncOverlayAndGuide(playerPos)
+            end
+        end
+    end
+
+    -- 5. 驱动孵化楼 101 持续 PMF 研发、槽 3/4 实时订阅收益与周期性 Bug 气泡
+    if st.buildings.office_rented and not TimeCycleManager.IsPaused(st) then
+        local oTick = StartupService.TickOffice(st, step)
+        if oTick.passive_cash_gained and oTick.passive_cash_gained > 0.0 then
+            local slotPos = st.buildings.office_slots[4] and getPointVec3("office_slot_4", 23.5, 13.0)
+                or getPointVec3("office_slot_3", 16.0, 13.0)
+            self:_floatText(slotPos + Vector3(0.0, 2.2, 0.0), "+" .. GameState.FormatMoney(oTick.passive_cash_gained) .. " 机柜营收", "blue", 1.2)
+            self:_notifyChanged("office_passive_cash")
+        end
+        if oTick.bug_triggered then
+            self:SyncFromState()
+            if self.inOfficeBounds_ then
+                self:_notice("周子杰遇到新 Bug！走近拍肩排障赢回款！", 3.0)
+            end
+        end
+    end
+
+    -- 6. 每 0.16s 同步 NPC 头顶 !/?/急 标记与 3D 导航箭头
+    self.markerSyncTimer_ = self.markerSyncTimer_ + step
+    if self.markerSyncTimer_ >= MARKER_SYNC_INTERVAL then
+        self.markerSyncTimer_ = 0.0
+        self:SyncOverlayAndGuide(playerPos)
+    end
+end
+
+return StartupGameplay3D

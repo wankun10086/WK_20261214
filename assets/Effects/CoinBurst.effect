@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ParticleSystem version="2">
+    <Emitter emitterName="CoinBurst">
+        <Required material="Effects/Materials/SparkAdd.material" screenAlignment="Square"
+                  useLocalSpace="false" emitterDuration="0.2" emitterLoops="1" maxDrawCount="32"/>
+        <Spawn>
+            <Rate type="Constant" constant="0"/>
+            <BurstList>
+                <Burst count="18" time="0"/>
+            </BurstList>
+        </Spawn>
+        <Modules>
+            <Module type="Lifetime">
+                <Lifetime type="Uniform" min="0.45" max="0.8"/>
+            </Module>
+            <Module type="Location">
+                <StartLocation type="Uniform" min="-0.18 0.0 -0.18" max="0.18 0.15 0.18"/>
+            </Module>
+            <Module type="Velocity">
+                <StartVelocity type="Uniform" min="-1.4 2.6 -1.4" max="1.4 4.4 1.4"/>
+            </Module>
+            <Module type="Acceleration" alwaysInWorldSpace="true">
+                <Acceleration type="Constant" constant="0 -7.2 0"/>
+            </Module>
+            <Module type="Size">
+                <StartSize type="Uniform" min="0.14 0.14 0.14" max="0.24 0.24 0.24"/>
+            </Module>
+            <Module type="ColorOverLife">
+                <ColorOverLife type="ConstantCurve">
+                    <Point inVal="0" outVal="1.0 0.92 0.36"/>
+                    <Point inVal="0.6" outVal="1.0 0.72 0.15"/>
+                    <Point inVal="1" outVal="1.0 0.55 0.1"/>
+                </ColorOverLife>
+                <AlphaOverLife type="ConstantCurve">
+                    <Point inVal="0" outVal="1"/>
+                    <Point inVal="0.7" outVal="0.9"/>
+                    <Point inVal="1" outVal="0"/>
+                </AlphaOverLife>
+            </Module>
+        </Modules>
+    </Emitter>
+</ParticleSystem>

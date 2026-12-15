@@ -1,0 +1,424 @@
+--- 3D 实时日夜时钟（08:00-23:30，1日约160秒）、快捷跳黄昏、3秒快捷日结（含年代折算与毕业积蓄解封）与 2015->2035 跨年推进
+--- 纯 Lua 5.4，零 3D/UI 引擎依赖
+local GameState = require("core.GameState")
+local StartupService = require("core.StartupService")
+
+---@class TimeCycleManager
+local TimeCycleManager = {}
+
+TimeCycleManager.DAY_START_HOUR = 8.0
+TimeCycleManager.DUSK_HOUR = 17.5
+TimeCycleManager.FIRST_NIGHT_SOFT_CAP_HOUR = 22.5
+TimeCycleManager.DAY_END_HOUR = 23.5
+TimeCycleManager.SECONDS_PER_DAY = 160.0
+TimeCycleManager.HOURS_PER_SECOND = (TimeCycleManager.DAY_END_HOUR - TimeCycleManager.DAY_START_HOUR) / TimeCycleManager.SECONDS_PER_DAY
+TimeCycleManager.MIN_MANUAL_DAY_ELAPSED_SEC = 30.0
+
+local ERA_MILESTONE_YEARS = { 2015, 2018, 2020, 2023, 2030, 2035 }
+
+--- 根据小时数返回时段 ID 与中文标签
+---@param hour number
+---@return string phaseId, string phaseLabel
+function TimeCycleManager.GetPhase(hour)
+    local h = GameState.SafeNum(hour, 17.5)
+    if h < 13.0 then
+        return "morning", "上午筹备"
+    elseif h < 17.5 then
+        return "afternoon", "午后筹建"
+    elseif h < 23.5 then
+        return "night", "夜市黄金档"
+    else
+        return "late_night", "收摊日结"
+    end
+end
+
+--- 将浮点小时格式化为 "HH:MM"
+---@param hour number
+---@return string
+function TimeCycleManager.FormatClock(hour)
+    local hVal = GameState.Clamp(GameState.SafeNum(hour, 17.5), 0.0, 23.99)
+    local hh = math.floor(hVal)
+    local mm = math.floor((hVal - hh) * 60.0 + 0.5)
+    if mm >= 60 then
+        hh = math.min(23, hh + 1)
+        mm = 0
+    end
+    return string.format("%02d:%02d", hh, mm)
+end
+
+--- 暂停或恢复时钟推进（打开抽屉/日结/跨年运镜时使用）
+---@param state table
+---@param paused boolean
+function TimeCycleManager.SetPaused(state, paused)
+    if state and state.world then
+        state.world.paused = (paused == true)
+    end
+end
+
+---@param state table
+---@return boolean
+function TimeCycleManager.IsPaused(state)
+    return state ~= nil and state.world ~= nil and state.world.paused == true
+end
+
+--- 切换当前街区天气 ("clear" | "rain")
+---@param state table
+---@param weather string
+---@return boolean ok
+function TimeCycleManager.SetWeather(state, weather)
+    if weather ~= "clear" and weather ~= "rain" then
+        return false
+    end
+    state.world.weather = weather
+    return true
+end
+
+--- 每帧推进实时时钟
+---@param state table
+---@param dt number
+---@param opts? { auto_finish?: boolean }
+---@return table tickInfo { hour, phase, phase_label, time_text, day_ended, settlement }
+function TimeCycleManager.Update(state, dt, opts)
+    local w = state.world
+    local step = GameState.SafeNum(dt, 0.0)
+    local dayEnded = false
+    local settlement = nil
+
+    local qStates = state.quests and state.quests.states
+    local mq06Done = (type(qStates) == "table") and (qStates["MQ_06"] == "COMPLETED")
+
+    if not w.paused and step > 0.0 and w.hour < TimeCycleManager.DAY_END_HOUR then
+        w.day_elapsed_sec = GameState.SafeNum(w.day_elapsed_sec, 0.0) + step
+        if not mq06Done then
+            -- ISSUE-031: 完成首夜 MQ_06 前将游戏时钟软封顶在 22:30，绝不自动强弹日结并强切次日白天
+            w.hour = math.min(w.hour + step * TimeCycleManager.HOURS_PER_SECOND, TimeCycleManager.FIRST_NIGHT_SOFT_CAP_HOUR)
+        else
+            w.hour = w.hour + step * TimeCycleManager.HOURS_PER_SECOND
+            if w.hour >= TimeCycleManager.DAY_END_HOUR then
+                w.hour = TimeCycleManager.DAY_END_HOUR
+                dayEnded = true
+                if opts and opts.auto_finish then
+                    settlement = TimeCycleManager.FinishDay(state)
+                end
+            end
+        end
+    end
+
+    local phaseId, phaseLabel = TimeCycleManager.GetPhase(w.hour)
+    return {
+        hour = w.hour,
+        day_elapsed_sec = GameState.SafeNum(w.day_elapsed_sec, 0.0),
+        phase = phaseId,
+        phase_label = phaseLabel,
+        time_text = TimeCycleManager.FormatClock(w.hour),
+        day_ended = dayEnded,
+        settlement = settlement,
+    }
+end
+
+--- 判断当前是否允许玩家手动触发快捷日结（防 1 秒连点无限刷钱，且禁止在 MQ_06 阵雨危机中提前日结）
+---@param state table
+---@return boolean ok, string reason
+function TimeCycleManager.CanFinishDay(state)
+    if type(state) ~= "table" or type(state.world) ~= "table" then
+        return false, "当前状态不可日结。"
+    end
+    local qStates = state.quests and state.quests.states
+    if type(qStates) == "table" and qStates["MQ_06"] == "ACTIVE" then
+        return false, "暴雨急单进行中，先撑棚稳住摊位再日结！"
+    end
+
+    local w = state.world
+    local b = state.buildings or {}
+    local hour = GameState.SafeNum(w.hour, TimeCycleManager.DAY_START_HOUR)
+    local elapsed = GameState.SafeNum(w.day_elapsed_sec, 0.0)
+    if hour >= TimeCycleManager.DAY_END_HOUR then
+        return true, "今日营业已到打烊时间，可以日结。"
+    end
+    if elapsed >= TimeCycleManager.MIN_MANUAL_DAY_ELAPSED_SEC then
+        return true, "可以执行今日快捷日结。"
+    end
+    local todaySales = math.floor(GameState.SafeNum(b.stall_today_sales, 0))
+    local helperServed = math.floor(GameState.SafeNum(b.helper_served_today, 0))
+    if (todaySales > 0 or helperServed > 0) and hour >= 18.0 then
+        return true, "傍晚已有营业出餐，可以执行今日快捷日结。"
+    end
+    local remainSec = math.max(1, math.ceil(TimeCycleManager.MIN_MANUAL_DAY_ELAPSED_SEC - elapsed))
+    return false, string.format("刚开张不久，多经营约 %d 秒或傍晚出餐后再日结吧。", remainSec)
+end
+
+--- 一键跳到黄昏夜市黄金档 (17:30)
+---@param state table
+---@return boolean ok, string message
+function TimeCycleManager.JumpToDusk(state)
+    local w = state.world
+    if w.hour >= TimeCycleManager.DUSK_HOUR then
+        return false, "当前已处于夜市黄金时段。"
+    end
+    w.hour = TimeCycleManager.DUSK_HOUR
+    return true, "已跳至黄昏 17:30，夜市灯火亮起！"
+end
+
+--- 执行 3 秒快捷日结：现场净利 x 年代折算倍率 + 自动帮工收益 + 办公室净流 + 首夜毕业积蓄解封
+---@param state table
+---@param opts? { unlock_graduation_savings?: boolean, next_hour?: number }
+---@return table settlementReport
+function TimeCycleManager.FinishDay(state, opts)
+    opts = opts or {}
+    local w = state.world
+    local b = state.buildings
+    local su = state.startup
+
+    local finishedDay = math.floor(GameState.SafeNum(w.day, 1))
+    local eraMult = GameState.GetDaySettlementMult(state.year)
+
+    -- 1. 现场摆摊净利与年代经营折算（按当日实际出餐 COGS 核算，囤货不惩罚；现场销售额已实时入账，此处发放 (eraMult - 1) 折算差额）
+    local onsiteSales = math.floor(GameState.SafeNum(b.stall_today_sales, 0))
+    local onsiteRevenue = GameState.SafeNum(b.stall_today_revenue, 0.0)
+    local onsiteCost = GameState.SafeNum(b.stall_today_cost, 0.0)
+    local onsiteCogs = GameState.SafeNum(b.stall_today_cogs, 0.0)
+    if onsiteSales > 0 and onsiteCogs <= 0.0 then
+        -- 兼容旧档当日无 stall_today_cogs 字段
+        onsiteCogs = math.min(onsiteRevenue, onsiteCost > 0.0 and onsiteCost or (onsiteSales * 3.0))
+    end
+    local onsiteNet = math.max(0.0, onsiteRevenue - onsiteCogs)
+    local eraBonus = math.floor(onsiteNet * math.max(0.0, eraMult - 1.0) + 0.5)
+
+    -- 2. 自动帮工与高阶摊位日结稳定收益（0 库存且当日帮工未出餐时不凭空发放 ¥180 固定奖金）
+    local helperBonus = 0.0
+    if b.has_parttime_helper and b.stall_level >= 2 then
+        local helperServed = math.floor(GameState.SafeNum(b.helper_served_today, 0))
+        local stockLeft = math.floor(GameState.SafeNum(b.stall_stock, 0))
+        if stockLeft > 0 or helperServed > 0 then
+            local lvScale = (b.stall_level >= 4) and 4.0 or ((b.stall_level >= 3) and 2.2 or 1.0)
+            helperBonus = math.floor((180.0 + helperServed * 20.0) * lvScale * (eraMult / 6.0) + 0.5)
+        end
+    end
+
+    -- 3. 创业办公室日结净流（陈小满 1.35x 研发提速；公司余额归零触发破产查封与夜市重来）
+    local officeNet = 0.0
+    local bankruptTriggered = false
+    local bankruptDetail = nil
+    if b.office_rented and su.active and not su.bankrupt_sealed then
+        local slotCount = 0
+        for i = 1, 4 do
+            if b.office_slots[i] == true then
+                slotCount = slotCount + 1
+            end
+        end
+        local passiveRev = (b.office_prototype_done and 450.0 or 120.0) * slotCount * (eraMult / 6.0)
+        if b.office_slots[3] then
+            passiveRev = passiveRev + 600.0 * (eraMult / 6.0)
+        end
+        if b.office_slots[4] and su.pivoted_to_opc then
+            passiveRev = passiveRev + 2400.0 * (eraMult / 6.0)
+        end
+        if StartupService.HasChenXiaoman(state) then
+            passiveRev = passiveRev * 1.35
+        end
+        local dailyBurn = GameState.SafeNum(su.daily_burn, 300.0)
+        officeNet = math.floor((passiveRev - dailyBurn) + 0.5)
+        local nextCompanyCash = GameState.SafeNum(su.company_cash, 0.0) + officeNet
+        if nextCompanyCash <= 0.0 and officeNet < 0.0 then
+            su.company_cash = 0.0
+            local okBk, _, detailBk = StartupService.TriggerBankruptcy(state, { reason = "公司专户资金耗尽" })
+            bankruptTriggered = (okBk == true)
+            bankruptDetail = detailBk
+        else
+            su.company_cash = math.max(0.0, nextCompanyCash)
+            StartupService.RecalculateMetrics(state)
+        end
+    end
+
+    -- 4. 入账个人现金（若背负创业连带担保债，按日结 40% 自动还债并保留 60% 现金）
+    local settlementCashGain = eraBonus + helperBonus
+    local debtRepaid = 0.0
+    local debtJustCleared = false
+    local db = state.debt_and_buffs
+    if db ~= nil and GameState.SafeNum(db.personal_debt, 0.0) > 0.5 and settlementCashGain > 0.0 then
+        local autoRepay = math.min(db.personal_debt, math.floor(settlementCashGain * 0.40 + 0.5))
+        if autoRepay > 0.0 then
+            debtRepaid = autoRepay
+            db.personal_debt = math.max(0.0, db.personal_debt - autoRepay)
+            db.debt_paid = GameState.SafeNum(db.debt_paid, 0.0) + autoRepay
+            settlementCashGain = math.max(0.0, settlementCashGain - autoRepay)
+            if db.personal_debt <= 0.5 then
+                db.personal_debt = 0.0
+                db.debt_cleared = true
+                debtJustCleared = true
+                state.resources.reputation = GameState.Clamp(state.resources.reputation + 20.0, 0.0, 100.0)
+                state.skills.courage = GameState.Clamp(state.skills.courage + 15.0, 0.0, 100.0)
+                GameState.AddMilestone(state, "debt_cleared_comeback", "夜市日结清偿全部创业债！")
+            end
+        end
+    end
+    state.resources.cash = state.resources.cash + settlementCashGain
+    state.stall.total_profit = state.stall.total_profit + eraBonus + helperBonus
+
+    -- 5. 首夜毕业启动积蓄解封（确保 MQ_06 后流动资金跃升至 ~¥14,800，零卡钱直通 Lv2 升级与租办公室）
+    local shouldUnseal = (opts.unlock_graduation_savings == true)
+        or (state.quests.states["MQ_06"] == "COMPLETED" and state.quests.first_night_settled ~= true)
+    local graduationUnseal = 0.0
+    if shouldUnseal and state.quests.first_night_settled ~= true then
+        local targetCash = GameState.SafeNum(state.profile.locked_graduation_savings, 14800.0)
+        graduationUnseal = math.max(0.0, math.floor(targetCash - state.resources.cash + 0.5))
+        state.resources.cash = state.resources.cash + graduationUnseal
+        state.quests.first_night_settled = true
+        GameState.AddMilestone(state, "first_night_settled", "首夜日结并解封毕业启动积蓄")
+        GameState.AddTimeline(
+            state,
+            string.format("首夜摆摊站稳脚跟，解封毕业积蓄，可用资金达到 %s！", GameState.FormatMoney(state.resources.cash)),
+            "stall"
+        )
+    end
+
+    -- 6. 统计采样、回满体力、推进至次日
+    state.stats.days_completed = state.stats.days_completed + 1
+    state.stats.mood_weighted_sum = state.stats.mood_weighted_sum + state.resources.mood
+    state.stats.mood_weight_total = state.stats.mood_weight_total + 1.0
+    state.stats.health_sum = state.stats.health_sum + state.resources.health
+    state.stats.health_samples = state.stats.health_samples + 1
+    local netWorth = GameState.GetNetWorth(state)
+    if netWorth > state.stats.max_net_worth then
+        state.stats.max_net_worth = netWorth
+    end
+
+    state.resources.stamina = state.resources.stamina_max
+    w.day = finishedDay + 1
+    w.hour = GameState.SafeNum(opts.next_hour, TimeCycleManager.DAY_START_HOUR)
+    w.day_elapsed_sec = 0.0
+    w.weather = "clear"
+
+    -- 重置当日摆摊流水
+    b.stall_today_sales = 0
+    b.stall_today_revenue = 0.0
+    b.stall_today_cost = 0.0
+    b.stall_today_cogs = 0.0
+    b.helper_served_today = 0
+
+    local personalCashDelta = settlementCashGain + graduationUnseal
+    local companyCashDelta = (b.office_rented and su.active and not su.bankrupt_sealed) and officeNet or 0.0
+    local totalGained = personalCashDelta
+    local summaryLines = {
+        string.format(
+            "现场出餐 %d 份，营收 %s − 成本 %s = 净利 %s",
+            onsiteSales,
+            GameState.FormatMoney(onsiteRevenue),
+            GameState.FormatMoney(onsiteCogs),
+            GameState.FormatMoney(onsiteNet)
+        ),
+        string.format("年代经营折算 (%d倍)：%s", math.floor(eraMult + 0.5), GameState.FormatMoney(eraBonus, { with_sign = true })),
+    }
+    if helperBonus > 0 then
+        table.insert(summaryLines, string.format("3D 帮工自动出餐收益：%s", GameState.FormatMoney(helperBonus, { with_sign = true })))
+    end
+    if graduationUnseal > 0 then
+        table.insert(summaryLines, string.format("毕业启动积蓄解封：%s", GameState.FormatMoney(graduationUnseal, { with_sign = true })))
+    end
+    if b.office_rented then
+        table.insert(summaryLines, string.format("孵化楼101公司账户净流（独立核算）：%s", GameState.FormatMoney(companyCashDelta, { with_sign = true })))
+        if bankruptTriggered then
+            table.insert(summaryLines, "【突发】公司现金归零触发查封！已激活【降维打击】回夜市翻身")
+        elseif su.runway_alert and not su.bankrupt_sealed then
+            table.insert(summaryLines, string.format("【红警】公司现金跑道仅剩 %.1f 天，请及时注资或融资！", su.runway_days))
+        end
+    end
+    if debtRepaid > 0.0 then
+        if debtJustCleared then
+            table.insert(summaryLines, string.format("日结 40%% 自动还债 -%s · 全部创业债务已清零！", GameState.FormatMoney(debtRepaid)))
+        else
+            table.insert(summaryLines, string.format("夜市日结 40%% 自动还债：-%s（剩余负债 %s）", GameState.FormatMoney(debtRepaid), GameState.FormatMoney(db.personal_debt)))
+        end
+    end
+
+    return {
+        day = finishedDay,
+        next_day = w.day,
+        year = state.year,
+        onsite_sales = onsiteSales,
+        onsite_revenue = math.floor(onsiteRevenue + 0.5),
+        onsite_cost = math.floor(onsiteCost + 0.5),
+        onsite_cogs = math.floor(onsiteCogs + 0.5),
+        onsite_net = math.floor(onsiteNet + 0.5),
+        era_mult = eraMult,
+        era_bonus = eraBonus,
+        helper_bonus = helperBonus,
+        office_net = officeNet,
+        office_rented = (b.office_rented == true),
+        personal_cash_delta = personalCashDelta,
+        personal_cash_delta_text = GameState.FormatMoney(personalCashDelta, { with_sign = true }),
+        company_cash_delta = companyCashDelta,
+        company_cash_delta_text = GameState.FormatMoney(companyCashDelta, { with_sign = true }),
+        company_cash_after = su.company_cash,
+        company_cash_after_text = GameState.FormatMoney(su.company_cash),
+        runway_alert = (su.runway_alert == true),
+        bankrupt_triggered = bankruptTriggered,
+        bankrupt_detail = bankruptDetail,
+        debt_repaid = debtRepaid,
+        debt_just_cleared = debtJustCleared,
+        graduation_unseal = graduationUnseal,
+        total_gained = totalGained,
+        total_gained_text = GameState.FormatMoney(totalGained, { with_sign = true }),
+        cash_after = state.resources.cash,
+        cash_after_text = GameState.FormatMoney(state.resources.cash),
+        summary_lines = summaryLines,
+    }
+end
+
+--- 跨年年代状态推进（默认 2015->2018->2020->2023->2030->2035，支持指定 targetYear）
+---@param state table
+---@param targetYear? integer
+---@return table transitionResult
+function TimeCycleManager.AdvanceEra(state, targetYear)
+    local fromYear = math.floor(GameState.SafeNum(state.year, 2015))
+    local nextYear = GameState.END_YEAR
+    if targetYear ~= nil then
+        nextYear = math.floor(GameState.Clamp(targetYear, GameState.START_YEAR, GameState.END_YEAR))
+    else
+        for i = 1, #ERA_MILESTONE_YEARS do
+            if ERA_MILESTONE_YEARS[i] > fromYear then
+                nextYear = ERA_MILESTONE_YEARS[i]
+                break
+            end
+        end
+    end
+
+    state.year = nextYear
+    state.world.era_year = nextYear
+    state.world.era_group = GameState.GetEraGroup(nextYear)
+    state.age = state.profile.start_age + (nextYear - GameState.START_YEAR)
+    state.world.weather = "clear"
+
+    local yd = GameState.GetYearInfo(nextYear)
+    state.events.last_headline = yd.headline or state.events.last_headline
+    state.stats.era_transitions = state.stats.era_transitions + 1
+
+    if nextYear >= 2035 then
+        state.quests.chapter = math.max(state.quests.chapter, 6)
+    elseif nextYear >= 2027 then
+        state.quests.chapter = math.max(state.quests.chapter, 5)
+    elseif nextYear >= 2023 then
+        state.quests.chapter = math.max(state.quests.chapter, 4)
+    elseif nextYear >= 2020 then
+        state.quests.chapter = math.max(state.quests.chapter, 3)
+    elseif nextYear >= 2018 then
+        state.quests.chapter = math.max(state.quests.chapter, 2)
+    end
+
+    GameState.UnlockProp(state, state.world.era_group)
+    GameState.AddMilestone(state, string.format("era_%d", nextYear), string.format("迈入 %d 年新纪元", nextYear))
+    GameState.AddTimeline(state, string.format("街区跨年变身：%d -> %d，%s", fromYear, nextYear, yd.era_screen_title or ""), "era")
+
+    return {
+        ok = true,
+        from_year = fromYear,
+        to_year = nextYear,
+        era_group = state.world.era_group,
+        screen_title = yd.era_screen_title or string.format("%d 新纪元", nextYear),
+        screen_color = yd.era_screen_color or "#FF9F43",
+        headline = yd.headline or "",
+        is_near_future = yd.is_near_future == true,
+    }
+end
+
+return TimeCycleManager
