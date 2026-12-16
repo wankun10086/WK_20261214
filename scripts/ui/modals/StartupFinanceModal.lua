@@ -39,9 +39,10 @@ local function buildHeader(tag, tagTone, title, closeId, onClose)
             }),
             UI.Panel({
                 id = closeId,
-                height = 28,
-                paddingHorizontal = 10,
-                borderRadius = 8,
+                minHeight = 44,
+                minWidth = 56,
+                paddingHorizontal = 12,
+                borderRadius = 10,
                 backgroundColor = { 42, 54, 74, 220 },
                 borderColor = COLORS.glassBorderStrong,
                 borderWidth = 1,
@@ -54,7 +55,7 @@ local function buildHeader(tag, tagTone, title, closeId, onClose)
                 children = {
                     HUDTheme.Text({
                         text = "[关闭]",
-                        fontSize = FONT_SIZE.CAPTION,
+                        fontSize = FONT_SIZE.BODY_SMALL,
                         fontWeight = "bold",
                         fontColor = COLORS.textSecondary,
                         pointerEvents = "none",
@@ -133,11 +134,30 @@ function StartupFinanceModal.BuildStartupDashboard(view, callbacks, closeFn)
         },
     })
 
-    -- 模式切换行（未拿 VC 融资前可在现金流派与融资扩张派之间自由切换）
+    -- 模式切换行（未拿 VC 融资前可在现金流派与融资扩张派之间自由切换；融资后锁定股权模式）
+    local vcRound = v.vc_round
+    local hasVcRound = (v.vc_locked == true) or (v.can_switch_to_bootstrap == false) or (type(vcRound) == "string" and vcRound ~= "" and vcRound ~= "none")
     local opcTag = (v.pivoted_to_opc == true) and " · [OPC 一人公司运转中]" or ""
+    local modeSubChildren = {
+        HUDTheme.Text({
+            text = string.format("路线：%s%s（个人 %s）", tostring(v.mode_label or "现金流派"), opcTag, tostring(v.personal_cash_text or "¥0")),
+            fontSize = FONT_SIZE.BODY_SMALL,
+            fontColor = (v.pivoted_to_opc == true) and COLORS.techBlue or COLORS.textSecondary,
+        }),
+    }
+    if hasVcRound then
+        table.insert(modeSubChildren, HUDTheme.Text({
+            id = "su_vc_lock_hint",
+            text = "融资后已锁定股权模式",
+            fontSize = FONT_SIZE.CAPTION,
+            fontWeight = "bold",
+            fontColor = COLORS.warning,
+        }))
+    end
     local modeRow = UI.Panel({
         width = "100%",
         flexDirection = "row",
+        flexWrap = "wrap",
         alignItems = "center",
         gap = 6,
         paddingHorizontal = 10,
@@ -147,35 +167,38 @@ function StartupFinanceModal.BuildStartupDashboard(view, callbacks, closeFn)
         borderColor = (v.pivoted_to_opc == true) and COLORS.techBlue or COLORS.glassBorder,
         borderWidth = 1,
         children = {
-            HUDTheme.Text({
-                text = string.format("路线：%s%s（个人 %s）", tostring(v.mode_label or "现金流派"), opcTag, tostring(v.personal_cash_text or "¥0")),
-                fontSize = FONT_SIZE.CAPTION,
-                fontColor = (v.pivoted_to_opc == true) and COLORS.techBlue or COLORS.textSecondary,
+            UI.Panel({
                 flexGrow = 1,
                 flexShrink = 1,
+                gap = 2,
+                children = modeSubChildren,
             }),
             UI.Button({
                 id = "su_btn_mode_bootstrap",
-                text = "现金流派",
-                variant = (v.mode == "bootstrap") and "success" or "secondary",
-                height = 28,
+                text = hasVcRound and "现金流派(已锁)" or "现金流派",
+                variant = (v.mode == "bootstrap" and not hasVcRound) and "success" or "secondary",
+                disabled = hasVcRound,
+                height = 44,
                 onClick = function()
+                    if hasVcRound then
+                        return
+                    end
+                    closeFn(false)
                     if type(cbs.onSwitchMode) == "function" then
                         cbs.onSwitchMode("bootstrap")
                     end
-                    closeFn(false)
                 end,
             }),
             UI.Button({
                 id = "su_btn_mode_vc",
                 text = "融资扩张派",
                 variant = (v.mode == "vc") and "primary" or "secondary",
-                height = 28,
+                height = 44,
                 onClick = function()
+                    closeFn(false)
                     if type(cbs.onSwitchMode) == "function" then
                         cbs.onSwitchMode("vc")
                     end
-                    closeFn(false)
                 end,
             }),
         },
@@ -224,7 +247,7 @@ function StartupFinanceModal.BuildStartupDashboard(view, callbacks, closeFn)
                         text = st.built and "已建成" or ("建造 " .. tostring(st.cost_text)),
                         variant = st.built and "secondary" or (st.can_build and "primary" or "secondary"),
                         disabled = (st.built == true) or (not st.can_build),
-                        height = 30,
+                        height = 44,
                         onClick = function()
                             if (not st.built) and st.can_build and type(cbs.onBuildSlot) == "function" then
                                 cbs.onBuildSlot(idx)
@@ -274,7 +297,7 @@ function StartupFinanceModal.BuildStartupDashboard(view, callbacks, closeFn)
                     id = "su_btn_pivot_opc",
                     text = "一键转型 OPC",
                     variant = "primary",
-                    height = 32,
+                    height = 44,
                     onClick = function()
                         if type(cbs.onPivotToOPC) == "function" then
                             cbs.onPivotToOPC()
@@ -303,8 +326,188 @@ function StartupFinanceModal.BuildStartupDashboard(view, callbacks, closeFn)
             },
         }))
     end
+
+    -- 融资对赌 KPI 考核提示（兼容 string 或 table 结构）
+    local kpiText = nil
+    local kpiBreached = false
+    if type(v.vc_kpi_summary) == "string" and v.vc_kpi_summary ~= "" then
+        kpiText = v.vc_kpi_summary
+        kpiBreached = (string.find(kpiText, "违约", 1, true) ~= nil) or (string.find(kpiText, "未达标", 1, true) ~= nil)
+    elseif type(v.vc_kpi_summary) == "table" then
+        local ks = v.vc_kpi_summary
+        kpiBreached = (ks.breached == true) or (ks.failed == true)
+        if type(ks.text) == "string" and ks.text ~= "" then
+            kpiText = ks.text
+        elseif type(ks.target_pmf) == "number" and ks.target_pmf > 0 then
+            local dl = ks.deadline_year and string.format(" · 截止 %d 年", math.floor(tonumber(ks.deadline_year) or 2020)) or ""
+            local curPmf = math.floor(tonumber(v.pmf) or 0)
+            kpiText = string.format("融资对赌 KPI：PMF %d%% / 目标 %d%%%s", curPmf, math.floor(ks.target_pmf), dl)
+        end
+    end
+    if kpiText ~= nil and kpiText ~= "" then
+        table.insert(scrollList, UI.Panel({
+            id = "su_vc_kpi_card",
+            width = "100%",
+            paddingHorizontal = 10,
+            paddingVertical = 7,
+            borderRadius = 9,
+            backgroundColor = kpiBreached and COLORS.dangerSoft or COLORS.warmAmberSoft,
+            borderColor = kpiBreached and COLORS.danger or COLORS.warmAmber,
+            borderWidth = 1,
+            children = {
+                HUDTheme.MultilineLabel({
+                    text = HUDTheme.SafeText(kpiText),
+                    fontSize = FONT_SIZE.BODY_SMALL,
+                    fontWeight = "bold",
+                    fontColor = kpiBreached and COLORS.danger or COLORS.textGold,
+                }),
+            },
+        }))
+    end
     for _, sc in ipairs(slotCards) do
         table.insert(scrollList, sc)
+    end
+
+    -- L3 核心团队与招聘区块（员工薪资计入公司燃烧率，技能提升 PMF 与营收）
+    local empPanel = type(v.employee_panel) == "table" and v.employee_panel or nil
+    if empPanel ~= nil then
+        local hiredList = type(empPanel.hired) == "table" and empPanel.hired or {}
+        local candList = type(empPanel.candidates) == "table" and empPanel.candidates or {}
+        local maxSlots = math.floor(tonumber(empPanel.max_slots) or 3)
+        local dailyPayroll = tonumber(empPanel.daily_payroll) or 0.0
+
+        table.insert(scrollList, UI.Panel({
+            id = "su_emp_header",
+            width = "100%",
+            marginTop = 4,
+            paddingHorizontal = 10,
+            paddingVertical = 6,
+            borderRadius = 8,
+            backgroundColor = COLORS.glassBgLight,
+            borderColor = COLORS.techBlue,
+            borderWidth = 1,
+            flexDirection = "row",
+            justifyContent = "space-between",
+            alignItems = "center",
+            children = {
+                HUDTheme.Text({
+                    text = string.format("【核心团队与招聘】 %d / %d 人", #hiredList, maxSlots),
+                    fontSize = FONT_SIZE.BODY_SMALL,
+                    fontWeight = "bold",
+                    fontColor = COLORS.techBlue,
+                }),
+                HUDTheme.Text({
+                    text = "日薪总支出 " .. HUDTheme.FormatMoneyExact(dailyPayroll),
+                    fontSize = FONT_SIZE.CAPTION,
+                    fontWeight = "bold",
+                    fontColor = COLORS.warmOrange,
+                }),
+            },
+        }))
+
+        for _, emp in ipairs(hiredList) do
+            table.insert(scrollList, UI.Panel({
+                width = "100%",
+                flexDirection = "row",
+                alignItems = "center",
+                gap = 8,
+                paddingHorizontal = 10,
+                paddingVertical = 7,
+                borderRadius = 9,
+                backgroundColor = COLORS.glassCard,
+                borderColor = COLORS.success,
+                borderWidth = 1,
+                children = {
+                    UI.Panel({
+                        flexGrow = 1,
+                        flexShrink = 1,
+                        gap = 2,
+                        children = {
+                            HUDTheme.Text({
+                                text = string.format("%s · %s", HUDTheme.SafeText(emp.name or emp.id), HUDTheme.SafeText(emp.role or "核心成员")),
+                                fontSize = FONT_SIZE.BODY_SMALL,
+                                fontWeight = "bold",
+                                fontColor = COLORS.text,
+                            }),
+                            HUDTheme.Text({
+                                text = string.format("技能 %d · 忠诚 %d%% · 日薪 %s",
+                                    math.floor(tonumber(emp.skill) or 1),
+                                    math.floor(tonumber(emp.loyalty) or 80),
+                                    HUDTheme.FormatMoneyExact(emp.daily_salary or 0)),
+                                fontSize = FONT_SIZE.CAPTION,
+                                fontColor = COLORS.textSecondary,
+                            }),
+                        },
+                    }),
+                    UI.Button({
+                        id = "su_btn_fire_" .. tostring(emp.id),
+                        text = "裁员",
+                        variant = "danger",
+                        height = 44,
+                        onClick = function()
+                            closeFn(false)
+                            if type(cbs.onFireEmployee) == "function" then
+                                cbs.onFireEmployee(emp.id)
+                            end
+                        end,
+                    }),
+                },
+            }))
+        end
+
+        local canHireMore = (#hiredList < maxSlots)
+        for _, cand in ipairs(candList) do
+            local hireCost = tonumber(cand.hire_cost) or 0.0
+            local affordable = (tonumber(v.company_cash) or 0.0) >= hireCost
+            local canHireThis = canHireMore and affordable
+            table.insert(scrollList, UI.Panel({
+                width = "100%",
+                flexDirection = "row",
+                alignItems = "center",
+                gap = 8,
+                paddingHorizontal = 10,
+                paddingVertical = 7,
+                borderRadius = 9,
+                backgroundColor = COLORS.glassCard,
+                borderColor = COLORS.glassBorder,
+                borderWidth = 1,
+                children = {
+                    UI.Panel({
+                        flexGrow = 1,
+                        flexShrink = 1,
+                        gap = 2,
+                        children = {
+                            HUDTheme.Text({
+                                text = string.format("%s · %s（技能 %d）", HUDTheme.SafeText(cand.name or cand.id), HUDTheme.SafeText(cand.role or "候选人"), math.floor(tonumber(cand.skill) or 1)),
+                                fontSize = FONT_SIZE.BODY_SMALL,
+                                fontWeight = "bold",
+                                fontColor = COLORS.textGold,
+                            }),
+                            HUDTheme.MultilineLabel({
+                                text = string.format("%s · 日薪 %s", HUDTheme.SafeText(cand.desc or "加速产品研发与营收"), HUDTheme.FormatMoneyExact(cand.daily_salary or 0)),
+                                fontSize = FONT_SIZE.CAPTION,
+                                fontColor = COLORS.textSecondary,
+                            }),
+                        },
+                    }),
+                    UI.Button({
+                        id = "su_btn_hire_" .. tostring(cand.id),
+                        text = "招募 " .. HUDTheme.FormatMoneyExact(hireCost),
+                        variant = canHireThis and "primary" or "secondary",
+                        disabled = not canHireThis,
+                        height = 44,
+                        onClick = function()
+                            if canHireThis then
+                                closeFn(false)
+                                if type(cbs.onHireEmployee) == "function" then
+                                    cbs.onHireEmployee(cand.id)
+                                end
+                            end
+                        end,
+                    }),
+                },
+            }))
+        end
     end
 
     local footerActions = UI.Panel({
@@ -318,7 +521,7 @@ function StartupFinanceModal.BuildStartupDashboard(view, callbacks, closeFn)
                 text = "注资 +¥3,000",
                 variant = "success",
                 disabled = (tonumber(v.personal_cash) or 0) < 3000,
-                height = 32,
+                height = 44,
                 onClick = function()
                     if type(cbs.onInjectCash) == "function" then
                         cbs.onInjectCash(3000)
@@ -331,7 +534,7 @@ function StartupFinanceModal.BuildStartupDashboard(view, callbacks, closeFn)
                 text = "分红 +¥3,000",
                 variant = "secondary",
                 disabled = not v.can_withdraw_dividend,
-                height = 32,
+                height = 44,
                 onClick = function()
                     if v.can_withdraw_dividend and type(cbs.onWithdrawDividend) == "function" then
                         cbs.onWithdrawDividend(3000)
@@ -343,7 +546,7 @@ function StartupFinanceModal.BuildStartupDashboard(view, callbacks, closeFn)
                 id = "su_btn_open_termsheet",
                 text = "路演融资 Term Sheet",
                 variant = v.can_pitch_vc and "primary" or "secondary",
-                height = 32,
+                height = 44,
                 onClick = function()
                     closeFn(false)
                     if type(cbs.onOpenTermSheet) == "function" then
@@ -355,8 +558,9 @@ function StartupFinanceModal.BuildStartupDashboard(view, callbacks, closeFn)
                 id = "su_btn_trigger_bankrupt",
                 text = "清算关停",
                 variant = "danger",
-                height = 32,
+                height = 44,
                 onClick = function()
+                    closeFn(false)
                     if type(cbs.onTriggerBankruptcy) == "function" then
                         cbs.onTriggerBankruptcy()
                     end
@@ -367,8 +571,10 @@ function StartupFinanceModal.BuildStartupDashboard(view, callbacks, closeFn)
 
     return HUDTheme.GlassPanel({
         id = "modalStartupDashboard",
-        width = 560,
-        height = 468,
+        width = 580,
+        maxWidth = "94%",
+        height = 492,
+        maxHeight = "92%",
         paddingHorizontal = 16,
         paddingVertical = 14,
         gap = 8,
@@ -447,11 +653,85 @@ function StartupFinanceModal.BuildTermSheetModal(view, callbacks, closeFn)
             local riskColor = off.has_personal_guarantee and COLORS.danger or COLORS.success
             local perkStr = string.format(
                 "注资 %s · 稀释 %.0f%% · 估值 %.2fx · CAC折扣 %.0f%%",
-                tostring(off.amount_text),
+                tostring(off.amount_text or HUDTheme.FormatMoney(off.amount or 0)),
                 tonumber(off.dilution) or 15.0,
                 tonumber(off.valuation_mult) or 1.0,
                 (tonumber(off.cac_discount) or 0.0) * 100.0
             )
+            local kpiLine = nil
+            if type(off.kpi_desc) == "string" and off.kpi_desc ~= "" then
+                kpiLine = off.kpi_desc
+            elseif type(off.kpi_text) == "string" and off.kpi_text ~= "" then
+                kpiLine = off.kpi_text
+            elseif type(off.kpi_target_pmf) == "number" and off.kpi_target_pmf > 0 then
+                local dlStr = (type(off.kpi_deadline_year) == "number" and off.kpi_deadline_year > 0)
+                    and string.format("（截止 %d 年）", math.floor(off.kpi_deadline_year))
+                    or ""
+                kpiLine = string.format("对赌考核：PMF 达 %d%%%s", math.floor(off.kpi_target_pmf), dlStr)
+            end
+            ---@type Widget[]
+            local cardChildren = {
+                UI.Panel({
+                    width = "100%",
+                    flexDirection = "row",
+                    alignItems = "center",
+                    justifyContent = "space-between",
+                    gap = 8,
+                    children = {
+                        UI.Panel({
+                            flexGrow = 1,
+                            flexShrink = 1,
+                            gap = 2,
+                            children = {
+                                HUDTheme.Text({
+                                    text = tostring(off.investor_name),
+                                    fontSize = FONT_SIZE.BODY_SMALL,
+                                    fontWeight = "bold",
+                                    fontColor = COLORS.textGold,
+                                }),
+                                HUDTheme.Text({
+                                    text = perkStr,
+                                    fontSize = FONT_SIZE.CAPTION,
+                                    fontWeight = "bold",
+                                    fontColor = COLORS.techBlue,
+                                }),
+                            },
+                        }),
+                        UI.Button({
+                            id = "ts_btn_accept_" .. tostring(off.id),
+                            text = "签署协议",
+                            variant = off.has_personal_guarantee and "warning" or "primary",
+                            disabled = not eligible,
+                            height = 44,
+                            onClick = function()
+                                if eligible and type(cbs.onAcceptSheet) == "function" then
+                                    cbs.onAcceptSheet(off.id)
+                                    closeFn(true)
+                                end
+                            end,
+                        }),
+                    },
+                }),
+                HUDTheme.Text({
+                    text = riskText,
+                    fontSize = FONT_SIZE.CAPTION,
+                    fontWeight = "bold",
+                    fontColor = riskColor,
+                }),
+            }
+            if kpiLine ~= nil then
+                table.insert(cardChildren, HUDTheme.Text({
+                    text = HUDTheme.SafeText(kpiLine),
+                    fontSize = FONT_SIZE.CAPTION,
+                    fontWeight = "bold",
+                    fontColor = COLORS.warmAmber,
+                }))
+            end
+            table.insert(cardChildren, HUDTheme.MultilineLabel({
+                text = tostring(off.desc or ""),
+                fontSize = FONT_SIZE.CAPTION,
+                fontColor = COLORS.textSecondary,
+            }))
             table.insert(offerCards, UI.Panel({
                 width = "100%",
                 paddingHorizontal = 10,
@@ -461,64 +741,13 @@ function StartupFinanceModal.BuildTermSheetModal(view, callbacks, closeFn)
                 borderColor = off.has_personal_guarantee and COLORS.danger or COLORS.glassBorderStrong,
                 borderWidth = 1,
                 gap = 4,
-                children = {
-                    UI.Panel({
-                        width = "100%",
-                        flexDirection = "row",
-                        alignItems = "center",
-                        justifyContent = "space-between",
-                        gap = 8,
-                        children = {
-                            UI.Panel({
-                                flexGrow = 1,
-                                flexShrink = 1,
-                                gap = 2,
-                                children = {
-                                    HUDTheme.Text({
-                                        text = tostring(off.investor_name),
-                                        fontSize = FONT_SIZE.BODY_SMALL,
-                                        fontWeight = "bold",
-                                        fontColor = COLORS.textGold,
-                                    }),
-                                    HUDTheme.Text({
-                                        text = perkStr,
-                                        fontSize = FONT_SIZE.CAPTION,
-                                        fontWeight = "bold",
-                                        fontColor = COLORS.techBlue,
-                                    }),
-                                },
-                            }),
-                            UI.Button({
-                                id = "ts_btn_accept_" .. tostring(off.id),
-                                text = "签署协议",
-                                variant = off.has_personal_guarantee and "warning" or "primary",
-                                disabled = not eligible,
-                                height = 32,
-                                onClick = function()
-                                    if eligible and type(cbs.onAcceptSheet) == "function" then
-                                        cbs.onAcceptSheet(off.id)
-                                        closeFn(true)
-                                    end
-                                end,
-                            }),
-                        },
-                    }),
-                    HUDTheme.Text({
-                        text = riskText,
-                        fontSize = FONT_SIZE.CAPTION,
-                        fontWeight = "bold",
-                        fontColor = riskColor,
-                    }),
-                    HUDTheme.MultilineLabel({
-                        text = tostring(off.desc or ""),
-                        fontSize = FONT_SIZE.CAPTION,
-                        fontColor = COLORS.textSecondary,
-                    }),
-                },
+                children = cardChildren,
             }))
         end
     end
 
+    local tsVcRound = v.vc_round
+    local tsHasVcRound = (v.vc_locked == true) or (v.can_switch_to_bootstrap == false) or (type(tsVcRound) == "string" and tsVcRound ~= "" and tsVcRound ~= "none")
     local footer = UI.Panel({
         width = "100%",
         flexDirection = "row",
@@ -528,11 +757,15 @@ function StartupFinanceModal.BuildTermSheetModal(view, callbacks, closeFn)
         children = {
             UI.Button({
                 id = "ts_btn_reject_bootstrap",
-                text = "婉拒融资 · 坚持自力更生现金流派",
-                variant = "success",
-                height = 34,
+                text = tsHasVcRound and "融资后已锁定股权模式" or "婉拒融资 · 坚持自力更生现金流派",
+                variant = tsHasVcRound and "secondary" or "success",
+                disabled = tsHasVcRound,
+                height = 44,
                 flexGrow = 1,
                 onClick = function()
+                    if tsHasVcRound then
+                        return
+                    end
                     if type(cbs.onRejectToBootstrap) == "function" then
                         cbs.onRejectToBootstrap()
                     end
@@ -544,8 +777,10 @@ function StartupFinanceModal.BuildTermSheetModal(view, callbacks, closeFn)
 
     return HUDTheme.GlassPanel({
         id = "modalTermSheet",
-        width = 560,
-        height = 468,
+        width = 580,
+        maxWidth = "94%",
+        height = 480,
+        maxHeight = "92%",
         paddingHorizontal = 16,
         paddingVertical = 14,
         gap = 8,
@@ -615,24 +850,30 @@ function StartupFinanceModal.BuildBankruptcyComebackModal(view, callbacks, close
         },
     })
 
+    local buffDaysLeft = math.floor(tonumber(v.buff_demotion_days_left) or 0)
+    local buffTitle = (v.buff_demotion_strike == true)
+        and (buffDaysLeft > 0
+            and string.format("【降维打击】Buff 生效中（剩余 %d 天）", buffDaysLeft)
+            or "【降维打击】Buff 已激活（脱下长衫重回烟火夜市）")
+        or "【降维打击】Buff 已结束（按常态夜市经营）"
     local buffCard = UI.Panel({
         width = "100%",
         paddingHorizontal = 10,
         paddingVertical = 8,
         borderRadius = 10,
-        backgroundColor = COLORS.warmAmberSoft,
-        borderColor = COLORS.warmAmber,
+        backgroundColor = (v.buff_demotion_strike == true) and COLORS.warmAmberSoft or COLORS.glassCard,
+        borderColor = (v.buff_demotion_strike == true) and COLORS.warmAmber or COLORS.glassBorder,
         borderWidth = 1,
         gap = 3,
         children = {
             HUDTheme.Text({
-                text = "【降维打击】Buff 已激活（脱下长衫重回烟火夜市）",
+                text = buffTitle,
                 fontSize = FONT_SIZE.BODY_SMALL,
                 fontWeight = "bold",
-                fontColor = COLORS.warmAmber,
+                fontColor = (v.buff_demotion_strike == true) and COLORS.warmAmber or COLORS.textSecondary,
             }),
             HUDTheme.MultilineLabel({
-                text = "铁板烤制提速 30% · 烤冷面售价加成 +20% · 补给点进货直享 9 折优惠！",
+                text = "铁板烤制提速 30% · 烤冷面售价加成 +20% · 补给点进货直享 9 折优惠（限时生效，清债或重启后自动结束）。",
                 fontSize = FONT_SIZE.CAPTION,
                 fontColor = COLORS.text,
             }),
@@ -659,7 +900,7 @@ function StartupFinanceModal.BuildBankruptcyComebackModal(view, callbacks, close
                 text = "偿还 ¥5,000",
                 variant = "secondary",
                 disabled = not canPay5k,
-                height = 36,
+                height = 44,
                 onClick = function()
                     if canPay5k and type(cbs.onRepayDebt) == "function" then
                         cbs.onRepayDebt(5000)
@@ -672,7 +913,7 @@ function StartupFinanceModal.BuildBankruptcyComebackModal(view, callbacks, close
                 text = hasDebt and ("全额还清 " .. HUDTheme.FormatMoneyExact(debt)) or "债务已清零",
                 variant = canPayAll and "primary" or "secondary",
                 disabled = not canPayAll,
-                height = 36,
+                height = 44,
                 onClick = function()
                     if canPayAll and type(cbs.onRepayDebt) == "function" then
                         cbs.onRepayDebt(debt)
@@ -685,7 +926,7 @@ function StartupFinanceModal.BuildBankruptcyComebackModal(view, callbacks, close
                 text = "撕掉封条 · 重启创业 (-¥8,000)",
                 variant = (v.can_reopen == true) and "success" or "secondary",
                 disabled = (v.can_reopen ~= true),
-                height = 36,
+                height = 44,
                 flexGrow = 1,
                 onClick = function()
                     if v.can_reopen == true and type(cbs.onReopenOffice) == "function" then
@@ -699,7 +940,9 @@ function StartupFinanceModal.BuildBankruptcyComebackModal(view, callbacks, close
 
     return HUDTheme.GlassPanel({
         id = "modalBankruptcyComeback",
-        width = 520,
+        width = 540,
+        maxWidth = "92%",
+        maxHeight = "90%",
         paddingHorizontal = 16,
         paddingVertical = 14,
         gap = 10,
@@ -712,9 +955,19 @@ function StartupFinanceModal.BuildBankruptcyComebackModal(view, callbacks, close
             buildHeader("[查封与翻身]", hasDebt and "red" or "green", "破产清盘 · 夜市还债东山再起", "bk_btn_close", function()
                 closeFn(true)
             end),
-            sealCard,
-            buffCard,
-            cashInfo,
+            UI.ScrollView({
+                width = "100%",
+                flexShrink = 1,
+                scrollY = true,
+                showScrollbar = true,
+                children = {
+                    UI.Panel({
+                        width = "100%",
+                        gap = 10,
+                        children = { sealCard, buffCard, cashInfo },
+                    }),
+                },
+            }),
             btnRow,
         },
     })

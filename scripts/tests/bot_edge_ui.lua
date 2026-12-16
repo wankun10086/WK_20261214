@@ -36,6 +36,11 @@ local function restartFreshRun(b, regretId)
             b:WaitFrames(4)
         end
         api.ClickWidget("receipt_btn_restart")
+        b:WaitFrames(3)
+        local cSnap = b:Snap()
+        if cSnap.modals.contextModal and cSnap.modals.contextMode == "confirm_dialog" then
+            api.ClickWidget("confirm_btn_ok")
+        end
         b:WaitFrames(5)
     end
     local ok = api.StartNewGame(regretId or "REGRET_01")
@@ -55,6 +60,11 @@ local function saveAndReloadViaUI(b)
     api.TriggerHudButton("open_summary")
     b:WaitFrames(4)
     api.ClickWidget("receipt_btn_restart")
+    b:WaitFrames(3)
+    local cSnap2 = b:Snap()
+    if cSnap2.modals.contextModal and cSnap2.modals.contextMode == "confirm_dialog" then
+        api.ClickWidget("confirm_btn_ok")
+    end
     b:WaitFrames(5)
 
     local qsSnap = b:Snap()
@@ -256,14 +266,17 @@ bot:Start(function(b)
         b:Check((not qClosed.modals.contextModal) and qClosed.vcVisible and qClosed.vcEnabled and qClosed.hudBottomDockVisible, "W1_ISSUE023_TAB_CLOSES_QUEST_LOG",
             string.format("Tab closed quest_log & VC/dock restored (open=%s vis=%s en=%s dock=%s)", tostring(qClosed.modals.contextModal), tostring(qClosed.vcVisible), tostring(qClosed.vcEnabled), tostring(qClosed.hudBottomDockVisible)), true)
 
-        -- Wave 2 ISSUE-033: 17:30 后顶栏按钮自动变为 [小票] 且点击一键打开小票 + 体力徽标显示
-        b:Check(string.find(qClosed.hudStaminaText or "", "体力", 1, true) ~= nil and qClosed.hudTopActionLabel == "[小票]",
-            "W2_ISSUE033_EDGE_TOP_STAMINA_AND_RECEIPT",
+        -- M9 顶栏分层与底栏 [人生] 面板：体力徽标显示，17:30 后 [跳黄昏] 保持固定语义，[小票] 迁入 [人生] 面板
+        b:Check(string.find(qClosed.hudStaminaText or "", "体力", 1, true) ~= nil and string.find(qClosed.hudTopActionLabel or "", "跳黄昏", 1, true) ~= nil,
+            "M9_TOP_STAMINA_AND_FIXED_DUSK_BTN",
             string.format("hudStamina='%s' topBtn='%s'", tostring(qClosed.hudStaminaText), tostring(qClosed.hudTopActionLabel)), true)
-        local okTopRec = api.ClickWidget("hud_btn_jump_dusk")
+        local okLife = api.TriggerHudButton("open_life")
         b:WaitFrames(4)
-        b:Check(okTopRec and b:Snap().modals.endingModal, "W2_ISSUE033_TOP_RECEIPT_ONE_CLICK",
-            "Clicking top [小票] opened EndingReceiptModal directly", true)
+        local lifeSnap = b:Snap()
+        local okLifeRec = okLife and lifeSnap.modals.contextMode == "life_panel" and api.ClickWidget("life_btn_open_receipt")
+        b:WaitFrames(4)
+        b:Check(okLifeRec and b:Snap().modals.endingModal, "M9_LIFE_PANEL_OPENS_RECEIPT",
+            "Clicking bottom [人生] -> life_btn_open_receipt opened EndingReceiptModal", true)
         api.PressEscape()
         b:WaitFrames(4)
 

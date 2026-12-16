@@ -25,6 +25,27 @@ local StallService = require("core.StallService")
 local StartupService = require("core.StartupService")
 local EraChoiceService = require("core.EraChoiceService")
 local EndingEvaluator = require("core.EndingEvaluator")
+local okBpTree_, BlueprintTreeService = pcall(require, "core.BlueprintTreeService")
+if not okBpTree_ then
+    okBpTree_, BlueprintTreeService = pcall(require, "core/BlueprintTreeService")
+end
+if not okBpTree_ then
+    BlueprintTreeService = nil
+end
+local okLifeDim_, LifeDimensionService = pcall(require, "core.LifeDimensionService")
+if not okLifeDim_ then
+    okLifeDim_, LifeDimensionService = pcall(require, "core/LifeDimensionService")
+end
+if not okLifeDim_ then
+    LifeDimensionService = nil
+end
+local okMetaProg_, MetaProgressService = pcall(require, "core.MetaProgressService")
+if not okMetaProg_ then
+    okMetaProg_, MetaProgressService = pcall(require, "core/MetaProgressService")
+end
+if not okMetaProg_ then
+    MetaProgressService = nil
+end
 
 -- 3D 世界底座层
 local StreetBuilder = require("world.StreetBuilder")
@@ -100,6 +121,8 @@ local testPresetFreeze_ = false
 local eraFlyoverLock_ = false
 local syncingState_ = false
 local initialized_ = false
+local ngPlusEnabled_ = false
+local settings_ = { master_volume = 0.8, camera_sensitivity = 1.0, invert_y = false }
 
 local CAMERA_MODE_LABELS = {
     explore = "逛街",
@@ -113,6 +136,10 @@ local openStartupDashboard
 local openTermSheetModal
 local openBankruptcyModal
 local openStartupMenuRouter
+local openMetaGallery
+local openSettingsModal
+local buildMetaSummaryText
+local buildQuickStartExtra
 
 -- ============================================================================
 -- 2. 工具与 HUD 视图同步
@@ -216,6 +243,18 @@ local function refreshHUD()
     local officeRented = (state_.buildings ~= nil and state_.buildings.office_rented == true)
     local canPitchVc = (StartupService.CanPitchTermSheet(state_) == true)
     local canPivotOpc = ((state_.year or 2015) >= 2023) and (StartupService.CanPivotToOPC(state_) == true)
+    local eraKpiText = nil
+    if officeRented and type(StartupService.GetVcKpiSummary) == "function" then
+        local ks = StartupService.GetVcKpiSummary(state_)
+        if type(ks) == "string" and ks ~= "" then
+            eraKpiText = ks
+        elseif type(ks) == "table" and type(ks.text) == "string" and ks.text ~= "" then
+            eraKpiText = ks.text
+        end
+    end
+    local hasBlueprintUnlock = (BlueprintTreeService ~= nil
+        and type(BlueprintTreeService.HasAvailableUnlock) == "function"
+        and BlueprintTreeService.HasAvailableUnlock(state_) == true)
     minimalHud_:Refresh({
         eraYear = hudSum.year,
         day = hudSum.day,
@@ -236,6 +275,8 @@ local function refreshHUD()
         bankruptSealed = (su ~= nil and su.bankrupt_sealed == true),
         personalDebt = (db ~= nil and db.personal_debt or 0.0),
         trackedQuest = trackedView,
+        eraKpiText = eraKpiText,
+        hasBlueprintUnlock = hasBlueprintUnlock,
         timedCommission = timedView,
     })
 end
@@ -295,8 +336,11 @@ local function setEraFlyoverLock(active)
     end
     eraFlyoverLock_ = want
     if want then
-        if contextModal_ ~= nil and contextModal_:IsOpen() then
-            contextModal_:Close(false)
+        if contextModal_ ~= nil then
+            contextModal_:ClearQueue()
+            if contextModal_:IsOpen() then
+                contextModal_:Close(false)
+            end
         end
         if endingModal_ ~= nil and endingModal_:IsOpen() then
             endingModal_:Hide()
@@ -408,8 +452,9 @@ local function bindGameState(newState, syncPlayerPos)
         showEraBanner = function(eraInfo, onContinue)
             setEraFlyoverLock(false)
             minimalHud_:SetContextAction(nil)
+            local toYear = math.floor(tonumber(eraInfo.to_year or eraInfo.eraYear or state_.year) or 2018)
             contextModal_:ShowEraBanner({
-                eraYear = eraInfo.to_year or eraInfo.eraYear or state_.year,
+                eraYear = toYear,
                 headline = eraInfo.screen_title or eraInfo.headline or "2018 · 30秒上热门 · 彩车满街",
                 subtitle = eraInfo.subtitle or eraInfo.headline or "2015 里程碑已刻入南门纪念碑 · 探店博主阿柒携补光灯登场！",
             }, function()
@@ -419,6 +464,31 @@ local function bindGameState(newState, syncPlayerPos)
                     onContinue()
                 end
             end)
+            -- M5：若跨年产生年度经营报告，走弹窗队列在时代横幅之后弹出（不顶掉横幅回调）
+            local annualReport = eraInfo.annual_report
+            if annualReport == nil and state_ ~= nil and type(state_.annual_reports) == "table" and #state_.annual_reports > 0 then
+                local lastRep = state_.annual_reports[#state_.annual_reports]
+                if type(lastRep) == "table" and math.floor(tonumber(lastRep.to_year) or 0) == toYear and not lastRep._ui_shown then
+                    annualReport = lastRep
+                end
+            end
+            if type(annualReport) == "table" and not annualReport._ui_shown then
+                annualReport._ui_shown = true
+                contextModal_:ShowAnnualReport(annualReport, function(opt)
+                    if state_ ~= nil and opt ~= nil and type(EraChoiceService.ApplyAnnualSmallChoice) == "function" then
+                        local okCh, msgCh = EraChoiceService.ApplyAnnualSmallChoice(state_, toYear, opt.id)
+                        if minimalHud_ ~= nil and type(msgCh) == "string" and msgCh ~= "" then
+                            minimalHud_:ShowNotice(msgCh, 3.2)
+                        end
+                        if okCh then
+                            refreshHUD()
+                            SaveManager.SaveRun(state_, 1)
+                        end
+                    end
+                end, function()
+                    refreshHUD()
+                end)
+            end
         end,
         onChapter1WrapUp = function(info)
             local payload = type(info) == "table" and info or {}
@@ -460,6 +530,11 @@ local function bindGameState(newState, syncPlayerPos)
         end,
         openEraChoice = function(eraKey, cfg, onChosen)
             openEraChoice(eraKey, cfg, onChosen)
+        end,
+        showDialogueModal = function(spec, onPick, onClose)
+            if contextModal_ ~= nil then
+                contextModal_:ShowDialogueModal(spec, onPick, onClose)
+            end
         end,
         onFinale2035 = function()
             if type(openEndingReceipt) == "function" then
@@ -526,15 +601,17 @@ end
 -- 3. 浮层与快捷操作回调
 -- ============================================================================
 
----@param opts? { isFinale2035?: boolean, markFinished?: boolean }
+---@param opts? { isFinale2035?: boolean, markFinished?: boolean, skipMeta?: boolean }
 openEndingReceipt = function(opts)
     if state_ == nil then
         return
     end
     local cfg = opts or {}
     local isFinale = (cfg.isFinale2035 == true) or ((tonumber(state_.year) or 2015) >= 2035)
+    local skipMeta = (cfg.skipMeta == true) or (cfg.markFinished ~= true)
     local eval = EndingEvaluator.Evaluate(state_, {
-        skip_save_meta = (cfg.markFinished ~= true),
+        skip_save_meta = skipMeta,
+        skipMeta = skipMeta,
         mark_finished = (cfg.markFinished == true),
     })
     local sortedMilestones = buildSortedMilestones(state_.stats and state_.stats.milestones)
@@ -550,13 +627,26 @@ openEndingReceipt = function(opts)
         onContinueExplore = function()
             refreshHUD()
         end,
+        onRequestRestart = function(proceed)
+            contextModal_:ShowConfirmDialog({
+                tag = "[重开确认]",
+                tagTone = "amber",
+                title = isFinale and "开启 2015 新周目？" or "重回 2015 开新局？",
+                message = "将离开当前 3D 街区并返回 2015 毕业广场建档界面。确定要重回 2015 吗？",
+                confirmText = isFinale and "确认开启新周目" or "确认重回 2015",
+                cancelText = "留在当前街区",
+                confirmVariant = "danger",
+                preserveModalLockOnCancel = true,
+                onConfirm = proceed,
+            })
+        end,
         onRestart = function()
             testPresetFreeze_ = false
             setEraFlyoverLock(false)
             local hasSave, saveSum = inspectSavedRun()
             minimalHud_:SetVisible(false)
             player_:SetCustomCameraShot(Vector3(7.5, 4.4, -12.0), Vector3(-2.8, 2.0, -24.8), 48.0)
-            quickStart_:Show(buildRegretOptions(), hasSave, saveSum)
+            quickStart_:Show(buildRegretOptions(), hasSave, saveSum, buildMetaSummaryText(), buildQuickStartExtra())
         end,
     })
 end
@@ -593,6 +683,10 @@ local function doFinishDay(opts)
     local noteText = nil
     if report.bankrupt_triggered then
         noteText = "公司现金归零触发查封！已激活【降维打击】Buff 回夜市摆摊翻身！"
+    elseif type(report.vc_kpi_result) == "table" and type(report.vc_kpi_result.message) == "string" and report.vc_kpi_result.message ~= "" then
+        noteText = report.vc_kpi_result.message
+    elseif type(report.life_note) == "string" and report.life_note ~= "" then
+        noteText = report.life_note
     elseif report.debt_just_cleared then
         noteText = "恭喜！夜市日结已还清最后一笔创业债，可回孵化楼撕封条重启！"
     elseif report.debt_repaid and report.debt_repaid > 0 then
@@ -618,7 +712,7 @@ local function doFinishDay(opts)
         companyCashDelta = report.company_cash_delta or report.office_net,
         companyCashAfter = report.company_cash_after or (state_.startup ~= nil and state_.startup.company_cash or nil),
         note = noteText,
-        autoCloseSeconds = 3.5,
+        autoCloseSeconds = 0,
     }, function()
         refreshHUD()
     end)
@@ -675,8 +769,31 @@ local function openStallMenu()
         or QuestManager.IsActive(state_, "MQ_07")
         or QuestManager.IsCompleted(state_, "MQ_07")
     local canRescue = StallService.CanUseRescueSupply(state_) == true
+    local _, _, lv2Cost = StallService.CanUpgradeStall(state_, 2)
     local canUpgradeLv3, _, lv3Cost = StallService.CanUpgradeStall(state_, 3)
     local canUpgradeLv4, _, lv4Cost = StallService.CanUpgradeStall(state_, 4)
+    local hireCost = sv.next_helper_cost or sv.hire_cost or 1200
+    local helperCount = math.floor(tonumber(sv.helper_count) or (sv.has_parttime_helper and 1 or 0))
+    local maxHelpers = math.floor(tonumber(sv.max_helpers) or (sv.stall_level >= 3 and 2 or (sv.stall_level >= 2 and 1 or 0)))
+
+    local trafficStatusText = nil
+    if (tonumber(sv.stall_level) or 0) >= 1 then
+        local intervalStr = ""
+        if type(StallGameplay3D.CalcSpawnInterval) == "function" then
+            local okIv, iv = pcall(StallGameplay3D.CalcSpawnInterval, state_)
+            if okIv and type(iv) == "number" and iv > 0 then
+                intervalStr = string.format("约 %.1f秒/位", iv)
+            end
+        end
+        local wTag = (state_.world and state_.world.weather == "rain")
+            and ((state_.buildings and state_.buildings.rain_awning_up) and "阵雨已撑棚" or "阵雨无棚减速")
+            or ((state_.world and (tonumber(state_.world.hour) or 18) >= 18.0 and (tonumber(state_.world.hour) or 18) <= 22.5) and "夜市黄金档" or "平稳客流")
+        if intervalStr ~= "" then
+            trafficStatusText = string.format("客流效率：%s · %s（熟客 %d）", intervalStr, wTag, math.floor(tonumber(sv.regulars) or 0))
+        else
+            trafficStatusText = string.format("客流状态：%s（熟客 %d）", wTag, math.floor(tonumber(sv.regulars) or 0))
+        end
+    end
 
     contextModal_:ShowStallMenu({
         level = sv.stall_level,
@@ -690,8 +807,13 @@ local function openStallMenu()
         canUpgradeLv2 = sv.can_upgrade and (sv.stall_level == 1) and mq07Gate,
         canUpgradeLv3 = (sv.stall_level == 2) and (canUpgradeLv3 == true),
         canUpgradeLv4 = (sv.stall_level == 3) and (canUpgradeLv4 == true),
+        lv2CostText = sv.next_upgrade_cost_text or HUDTheme.FormatMoneyExact(lv2Cost or sv.upgrade_cost or 4500),
         lv3CostText = GameState.FormatMoney(lv3Cost or 18000),
         lv4CostText = GameState.FormatMoney(lv4Cost or 80000),
+        helperCount = helperCount,
+        maxHelpers = maxHelpers,
+        hireHelperCostText = sv.next_helper_cost_text or HUDTheme.FormatMoneyExact(hireCost),
+        trafficStatusText = trafficStatusText,
         canHireHelper = sv.can_hire_helper and mq07Gate,
         hasStartupOffice = (state_.buildings.office_rented == true),
         bankruptSealed = (state_.startup ~= nil and state_.startup.bankrupt_sealed == true),
@@ -756,6 +878,342 @@ local function openStallMenu()
     })
 end
 
+buildQuickStartExtra = function()
+    local dailySeed = nil
+    local canNgPlus = false
+    if MetaProgressService ~= nil then
+        if type(MetaProgressService.GetDailySeed) == "function" then
+            local okS, sd = pcall(MetaProgressService.GetDailySeed)
+            if okS and type(sd) == "table" then
+                dailySeed = sd
+            end
+        end
+        if type(MetaProgressService.GetGalleryData) == "function" then
+            local okG, gd = pcall(MetaProgressService.GetGalleryData)
+            if okG and type(gd) == "table" then
+                if (tonumber(gd.total_runs) or 0) >= 1 then
+                    canNgPlus = true
+                end
+                if type(gd.shop) == "table" then
+                    for _, it in ipairs(gd.shop) do
+                        if it.purchased == true and (it.id == "meta_ng_plus" or string.find(tostring(it.id or ""), "ng_plus", 1, true) ~= nil) then
+                            canNgPlus = true
+                        end
+                    end
+                end
+            end
+        end
+    end
+    return {
+        dailySeed = dailySeed,
+        canNgPlus = canNgPlus,
+        ngPlusEnabled = ngPlusEnabled_ and canNgPlus,
+    }
+end
+
+local function applyGameSettings(s)
+    if type(s) ~= "table" then
+        return
+    end
+    settings_.master_volume = math.max(0.0, math.min(1.0, tonumber(s.master_volume) or 0.8))
+    settings_.camera_sensitivity = math.max(0.3, math.min(2.5, tonumber(s.camera_sensitivity) or 1.0))
+    settings_.invert_y = (s.invert_y == true)
+    pcall(function()
+        if audio ~= nil and type(audio.SetMasterGain) == "function" then
+            audio:SetMasterGain("Master", settings_.master_volume)
+        end
+    end)
+    if type(SaveManager.SaveSettings) == "function" then
+        pcall(SaveManager.SaveSettings, settings_)
+    end
+end
+
+openSettingsModal = function()
+    if contextModal_ == nil then
+        return
+    end
+    if contextModal_:IsOpen() and contextModal_:GetMode() == "settings" then
+        contextModal_:Close(true)
+        return
+    end
+    contextModal_:ShowSettingsModal(settings_, function(updated)
+        applyGameSettings(updated)
+    end, function()
+        if minimalHud_ ~= nil then
+            minimalHud_:ShowNotice("游戏偏好设置已保存。", 2.0, { category = "settings" })
+        end
+    end)
+end
+
+buildMetaSummaryText = function()
+    if MetaProgressService == nil or type(MetaProgressService.GetGalleryData) ~= "function" then
+        return ""
+    end
+    local ok, data = pcall(MetaProgressService.GetGalleryData)
+    if not ok or type(data) ~= "table" then
+        return ""
+    end
+    local shards = math.floor(tonumber(data.shards) or 0)
+    local activeCnt = 0
+    if type(data.shop) == "table" then
+        for _, it in ipairs(data.shop) do
+            if it.purchased == true then
+                activeCnt = activeCnt + 1
+            end
+        end
+    end
+    if shards == 0 and activeCnt == 0 and (tonumber(data.total_runs) or 0) == 0 then
+        return "记忆碎片 0 · 通关 2035 可解锁周目继承与结局图鉴"
+    end
+    return string.format("记忆碎片 %d · 已激活 %d 项继承加成", shards, activeCnt)
+end
+
+openMetaGallery = function(initialTab, preserveLock)
+    if MetaProgressService == nil or type(MetaProgressService.GetGalleryData) ~= "function" then
+        if minimalHud_ ~= nil then
+            minimalHud_:ShowNotice("记忆图鉴服务暂未就绪。", 2.2)
+        end
+        return
+    end
+    local ok, data = pcall(MetaProgressService.GetGalleryData)
+    if not ok or type(data) ~= "table" then
+        return
+    end
+    data.initialTab = initialTab or "shop"
+    data.preserveModalLockOnClose = (preserveLock == true)
+    contextModal_:ShowMetaGalleryModal(data, {
+        onPurchaseUpgrade = function(upgradeId)
+            if type(MetaProgressService.PurchaseUpgrade) ~= "function" then
+                return
+            end
+            local okBuy, msgBuy = MetaProgressService.PurchaseUpgrade(upgradeId)
+            if minimalHud_ ~= nil and type(msgBuy) == "string" and msgBuy ~= "" then
+                minimalHud_:ShowNotice(msgBuy, 2.8)
+            end
+            if okBuy then
+                if quickStart_ ~= nil and quickStart_:IsOpen() then
+                    local hasS, sumS = inspectSavedRun()
+                    quickStart_:Show(buildRegretOptions(), hasS, sumS, buildMetaSummaryText())
+                end
+                contextModal_:Close(false)
+                openMetaGallery("shop", preserveLock)
+            end
+        end,
+    })
+end
+
+local function openLifePanel(initialTab)
+    if state_ == nil then
+        return
+    end
+    if initialTab == nil and contextModal_:IsOpen() and contextModal_:GetMode() == "life_panel" then
+        contextModal_:Close(true)
+        return
+    end
+    local r = state_.resources or {}
+    local su = state_.startup or {}
+    local w = state_.world or {}
+    local fam = state_.family_state or {}
+    local closeNpcs = 0
+    if type(fam.npcs) == "table" then
+        for _, npc in pairs(fam.npcs) do
+            if type(npc) == "table" and (tonumber(npc.relation) or 0) >= 60 then
+                closeNpcs = closeNpcs + 1
+            end
+        end
+    end
+    local regretInfo = nil
+    local logData = QuestManager.GetQuestLog(state_)
+    if type(logData) == "table" and type(logData.regret) == "table" and #logData.regret > 0 then
+        local rq = logData.regret[1]
+        regretInfo = {
+            title = rq.title,
+            hint = rq.short_hint,
+            progressText = (rq.state == "COMPLETED") and "已弥补" or (rq.progress_text or "进行中"),
+        }
+    end
+    local regretProgress = nil
+    if type(QuestManager.GetRegretProgress) == "function" then
+        local okRp, rp = pcall(QuestManager.GetRegretProgress, state_)
+        if okRp and type(rp) == "table" then
+            regretProgress = rp
+        end
+    end
+    local dailyQuests = {}
+    if type(QuestManager.GetDailyQuests) == "function" then
+        local okDq, dq = pcall(QuestManager.GetDailyQuests, state_)
+        if okDq and type(dq) == "table" then
+            dailyQuests = dq
+        end
+    end
+    local blueprintNodes = {}
+    if BlueprintTreeService ~= nil and type(BlueprintTreeService.GetNodes) == "function" then
+        local okBn, bn = pcall(BlueprintTreeService.GetNodes, state_)
+        if okBn and type(bn) == "table" then
+            blueprintNodes = bn
+        end
+    end
+    local housingOptions = {}
+    local ownedHousesCount = 0
+    if LifeDimensionService ~= nil and type(LifeDimensionService.GetHousingOptions) == "function" then
+        local okH, hs = pcall(LifeDimensionService.GetHousingOptions, state_)
+        if okH and type(hs) == "table" then
+            housingOptions = hs
+            for _, h in ipairs(hs) do
+                if h.owned == true then
+                    ownedHousesCount = ownedHousesCount + 1
+                end
+            end
+        end
+    end
+    local npcPerks = {}
+    if LifeDimensionService ~= nil and type(LifeDimensionService.GetNpcPerks) == "function" then
+        local okP, ps = pcall(LifeDimensionService.GetNpcPerks, state_)
+        if okP and type(ps) == "table" then
+            npcPerks = ps
+        end
+    end
+    local npcRelationQuests = {}
+    if type(QuestManager.GetNpcRelationQuests) == "function" then
+        local okRq, rqs = pcall(QuestManager.GetNpcRelationQuests, state_)
+        if okRq and type(rqs) == "table" then
+            npcRelationQuests = rqs
+        end
+    end
+    local msCount = 0
+    if state_.stats and type(state_.stats.milestones) == "table" then
+        for _ in pairs(state_.stats.milestones) do
+            msCount = msCount + 1
+        end
+    end
+    local ecCount = 0
+    if state_.stats and type(state_.stats.era_choices) == "table" then
+        for _ in pairs(state_.stats.era_choices) do
+            ecCount = ecCount + 1
+        end
+    end
+    local eraKpiText = nil
+    if state_.buildings and state_.buildings.office_rented and type(StartupService.GetVcKpiSummary) == "function" then
+        local ks = StartupService.GetVcKpiSummary(state_)
+        if type(ks) == "string" and ks ~= "" then
+            eraKpiText = ks
+        elseif type(ks) == "table" and type(ks.text) == "string" and ks.text ~= "" then
+            eraKpiText = ks.text
+        end
+    end
+    contextModal_:ShowLifePanel({
+        initialTab = initialTab or "overview",
+        eraYear = state_.year or 2015,
+        day = w.day or 1,
+        cash = r.cash or 0.0,
+        companyCash = su.company_cash or 0.0,
+        reputation = r.reputation or 0,
+        blueprint = r.blueprint or 0,
+        health = r.health or 85,
+        mood = r.mood or 75,
+        stamina = r.stamina or 100,
+        familyRel = r.parents_rel or 65,
+        closeNpcCount = closeNpcs,
+        ownedHousesCount = ownedHousesCount,
+        regret = regretInfo,
+        regretProgress = regretProgress,
+        blueprintNodes = blueprintNodes,
+        dailyQuests = dailyQuests,
+        housingOptions = housingOptions,
+        npcPerks = npcPerks,
+        npcRelationQuests = npcRelationQuests,
+        annualReports = state_.annual_reports or {},
+        eraBranches = state_.era_branches or {},
+        milestoneCount = msCount,
+        eraChoicesCount = ecCount,
+        eraKpiText = eraKpiText,
+    }, {
+        onOpenReceipt = function()
+            openEndingReceipt()
+        end,
+        onOpenMetaGallery = function()
+            openMetaGallery("shop", false)
+        end,
+        onUnlockBlueprint = function(nodeId)
+            if BlueprintTreeService == nil or type(BlueprintTreeService.Unlock) ~= "function" then
+                return
+            end
+            local okU, msgU = BlueprintTreeService.Unlock(state_, nodeId)
+            if minimalHud_ ~= nil and type(msgU) == "string" and msgU ~= "" then
+                minimalHud_:ShowNotice(msgU, 2.8)
+            end
+            if okU then
+                refreshHUD()
+                SaveManager.SaveRun(state_, 1)
+                contextModal_:Close(false)
+                openLifePanel("blueprint")
+            end
+        end,
+        onVisitParents = function()
+            if LifeDimensionService == nil or type(LifeDimensionService.VisitParents) ~= "function" then
+                return
+            end
+            local okV, msgV = LifeDimensionService.VisitParents(state_)
+            if minimalHud_ ~= nil and type(msgV) == "string" and msgV ~= "" then
+                minimalHud_:ShowNotice(msgV, 2.8)
+            end
+            if okV then
+                QuestManager.Notify(state_, "life", "visit_parents", 1)
+                refreshHUD()
+                SaveManager.SaveRun(state_, 1)
+                contextModal_:Close(false)
+                openLifePanel("social")
+            end
+        end,
+        onRestAndRecover = function()
+            if LifeDimensionService == nil or type(LifeDimensionService.RestAndRecover) ~= "function" then
+                return
+            end
+            local okR, msgR = LifeDimensionService.RestAndRecover(state_)
+            if minimalHud_ ~= nil and type(msgR) == "string" and msgR ~= "" then
+                minimalHud_:ShowNotice(msgR, 2.8)
+            end
+            if okR then
+                refreshHUD()
+                SaveManager.SaveRun(state_, 1)
+                contextModal_:Close(false)
+                openLifePanel("social")
+            end
+        end,
+        onBuyHouse = function(houseId)
+            if LifeDimensionService == nil or type(LifeDimensionService.BuyHouse) ~= "function" then
+                return
+            end
+            local okB, msgB = LifeDimensionService.BuyHouse(state_, houseId)
+            if minimalHud_ ~= nil and type(msgB) == "string" and msgB ~= "" then
+                minimalHud_:ShowNotice(msgB, 3.0)
+            end
+            if okB then
+                QuestManager.Notify(state_, "life", "buy_house", 1)
+                refreshHUD()
+                SaveManager.SaveRun(state_, 1)
+                contextModal_:Close(false)
+                openLifePanel("social")
+            end
+        end,
+        onTriggerNpcPerk = function(npcId)
+            if LifeDimensionService == nil or type(LifeDimensionService.TriggerNpcPerkAction) ~= "function" then
+                return
+            end
+            local okP, msgP = LifeDimensionService.TriggerNpcPerkAction(state_, npcId)
+            if minimalHud_ ~= nil and type(msgP) == "string" and msgP ~= "" then
+                minimalHud_:ShowNotice(msgP, 3.0)
+            end
+            if okP then
+                refreshHUD()
+                SaveManager.SaveRun(state_, 1)
+                contextModal_:Close(false)
+                openLifePanel("social")
+            end
+        end,
+    })
+end
+
 openBankruptcyModal = function()
     if state_ == nil then
         return
@@ -803,6 +1261,12 @@ openStartupDashboard = function()
         return
     end
     local view = StartupService.GetView(state_)
+    if type(StartupService.GetEmployeePanel) == "function" then
+        local okEmp, empPanel = pcall(StartupService.GetEmployeePanel, state_)
+        if okEmp and type(empPanel) == "table" then
+            view.employee_panel = empPanel
+        end
+    end
     contextModal_:ShowStartupDashboard(view, {
         onSwitchMode = function(mode)
             if startupGameplay_ ~= nil then
@@ -828,15 +1292,55 @@ openStartupDashboard = function()
                 refreshHUD()
             end
         end,
+        onHireEmployee = function(empId)
+            if type(StartupService.HireEmployee) == "function" then
+                local okH, msgH = StartupService.HireEmployee(state_, empId)
+                if minimalHud_ ~= nil and type(msgH) == "string" and msgH ~= "" then
+                    minimalHud_:ShowNotice(msgH, 2.8)
+                end
+                if okH then
+                    refreshHUD()
+                    SaveManager.SaveRun(state_, 1)
+                end
+            end
+            openStartupDashboard()
+        end,
+        onFireEmployee = function(empId)
+            if type(StartupService.FireEmployee) == "function" then
+                local okF, msgF = StartupService.FireEmployee(state_, empId)
+                if minimalHud_ ~= nil and type(msgF) == "string" and msgF ~= "" then
+                    minimalHud_:ShowNotice(msgF, 2.8)
+                end
+                if okF then
+                    refreshHUD()
+                    SaveManager.SaveRun(state_, 1)
+                end
+            end
+            openStartupDashboard()
+        end,
         onOpenTermSheet = function()
             openTermSheetModal()
         end,
         onTriggerBankruptcy = function()
-            if startupGameplay_ ~= nil then
-                startupGameplay_:TriggerBankruptcyNow({ reason = "主动清算关停孵化楼公司" })
-                refreshHUD()
-                openBankruptcyModal()
-            end
+            contextModal_:ShowConfirmDialog({
+                tag = "[危险操作]",
+                tagTone = "red",
+                title = "确认清算关停公司？",
+                message = "清算关停将立刻查封孵化楼 101 办公室并清空公司账面余额；若曾签署个人连带担保，还将背负个人债务且无法撤销。确定要执行清算吗？",
+                confirmText = "确认清算关停",
+                cancelText = "取消返回",
+                confirmVariant = "danger",
+                onConfirm = function()
+                    if startupGameplay_ ~= nil then
+                        startupGameplay_:TriggerBankruptcyNow({ reason = "主动清算关停孵化楼公司" })
+                        refreshHUD()
+                        openBankruptcyModal()
+                    end
+                end,
+                onCancel = function()
+                    openStartupDashboard()
+                end,
+            })
         end,
         onPivotToOPC = function()
             if startupGameplay_ ~= nil then
@@ -904,19 +1408,49 @@ end
 
 --- 开始 2015 新人生
 ---@param regretId string
-local function startNewRun(regretId)
+---@param opts? { dailySeed?: table|nil }
+local function startNewRun(regretId, opts)
     testPresetFreeze_ = false
     local newState = GameState.New({
         regret_id = regretId or "REGRET_01",
     })
     newState.world.hour = 17.5
+    if ngPlusEnabled_ then
+        newState.ng_plus = true
+    end
     QuestManager.Init(newState)
+    if LifeDimensionService ~= nil and type(LifeDimensionService.ApplyOriginModifiers) == "function" then
+        pcall(LifeDimensionService.ApplyOriginModifiers, newState)
+    end
+    if MetaProgressService ~= nil and type(MetaProgressService.ApplyToNewRun) == "function" then
+        pcall(MetaProgressService.ApplyToNewRun, newState)
+    end
+    local dailySeed = type(opts) == "table" and opts.dailySeed or nil
+    if type(dailySeed) == "table" then
+        newState.daily_seed = dailySeed.date_key or dailySeed.seed
+        local mods = type(dailySeed.modifiers) == "table" and dailySeed.modifiers or {}
+        if type(mods.cash_delta) == "number" then
+            newState.resources.cash = math.max(100.0, (newState.resources.cash or 300.0) + mods.cash_delta)
+        end
+        if type(mods.blueprint_delta) == "number" then
+            newState.resources.blueprint = math.max(0, (newState.resources.blueprint or 0) + math.floor(mods.blueprint_delta))
+        end
+        if type(mods.reputation_delta) == "number" then
+            newState.resources.reputation = math.max(0, (newState.resources.reputation or 0) + math.floor(mods.reputation_delta))
+        end
+    end
     player_:ClearCustomCameraShot()
     player_:SetCameraMode("explore")
     bindGameState(newState, true)
     player_:SetCameraAngles(0.0, 28.0)
     minimalHud_:SetVisible(true)
-    minimalHud_:ShowNotice("2015.06 毕业第一晚 · 去西北广场找老周聊聊！", 3.5)
+    if type(dailySeed) == "table" then
+        minimalHud_:ShowNotice("【每日挑战】" .. HUDTheme.SafeText(dailySeed.title or "今日人生") .. " · " .. HUDTheme.SafeText(dailySeed.desc or "去西北广场找老周聊聊！"), 4.0)
+    elseif newState.ng_plus then
+        minimalHud_:ShowNotice("【二周目先知已激活】2015.06 毕业第一晚 · 时代抉择将开放隐藏先知路线！", 3.8)
+    else
+        minimalHud_:ShowNotice("2015.06 毕业第一晚 · 去西北广场找老周聊聊！", 3.5)
+    end
     SaveManager.SaveRun(state_, 1)
 end
 
@@ -981,6 +1515,7 @@ local function setup3DTestView(presetName)
     end
 
     testPresetFreeze_ = true
+    contextModal_:ClearQueue()
     contextModal_:Close(false)
     endingModal_:Hide()
     quickStart_:Hide()
@@ -1502,7 +2037,7 @@ local function setup3DTestView(presetName)
         guide_:Update(0.016, player_:GetPosition())
         player_:SetCustomCameraShot(Vector3(7.8, 5.2, -13.0), Vector3(-6.2, 2.5, -16.2), 54.0)
         minimalHud_:SetVisible(true)
-        openEndingReceipt({ isFinale2035 = true, markFinished = true })
+        openEndingReceipt({ isFinale2035 = true, markFinished = true, skipMeta = true })
     elseif presetName == "era_choice_demo" then
         -- 14. 2018 风口 3 选 1 抉择弹窗 + 底部 [公司·融资] 快捷胶囊验收视图
         s.world.hour = 19.5
@@ -1581,11 +2116,22 @@ function Start()
     npcs_ = NpcAgentManager.Create(scene_, NpcsData, WorldLayout)
     guide_ = QuestVisualGuide.Create(scene_)
 
-    -- 4. 初始化输入桥接与全部极简 UI / 浮层
+    -- 4. 加载偏好设置，初始化输入桥接与全部极简 UI / 浮层
+    if type(SaveManager.LoadSettings) == "function" then
+        local okSet, loadedSet = pcall(SaveManager.LoadSettings)
+        if okSet and type(loadedSet) == "table" then
+            settings_.master_volume = tonumber(loadedSet.master_volume) or 0.8
+            settings_.camera_sensitivity = tonumber(loadedSet.camera_sensitivity) or 1.0
+            settings_.invert_y = (loadedSet.invert_y == true)
+        end
+    end
+
     inputBridge_ = InputBridge.New({
         onLook = function(deltaYaw, deltaPitch)
             if player_ ~= nil then
-                player_:AddCameraLook(deltaYaw, deltaPitch)
+                local sens = settings_.camera_sensitivity or 1.0
+                local pSign = settings_.invert_y and -1.0 or 1.0
+                player_:AddCameraLook((deltaYaw or 0.0) * sens, (deltaPitch or 0.0) * sens * pSign)
             end
         end,
         onScreenTap = function(px, py)
@@ -1618,15 +2164,21 @@ function Start()
         end,
         onEscapeKey = function()
             if eraFlyoverLock_ or quickStart_:IsOpen() then
+                if contextModal_:IsOpen() and contextModal_:CanCloseByEsc() then
+                    contextModal_:Close(true)
+                end
+                return
+            end
+            if contextModal_:IsOpen() then
+                if contextModal_:CanCloseByEsc() then
+                    contextModal_:Close(true)
+                end
                 return
             end
             if endingModal_:IsOpen() then
                 endingModal_:Hide()
                 refreshHUD()
                 return
-            end
-            if contextModal_:IsOpen() then
-                contextModal_:Close(true)
             end
         end,
         onModalOpenChanged = function(isOpen)
@@ -1672,6 +2224,12 @@ function Start()
         onOpenStartup = function()
             openStartupMenuRouter()
         end,
+        onOpenLife = function()
+            openLifePanel()
+        end,
+        onOpenSettings = function()
+            openSettingsModal()
+        end,
         onSave = function()
             if state_ ~= nil then
                 local ok, mode = SaveManager.SaveRun(state_, 1)
@@ -1698,19 +2256,52 @@ function Start()
     })
 
     contextModal_ = ContextModal.New(inputBridge_)
+    contextModal_:SetOnNoBackdropChanged(function(noBackdropOpen)
+        if minimalHud_ ~= nil then
+            minimalHud_:SetTopBarDisabled(noBackdropOpen)
+        end
+    end)
     endingModal_ = EndingReceiptModal.New(inputBridge_)
 
     local hasSave, saveSummary = inspectSavedRun()
+    local metaSummary = buildMetaSummaryText()
+    local qsExtra = buildQuickStartExtra()
     quickStart_ = QuickStartOverlay.New({
         regrets = buildRegretOptions(),
         hasSave = hasSave,
         saveSummary = saveSummary,
+        metaSummary = metaSummary,
+        dailySeed = qsExtra.dailySeed,
+        canNgPlus = qsExtra.canNgPlus,
+        ngPlusEnabled = qsExtra.ngPlusEnabled,
         inputBridge = inputBridge_,
+        onConfirmStartNew = function(_regretId, proceed)
+            contextModal_:ShowConfirmDialog({
+                tag = "[覆盖存档]",
+                tagTone = "red",
+                title = "覆盖现有进度并重新开始？",
+                message = "检测到本地已有 3D 人生存档，回到 2015 毕业那晚将立即覆盖当前进度且无法撤销。确定要开启新局吗？",
+                confirmText = "确认覆盖开新局",
+                cancelText = "返回",
+                confirmVariant = "danger",
+                preserveModalLockOnCancel = true,
+                onConfirm = proceed,
+            })
+        end,
         onStartNew = function(regretId)
             startNewRun(regretId)
         end,
+        onStartDaily = function(seedInfo)
+            startNewRun(quickStart_.selectedRegretId_, { dailySeed = seedInfo })
+        end,
+        onToggleNgPlus = function(enabled)
+            ngPlusEnabled_ = (enabled == true)
+        end,
         onContinue = function()
             continueSavedRun()
+        end,
+        onOpenMetaGallery = function()
+            openMetaGallery("shop", true)
         end,
     })
 
@@ -1723,8 +2314,8 @@ function Start()
             worldOverlay_:GetWidget(),
             minimalHud_:GetWidget(),
             quickStart_:GetWidget(),
-            contextModal_:GetWidget(),
             endingModal_:GetWidget(),
+            contextModal_:GetWidget(),
         },
     })
     UI.SetRoot(uiRoot_)
@@ -1775,7 +2366,7 @@ function Start()
     -- 开局不弹全屏黑框：直接以 2015 白天大学南门 3D 广场为背景，右侧悬出极简建档浮层
     player_:SetCustomCameraShot(Vector3(-4.5, 4.4, -10.5), Vector3(-3.8, 2.1, -24.5), 48.0)
     minimalHud_:SetVisible(false)
-    quickStart_:Show(buildRegretOptions(), hasSave, saveSummary)
+    quickStart_:Show(buildRegretOptions(), hasSave, saveSummary, metaSummary, qsExtra)
 
     initialized_ = true
 
@@ -1812,6 +2403,7 @@ function HandleUpdate(_eventType, eventData)
 
     inputBridge_:Update(dt)
     contextModal_:Update(dt)
+    endingModal_:Update(dt)
     minimalHud_:Update(dt)
 
     local flyoverActive = (player_ ~= nil and player_:IsFlyoverActive())
@@ -1883,6 +2475,21 @@ function HandleUpdate(_eventType, eventData)
     end
     if startupGameplay_ ~= nil then
         startupGameplay_:Update(dt, playerPos)
+    end
+
+    -- 同步屏外方向指示器（弹窗或过场运镜期间隐藏）
+    if worldOverlay_ ~= nil and type(worldOverlay_.SetTrackedNavTarget) == "function" then
+        if modalActive or eraFlyoverLock_ or testPresetFreeze_ then
+            worldOverlay_:SetTrackedNavTarget(nil)
+        else
+            local tPos = QuestManager.GetTrackedTargetPos(state_)
+            local tQuest = QuestManager.GetTrackedQuest(state_)
+            if tPos ~= nil then
+                worldOverlay_:SetTrackedNavTarget(Vector3(tPos.x or 0.0, tPos.y or 0.0, tPos.z or 0.0), tQuest and tQuest.title or "目标")
+            else
+                worldOverlay_:SetTrackedNavTarget(nil)
+            end
+        end
     end
 
     -- 4. 节流刷新 HUD（0.18s）与定期自动存档（25s）
@@ -2267,7 +2874,11 @@ _G.__BOT_API = {
                 end
             end
         end
-        return botClickWidget("quickstart_btn_start")
+        local okStart, reasonStart = botClickWidget("quickstart_btn_start")
+        if okStart and contextModal_ ~= nil and contextModal_:IsOpen() and contextModal_:GetMode() == "confirm_dialog" then
+            return botClickWidget("confirm_btn_ok")
+        end
+        return okStart, reasonStart
     end,
 
     ---@return boolean ok, string reason
@@ -2362,6 +2973,10 @@ _G.__BOT_API = {
             return botClickWidget("hud_pill_stall")
         elseif name == "open_startup" then
             return botClickWidget("hud_pill_startup")
+        elseif name == "open_life" then
+            return botClickWidget("hud_btn_life")
+        elseif name == "open_settings" then
+            return botClickWidget("hud_btn_settings")
         elseif name == "save" then
             return botClickWidget("hud_pill_save")
         elseif name == "cycle_camera" then
@@ -2388,7 +3003,7 @@ _G.__BOT_API = {
             return false, "open_summary_unavailable"
         elseif name == "close_modal" then
             if contextModal_ ~= nil and contextModal_:IsOpen() then
-                for _, cid in ipairs({ "modal_btn_close", "modal_btn_next_day", "era_banner_btn_go", "wrapup_btn_explore" }) do
+                for _, cid in ipairs({ "modal_btn_close", "modal_btn_next_day", "era_banner_btn_go", "wrapup_btn_explore", "confirm_btn_cancel", "life_btn_close", "annual_report_btn_close", "meta_btn_close", "settings_btn_close" }) do
                     local ok, reason = botClickWidget(cid)
                     if ok then
                         return true, reason

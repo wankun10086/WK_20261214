@@ -7,6 +7,104 @@ local QuestsData = require("data.quests_m0_3d")
 ---@class QuestManager
 local QuestManager = {}
 
+QuestManager.DYNAMIC_COOLDOWN_DAYS = 2
+
+local cachedEconomy = nil
+local economyChecked = false
+
+--- 安全获取 Economy 模块（支持并发模块尚未落盘时优雅回退）
+---@return table|nil
+local function getEconomy()
+    if economyChecked then
+        return cachedEconomy
+    end
+    local ok, mod = pcall(require, "core/Economy")
+    if ok and type(mod) == "table" and type(mod.Scale) == "function" then
+        cachedEconomy = mod
+        economyChecked = true
+        return cachedEconomy
+    end
+    local ok2, mod2 = pcall(require, "core.Economy")
+    if ok2 and type(mod2) == "table" and type(mod2.Scale) == "function" then
+        cachedEconomy = mod2
+        economyChecked = true
+        return cachedEconomy
+    end
+    return nil
+end
+
+--- 查询动态委托连续完成奖励倍率（第1次 100%，第2次 70%，第3次及以上 50%）
+---@param state table
+---@param questId string
+---@return number
+function QuestManager.GetDynamicRewardScale(state, questId)
+    local qStore = state and state.quests
+    local comps = qStore and qStore.dynamic_completions
+    local count = (type(comps) == "table") and math.floor(GameState.SafeNum(comps[questId], 0)) or 0
+    if count <= 0 then
+        return 1.0
+    elseif count == 1 then
+        return 0.7
+    else
+        return 0.5
+    end
+end
+
+--- 查询动态委托是否处于冷却期
+---@param state table
+---@param questId string
+---@return boolean onCooldown, integer remainDays
+function QuestManager.IsDynamicOnCooldown(state, questId)
+    local qStore = state and state.quests
+    local cds = qStore and qStore.dynamic_cooldowns
+    local untilDay = (type(cds) == "table") and math.floor(GameState.SafeNum(cds[questId], 0)) or 0
+    local curDay = math.floor(GameState.SafeNum(state and state.world and state.world.day, 1))
+    if untilDay > curDay then
+        return true, untilDay - curDay
+    end
+    return false, 0
+end
+
+---@param rewards table
+---@param scale number
+---@param year? integer
+---@param useEconomy? boolean
+---@return table
+local function scaleRewards(rewards, scale, year, useEconomy)
+    local eco = useEconomy and getEconomy() or nil
+    if scale >= 0.999 and eco == nil then
+        return rewards
+    end
+    local yr = math.floor(GameState.SafeNum(year, 2015))
+    local out = {}
+    for k, v in pairs(rewards) do
+        if type(v) == "number" then
+            if v > 0 then
+                local baseVal = v
+                if eco ~= nil and (k == "cash" or k == "company_cash") then
+                    baseVal = GameState.SafeNum(eco.Scale(baseVal, yr, "reward"), baseVal)
+                end
+                out[k] = math.max(1, math.floor(baseVal * scale + 0.5))
+            else
+                out[k] = v
+            end
+        elseif type(v) == "table" and (k == "npc_affinity" or k == "skill" or k == "skills") then
+            local sub = {}
+            for sk, sv in pairs(v) do
+                if type(sv) == "number" and sv > 0 then
+                    sub[sk] = math.max(1, math.floor(sv * scale + 0.5))
+                else
+                    sub[sk] = sv
+                end
+            end
+            out[k] = sub
+        else
+            out[k] = v
+        end
+    end
+    return out
+end
+
 ---@param questId string
 ---@return table|nil
 function QuestManager.GetDef(questId)
@@ -41,15 +139,81 @@ end
 ---@param def table
 ---@return boolean
 local function prerequisitesMet(state, def)
+    if type(def) ~= "table" then
+        return false
+    end
+    local curYear = math.floor(GameState.SafeNum(state and state.year, 2015))
+    local minYear = def.min_year
+    local maxYear = def.max_year
+    if type(def.year_range) == "table" then
+        if minYear == nil and def.year_range[1] ~= nil then
+            minYear = def.year_range[1]
+        end
+        if maxYear == nil and def.year_range[2] ~= nil then
+            maxYear = def.year_range[2]
+        end
+    end
+    if type(def.prerequisites) == "table" then
+        if minYear == nil and def.prerequisites.min_year ~= nil then
+            minYear = def.prerequisites.min_year
+        end
+        if maxYear == nil and def.prerequisites.max_year ~= nil then
+            maxYear = def.prerequisites.max_year
+        end
+    end
+    if minYear ~= nil and curYear < math.floor(GameState.SafeNum(minYear, 2015)) then
+        return false
+    end
+    if maxYear ~= nil and curYear > math.floor(GameState.SafeNum(maxYear, 2035)) then
+        return false
+    end
+
+    -- L1：支持 NPC 好感度解锁条件 min_npc_relation（支持单条 { npc_id, value } 或数组）
+    if type(def.min_npc_relation) == "table" then
+        local npcs = state and state.family_state and state.family_state.npcs
+        local function checkRelReq(req)
+            if type(req) ~= "table" or type(req.npc_id) ~= "string" then
+                return true
+            end
+            local npc = (type(npcs) == "table") and npcs[req.npc_id] or nil
+            local curRel = npc and GameState.SafeNum(npc.relation, 0.0) or 0.0
+            return curRel >= GameState.SafeNum(req.value, 50.0)
+        end
+        if def.min_npc_relation.npc_id ~= nil then
+            if not checkRelReq(def.min_npc_relation) then
+                return false
+            end
+        else
+            for i = 1, #def.min_npc_relation do
+                if not checkRelReq(def.min_npc_relation[i]) then
+                    return false
+                end
+            end
+        end
+    end
+
     if type(def.prerequisites) ~= "table" or #def.prerequisites == 0 then
         return true
     end
+    local statesMap = state and state.quests and state.quests.states or {}
     for i = 1, #def.prerequisites do
-        if state.quests.states[def.prerequisites[i]] ~= "COMPLETED" then
+        if statesMap[def.prerequisites[i]] ~= "COMPLETED" then
             return false
         end
     end
     return true
+end
+
+--- 检查指定任务的前置任务与年份区间是否已满足
+---@param state table
+---@param questIdOrDef string|table
+---@return boolean
+function QuestManager.ArePrerequisitesMet(state, questIdOrDef)
+    local def = (type(questIdOrDef) == "table") and questIdOrDef or QuestManager.GetDef(questIdOrDef)
+    if not def then
+        return false
+    end
+    return prerequisitesMet(state, def)
 end
 
 ---@param rawPos table|nil
@@ -71,7 +235,7 @@ end
 ---@param targetId string
 ---@return boolean
 local function matchesTarget(obj, targetId)
-    if targetId == "*" then
+    if targetId == "*" or obj.target_id == "*" then
         return true
     end
     if obj.target_id == targetId then
@@ -194,6 +358,8 @@ function QuestManager.Init(state)
     qStore.timers = {}
     qStore.flags = {}
     qStore.active_dynamic_id = nil
+    qStore.dynamic_cooldowns = {}
+    qStore.dynamic_completions = {}
     qStore.completed_count = 0
     qStore.chapter = 1
 
@@ -212,6 +378,11 @@ function QuestManager.Init(state)
     -- 激活第一章第一步 MQ_01 并设为默认追踪
     QuestManager.StartQuest(state, "MQ_01")
     qStore.tracked_id = "MQ_01"
+
+    -- M8：初始化第 1 天 3 条每日日常任务（不影响主线追踪）
+    state.daily_quests_day = 0
+    state.daily_quest_ids = {}
+    QuestManager.ResetDailyQuests(state, 1)
 
     return QuestManager.GetTrackedQuest(state)
 end
@@ -369,7 +540,7 @@ function QuestManager.GetQuestsByNpc(state, npcId)
             related = true
             priorityMarker = (def.is_mainline or def.type == "main") and "main_avail" or "side_avail"
         elseif st == "ACTIVE" then
-            if def.target_id == npcId then
+            if matchesTarget(def, npcId) or (npcId == "zhou_zijie" and def.target_id == "office_bug_zhou") then
                 related = true
                 if (def.time_limit or 0) > 0 then
                     priorityMarker = "urgent"
@@ -415,6 +586,190 @@ function QuestManager.GetQuestsByNpc(state, npcId)
     }
 end
 
+--- 执行任务数据中声明的 on_complete_effects
+---@param state table
+---@param effectsList table[]
+---@param rewardScale? number
+---@param useEconomy? boolean
+local function applyOnCompleteEffects(state, effectsList, rewardScale, useEconomy)
+    if type(effectsList) ~= "table" then
+        return
+    end
+    local scale = GameState.SafeNum(rewardScale, 1.0)
+    local eco = useEconomy and getEconomy() or nil
+    local curYear = math.floor(GameState.SafeNum(state and state.year, 2015))
+    for i = 1, #effectsList do
+        local eff = effectsList[i]
+        if type(eff) == "table" and type(eff.type) == "string" then
+            local et = eff.type
+            if et == "set_flag" and type(eff.key) == "string" then
+                GameState.SetFlag(state, eff.key, eff.value ~= nil and eff.value or true)
+            elseif et == "add_team_size" then
+                if state.startup then
+                    local cur = math.floor(GameState.SafeNum(state.startup.team_size, 1))
+                    if eff.amount ~= nil then
+                        cur = cur + math.floor(GameState.SafeNum(eff.amount, 0))
+                    end
+                    if eff.min ~= nil then
+                        cur = math.max(cur, math.floor(GameState.SafeNum(eff.min, cur)))
+                    end
+                    if eff.min_size ~= nil then
+                        cur = math.max(cur, math.floor(GameState.SafeNum(eff.min_size, cur)))
+                    end
+                    state.startup.team_size = math.max(1, cur)
+                end
+            elseif et == "set_red_flag" then
+                if state.stall then
+                    state.stall.has_red_flag = (eff.value ~= false)
+                end
+            elseif et == "add_company_cash" then
+                if state.startup then
+                    local amt = GameState.SafeNum(eff.amount, 0.0)
+                    if amt > 0.0 and eco ~= nil and eff.scale_with_economy ~= false then
+                        amt = GameState.SafeNum(eco.Scale(amt, curYear, "reward"), amt)
+                    end
+                    if amt > 0.0 and scale < 0.999 then
+                        amt = math.max(1, math.floor(amt * scale + 0.5))
+                    end
+                    state.startup.company_cash = GameState.SafeNum(state.startup.company_cash, 0.0) + amt
+                end
+            elseif et == "add_pmf" then
+                if state.startup then
+                    local amt = GameState.SafeNum(eff.amount, 0.0)
+                    state.startup.pmf = GameState.Clamp(GameState.SafeNum(state.startup.pmf, 0.0) + amt, 0.0, 100.0)
+                end
+            elseif et == "add_milestone" and type(eff.id) == "string" then
+                GameState.AddMilestone(state, eff.id, eff.label or eff.id)
+            elseif et == "unlock_prop" and type(eff.prop) == "string" then
+                GameState.UnlockProp(state, eff.prop)
+            elseif et == "apply_effects" and type(eff.effects) == "table" then
+                GameState.ApplyEffects(state, eff.effects)
+            end
+        end
+    end
+end
+
+--- 评估单条声明式同步条件
+---@param state table
+---@param cond table
+---@return boolean
+local function evalSyncCondition(state, cond)
+    if type(cond) ~= "table" or type(cond.type) ~= "string" then
+        return false
+    end
+    local ct = cond.type
+    local b = state.buildings or {}
+    local su = state.startup or {}
+    local qStore = state.quests or {}
+
+    if ct == "stall_level_gte" then
+        return GameState.SafeNum(b.stall_level, 0) >= GameState.SafeNum(cond.value, 1)
+    elseif ct == "has_helper" then
+        local minCount = math.max(1, math.floor(GameState.SafeNum(cond.min_count or cond.value, 1)))
+        if b.helper_count ~= nil and GameState.SafeNum(b.helper_count, 0) >= minCount then
+            return true
+        end
+        return minCount <= 1 and b.has_parttime_helper == true
+    elseif ct == "bp_signed" then
+        return su.bp_signed == true
+    elseif ct == "office_rented" then
+        return b.office_rented == true
+    elseif ct == "office_prototype_done" then
+        return b.office_prototype_done == true
+    elseif ct == "office_slot_built" then
+        local slotIdx = math.floor(GameState.SafeNum(cond.slot, 1))
+        return type(b.office_slots) == "table" and b.office_slots[slotIdx] == true
+    elseif ct == "pivoted_to_opc" then
+        return su.pivoted_to_opc == true
+    elseif ct == "has_flag" then
+        if cond.value ~= nil then
+            return state.events ~= nil and state.events.flags ~= nil and state.events.flags[cond.key] == cond.value
+        end
+        return GameState.HasFlag(state, cond.key)
+    elseif ct == "quest_completed" then
+        return type(qStore.states) == "table" and qStore.states[cond.quest_id] == "COMPLETED"
+    elseif ct == "was_bankrupt_debt_cleared" then
+        local maxDebt = GameState.SafeNum(cond.max_debt, 1.0)
+        return state.debt_and_buffs ~= nil
+            and state.debt_and_buffs.was_bankrupt == true
+            and GameState.SafeNum(state.debt_and_buffs.personal_debt, 0.0) <= maxDebt
+    elseif ct == "year_gte" then
+        return GameState.SafeNum(state.year, 2015) >= GameState.SafeNum(cond.value, 2015)
+    elseif ct == "total_served_gte" then
+        local served = GameState.SafeNum(state.stall and state.stall.total_served, 0)
+        return served >= GameState.SafeNum(cond.value, 1)
+    elseif ct == "pmf_gte" then
+        return GameState.SafeNum(su.pmf, 0) >= GameState.SafeNum(cond.value, 50)
+    elseif ct == "npc_relation_gte" then
+        local npcs = state.family_state and state.family_state.npcs
+        local npc = (type(npcs) == "table" and type(cond.npc_id) == "string") and npcs[cond.npc_id] or nil
+        return npc ~= nil and GameState.SafeNum(npc.relation, 0) >= GameState.SafeNum(cond.value, 60)
+    elseif ct == "has_house" then
+        if state.finance and state.finance.has_house == true then
+            return true
+        end
+        local le = state.life_ext
+        if type(le) == "table" then
+            if type(le.owned_houses) == "table" and #le.owned_houses > 0 then
+                return true
+            end
+            if type(le.houses) == "table" and next(le.houses) ~= nil then
+                return true
+            end
+        end
+        return false
+    elseif ct == "parents_rel_gte" then
+        local prel = GameState.SafeNum(state.family_state and state.family_state.parents_rel, 0)
+        return prel >= GameState.SafeNum(cond.value, 80)
+    elseif ct == "all" then
+        if type(cond.conditions) ~= "table" or #cond.conditions == 0 then
+            return false
+        end
+        for i = 1, #cond.conditions do
+            if not evalSyncCondition(state, cond.conditions[i]) then
+                return false
+            end
+        end
+        return true
+    elseif ct == "any" then
+        if type(cond.conditions) ~= "table" or #cond.conditions == 0 then
+            return false
+        end
+        for i = 1, #cond.conditions do
+            if evalSyncCondition(state, cond.conditions[i]) then
+                return true
+            end
+        end
+        return false
+    end
+    return false
+end
+
+--- 评估一组声明式同步条件（默认全部满足，支持 sync_mode = "any"）
+---@param state table
+---@param conditions table[]
+---@param mode? string
+---@return boolean
+local function evalSyncConditions(state, conditions, mode)
+    if type(conditions) ~= "table" or #conditions == 0 then
+        return false
+    end
+    if mode == "any" then
+        for i = 1, #conditions do
+            if evalSyncCondition(state, conditions[i]) then
+                return true
+            end
+        end
+        return false
+    end
+    for i = 1, #conditions do
+        if not evalSyncCondition(state, conditions[i]) then
+            return false
+        end
+    end
+    return true
+end
+
 --- 内部：完成指定任务、发放奖励、解锁 3D 道具与后续任务链
 ---@param state table
 ---@param def table
@@ -433,20 +788,44 @@ local function completeQuest(state, def, opts)
     qStore.completed_count = qStore.completed_count + 1
     state.stats.quests_completed = state.stats.quests_completed + 1
 
+    local rewardScale = 1.0
+    local isRepeatableDynamic = (def.type == "dynamic" and not def.is_mainline)
+    if isRepeatableDynamic then
+        rewardScale = QuestManager.GetDynamicRewardScale(state, qid)
+        if type(qStore.dynamic_completions) ~= "table" then
+            qStore.dynamic_completions = {}
+        end
+        if type(qStore.dynamic_cooldowns) ~= "table" then
+            qStore.dynamic_cooldowns = {}
+        end
+        local prevCount = math.floor(GameState.SafeNum(qStore.dynamic_completions[qid], 0))
+        qStore.dynamic_completions[qid] = prevCount + 1
+        local curDay = math.floor(GameState.SafeNum(state.world and state.world.day, 1))
+        qStore.dynamic_cooldowns[qid] = curDay + QuestManager.DYNAMIC_COOLDOWN_DAYS
+    end
+
     local appliedRewards = {}
     if not opts.skip_rewards and type(def.rewards) == "table" then
-        appliedRewards = GameState.ApplyEffects(state, def.rewards)
+        local effectiveRewards = isRepeatableDynamic
+            and scaleRewards(def.rewards, rewardScale, state.year, true)
+            or def.rewards
+        appliedRewards = GameState.ApplyEffects(state, effectiveRewards)
     end
 
     local unlockedProps = GameState.UnlockProp(state, def.unlock_3d_prop)
-    if qid == "SQ_01" then
-        state.stall.has_red_flag = true
+    if type(def.on_complete_effects) == "table" and #def.on_complete_effects > 0 then
+        applyOnCompleteEffects(state, def.on_complete_effects, rewardScale, isRepeatableDynamic)
+    elseif qid == "SQ_01" then
+        if state.stall then
+            state.stall.has_red_flag = true
+        end
     elseif qid == "SQ_04" then
         GameState.SetFlag(state, "hired_xiaoman", true)
         if state.startup then
             state.startup.team_size = math.max(math.floor(GameState.SafeNum(state.startup.team_size, 1)), 3)
         end
-    elseif def.type == "regret" and state.profile.regret and state.profile.regret.id == qid then
+    end
+    if def.type == "regret" and state.profile.regret and state.profile.regret.id == qid then
         state.profile.regret.fulfilled = true
         GameState.AddMilestone(state, "regret_fulfilled_" .. qid, "弥补当年遗憾：" .. def.title)
     end
@@ -454,6 +833,17 @@ local function completeQuest(state, def, opts)
     if def.is_mainline then
         GameState.AddTimeline(state, string.format("完成主线【%s】。", def.title), "quest")
     end
+
+    -- L5 成就联动钩子（离线/未加载时安全静默，不阻断任务结算）
+    pcall(function()
+        local okA, Ach = pcall(require, "core.AchievementBridge")
+        if not okA or type(Ach) ~= "table" then
+            okA, Ach = pcall(require, "core/AchievementBridge")
+        end
+        if okA and type(Ach) == "table" and type(Ach.OnQuestCompleted) == "function" then
+            Ach.OnQuestCompleted(state, qid)
+        end
+    end)
 
     -- 自动解锁并推进后续任务
     local unlockedNext = {}
@@ -480,6 +870,7 @@ local function completeQuest(state, def, opts)
         quest_id = qid,
         title = def.title,
         is_fallback = opts.is_fallback == true,
+        reward_scale = rewardScale,
         rewards = appliedRewards,
         unlocked_props = unlockedProps,
         unlocked_next = unlockedNext,
@@ -505,8 +896,6 @@ function QuestManager.SyncExistingProgress(state)
     end
 
     local qStore = state.quests
-    local b = state.buildings or {}
-    local su = state.startup or {}
 
     ---@param def table
     local function recordCompleted(def)
@@ -540,127 +929,64 @@ function QuestManager.SyncExistingProgress(state)
     for _ = 1, 8 do
         local passChanged = false
 
-        -- MQ_04: 若摊位已 >= Lv1，自动完结
-        if qStore.states["MQ_04"] == "ACTIVE" and GameState.SafeNum(b.stall_level, 0) >= 1 then
-            local def = QuestManager.GetDef("MQ_04")
-            if def then
-                local target = math.max(1, math.floor(GameState.SafeNum(def.target_count, 1)))
-                qStore.progress["MQ_04"] = target
-                table.insert(out.progressed, { quest_id = "MQ_04", progress = target, target = target })
-                recordCompleted(def)
-                passChanged = true
-            end
-        end
-
-        -- MQ_07: 若已升 Lv2 / 已雇兼职帮工，自动补完对应子目标
-        if qStore.states["MQ_07"] == "ACTIVE" then
-            local def = QuestManager.GetDef("MQ_07")
-            if def and type(def.sub_objectives) == "table" and #def.sub_objectives >= 2 then
-                local subProg = ensureSubProg("MQ_07", def)
-                local subChanged = false
-                local t1 = math.max(1, math.floor(GameState.SafeNum(def.sub_objectives[1].target_count, 1)))
-                local t2 = math.max(1, math.floor(GameState.SafeNum(def.sub_objectives[2].target_count, 1)))
-                local c1 = math.floor(GameState.SafeNum(subProg[1], 0))
-                local c2 = math.floor(GameState.SafeNum(subProg[2], 0))
-                if GameState.SafeNum(b.stall_level, 0) >= 2 and c1 < t1 then
-                    c1 = t1
-                    subProg[1] = c1
-                    subChanged = true
-                end
-                if b.has_parttime_helper == true and c2 < t2 then
-                    c2 = t2
-                    subProg[2] = c2
-                    subChanged = true
-                end
-                if subChanged then
-                    local totalDone = math.min(c1, t1) + math.min(c2, t2)
-                    qStore.progress["MQ_07"] = totalDone
-                    anyChanged = true
-                    out.changed = true
-                    passChanged = true
-                    table.insert(out.progressed, { quest_id = "MQ_07", progress = totalDone })
-                    if c1 >= t1 and c2 >= t2 then
-                        recordCompleted(def)
+        -- 数据驱动遍历所有 ACTIVE 任务，评估声明式 sync_conditions（含复合子目标与整任务条件）
+        for i = 1, #QuestsData.all_quests do
+            local def = QuestsData.all_quests[i]
+            local qid = def.quest_id
+            if qStore.states[qid] == "ACTIVE" then
+                if type(def.sub_objectives) == "table" and #def.sub_objectives > 0 then
+                    local hasSubSync = false
+                    for sIdx = 1, #def.sub_objectives do
+                        local sub = def.sub_objectives[sIdx]
+                        if type(sub.sync_conditions) == "table" and #sub.sync_conditions > 0 then
+                            hasSubSync = true
+                            break
+                        end
                     end
-                end
-            end
-        end
+                    local topSyncMet = type(def.sync_conditions) == "table"
+                        and #def.sync_conditions > 0
+                        and evalSyncConditions(state, def.sync_conditions, def.sync_mode)
 
-        -- MQ_08: 若已与周子杰签完纸巾 BP，自动完结
-        if qStore.states["MQ_08"] == "ACTIVE" and su.bp_signed == true then
-            local def = QuestManager.GetDef("MQ_08")
-            if def then
-                local target = math.max(1, math.floor(GameState.SafeNum(def.target_count, 1)))
-                qStore.progress["MQ_08"] = target
-                table.insert(out.progressed, { quest_id = "MQ_08", progress = target, target = target })
-                recordCompleted(def)
-                passChanged = true
-            end
-        end
-
-        -- MQ_09: 若已租孵化楼 101 / 已跑通原型 v0.1，自动补完对应子目标
-        if qStore.states["MQ_09"] == "ACTIVE" then
-            local def = QuestManager.GetDef("MQ_09")
-            if def and type(def.sub_objectives) == "table" and #def.sub_objectives >= 2 then
-                local subProg = ensureSubProg("MQ_09", def)
-                local subChanged = false
-                local t1 = math.max(1, math.floor(GameState.SafeNum(def.sub_objectives[1].target_count, 1)))
-                local t2 = math.max(1, math.floor(GameState.SafeNum(def.sub_objectives[2].target_count, 1)))
-                local c1 = math.floor(GameState.SafeNum(subProg[1], 0))
-                local c2 = math.floor(GameState.SafeNum(subProg[2], 0))
-                if b.office_rented == true and c1 < t1 then
-                    c1 = t1
-                    subProg[1] = c1
-                    subChanged = true
-                end
-                if b.office_prototype_done == true and c2 < t2 then
-                    c2 = t2
-                    subProg[2] = c2
-                    subChanged = true
-                end
-                if subChanged then
-                    local totalDone = math.min(c1, t1) + math.min(c2, t2)
-                    qStore.progress["MQ_09"] = totalDone
-                    anyChanged = true
-                    out.changed = true
-                    passChanged = true
-                    table.insert(out.progressed, { quest_id = "MQ_09", progress = totalDone })
-                    if c1 >= t1 and c2 >= t2 then
-                        recordCompleted(def)
+                    if hasSubSync or topSyncMet then
+                        local subProg = ensureSubProg(qid, def)
+                        local subChanged = false
+                        local allDone = true
+                        local totalDone = 0
+                        for sIdx = 1, #def.sub_objectives do
+                            local sub = def.sub_objectives[sIdx]
+                            local sTarget = math.max(1, math.floor(GameState.SafeNum(sub.target_count, 1)))
+                            local sCur = math.floor(GameState.SafeNum(subProg[sIdx], 0))
+                            if sCur < sTarget then
+                                if topSyncMet or (type(sub.sync_conditions) == "table" and evalSyncConditions(state, sub.sync_conditions, sub.sync_mode)) then
+                                    sCur = sTarget
+                                    subProg[sIdx] = sCur
+                                    subChanged = true
+                                end
+                            end
+                            totalDone = totalDone + math.min(sCur, sTarget)
+                            if sCur < sTarget then
+                                allDone = false
+                            end
+                        end
+                        if subChanged then
+                            qStore.progress[qid] = totalDone
+                            anyChanged = true
+                            out.changed = true
+                            passChanged = true
+                            table.insert(out.progressed, { quest_id = qid, progress = totalDone })
+                            if allDone then
+                                recordCompleted(def)
+                            end
+                        end
                     end
-                end
-            end
-        end
-
-        -- MQ_04_01: 若已转型 2023 AI 一人公司 (OPC) 或建成槽 4 AI 终端，自动完结
-        if qStore.states["MQ_04_01"] == "ACTIVE" and ((su.pivoted_to_opc == true) or (type(b.office_slots) == "table" and b.office_slots[4] == true)) then
-            local def = QuestManager.GetDef("MQ_04_01")
-            if def then
-                local target = math.max(1, math.floor(GameState.SafeNum(def.target_count, 1)))
-                qStore.progress["MQ_04_01"] = target
-                table.insert(out.progressed, { quest_id = "MQ_04_01", progress = target, target = target })
-                recordCompleted(def)
-                passChanged = true
-            end
-        end
-
-        -- REGRET_04: 若已达成逆袭考验（度过 MQ_06 + Lv2 摊 + 孵化楼原型，或清债翻身），自动补齐
-        if qStore.states["REGRET_04"] == "ACTIVE" then
-            local resilienceMet = (qStore.states["MQ_06"] == "COMPLETED"
-                and GameState.SafeNum(b.stall_level, 0) >= 2
-                and b.office_rented == true
-                and b.office_prototype_done == true)
-                or (state.debt_and_buffs ~= nil
-                    and state.debt_and_buffs.was_bankrupt == true
-                    and GameState.SafeNum(state.debt_and_buffs.personal_debt, 0.0) <= 1.0)
-            if resilienceMet then
-                local def = QuestManager.GetDef("REGRET_04")
-                if def then
-                    local target = math.max(1, math.floor(GameState.SafeNum(def.target_count, 1)))
-                    qStore.progress["REGRET_04"] = target
-                    table.insert(out.progressed, { quest_id = "REGRET_04", progress = target, target = target })
-                    recordCompleted(def)
-                    passChanged = true
+                elseif type(def.sync_conditions) == "table" and #def.sync_conditions > 0 then
+                    if evalSyncConditions(state, def.sync_conditions, def.sync_mode) then
+                        local target = math.max(1, math.floor(GameState.SafeNum(def.target_count, 1)))
+                        qStore.progress[qid] = target
+                        table.insert(out.progressed, { quest_id = qid, progress = target, target = target })
+                        recordCompleted(def)
+                        passChanged = true
+                    end
                 end
             end
         end
@@ -699,10 +1025,18 @@ function QuestManager.Notify(state, eventType, targetId, amount)
     if eventType == "talk" then
         for i = 1, #QuestsData.side_quests do
             local sdef = QuestsData.side_quests[i]
-            if qStore.states[sdef.quest_id] == "AVAILABLE" and sdef.giver_npc == targetId then
-                QuestManager.StartQuest(state, sdef.quest_id)
-                table.insert(out.accepted_sides, sdef.quest_id)
-                acceptedSet[sdef.quest_id] = true
+            local curSt = qStore.states[sdef.quest_id]
+            if sdef.giver_npc == targetId then
+                if curSt == "AVAILABLE" and prerequisitesMet(state, sdef) then
+                    QuestManager.StartQuest(state, sdef.quest_id)
+                    table.insert(out.accepted_sides, sdef.quest_id)
+                    acceptedSet[sdef.quest_id] = true
+                elseif curSt == "LOCKED" and (sdef.is_relation_quest == true or sdef.is_life_quest == true or sdef.min_npc_relation ~= nil)
+                    and prerequisitesMet(state, sdef) then
+                    QuestManager.StartQuest(state, sdef.quest_id)
+                    table.insert(out.accepted_sides, sdef.quest_id)
+                    acceptedSet[sdef.quest_id] = true
+                end
             end
         end
     end
@@ -878,12 +1212,255 @@ function QuestManager.TryTriggerDynamicCommission(state, questId)
     if not prerequisitesMet(state, def) then
         return false, "前置主线尚未完成。"
     end
+    local onCooldown, remainDays = QuestManager.IsDynamicOnCooldown(state, questId)
+    if onCooldown then
+        return false, string.format("该委托冷却中（剩余 %d 天）。", remainDays)
+    end
     return QuestManager.StartQuest(state, questId)
+end
+
+--- 格式化任务奖励摘要文本（供 UI 日常面板展示）
+---@param rewards table|nil
+---@return string
+local function formatDailyRewardText(rewards)
+    if type(rewards) ~= "table" then
+        return ""
+    end
+    local parts = {}
+    if rewards.blueprint and rewards.blueprint > 0 then
+        table.insert(parts, string.format("蓝图+%d", math.floor(rewards.blueprint)))
+    end
+    local repVal = rewards.rep or rewards.reputation
+    if repVal and repVal > 0 then
+        table.insert(parts, string.format("声望+%d", math.floor(repVal)))
+    end
+    if rewards.pmf and rewards.pmf > 0 then
+        table.insert(parts, string.format("PMF+%d", math.floor(rewards.pmf)))
+    end
+    if #parts == 0 then
+        return "声望+2"
+    end
+    return table.concat(parts, " · ")
+end
+
+--- M8：按天数幂等刷新每日 3 条日常任务（不覆盖当前主线追踪目标）
+---@param state table
+---@param day? integer
+---@return string[] dailyIds
+function QuestManager.ResetDailyQuests(state, day)
+    if type(state) ~= "table" or type(state.quests) ~= "table" then
+        return {}
+    end
+    local qStore = state.quests
+    if type(qStore.states) ~= "table" then
+        qStore.states = {}
+    end
+    if type(qStore.progress) ~= "table" then
+        qStore.progress = {}
+    end
+
+    local curDay = math.max(1, math.floor(GameState.SafeNum(day or (state.world and state.world.day), 1)))
+    if state.daily_quests_day == curDay and type(state.daily_quest_ids) == "table" and #state.daily_quest_ids > 0 then
+        return state.daily_quest_ids
+    end
+
+    local poolDefs = QuestsData.daily_quests or {}
+    -- 先清理旧日常状态
+    for i = 1, #poolDefs do
+        local qid = poolDefs[i].quest_id
+        qStore.states[qid] = "LOCKED"
+        qStore.progress[qid] = 0
+        if type(qStore.sub_progress) == "table" then
+            qStore.sub_progress[qid] = nil
+        end
+        if type(qStore.timers) == "table" then
+            qStore.timers[qid] = nil
+        end
+    end
+
+    -- 筛选当日可选模板
+    local b = state.buildings or {}
+    local su = state.startup or {}
+    local officeReady = (b.office_rented == true) and (su.active == true) and (su.bankrupt_sealed ~= true)
+    ---@type table[]
+    local eligible = {}
+    for i = 1, #poolDefs do
+        local def = poolDefs[i]
+        if (def.require_office ~= true) or officeReady then
+            table.insert(eligible, def)
+        end
+    end
+
+    -- 基于 curDay 与年份做确定性洗牌并抽取 3 条
+    local n = #eligible
+    local seed = curDay * 1103515245 + math.floor(GameState.SafeNum(state.year, 2015)) * 12345
+    for i = n, 2, -1 do
+        seed = (seed * 1103515245 + 12345) % 2147483648
+        local j = (seed % i) + 1
+        eligible[i], eligible[j] = eligible[j], eligible[i]
+    end
+
+    local pickCount = math.min(3, n)
+    ---@type string[]
+    local chosenIds = {}
+    for i = 1, pickCount do
+        local def = eligible[i]
+        local qid = def.quest_id
+        qStore.states[qid] = "ACTIVE"
+        qStore.progress[qid] = 0
+        table.insert(chosenIds, qid)
+    end
+
+    state.daily_quests_day = curDay
+    state.daily_quest_ids = chosenIds
+    return chosenIds
+end
+
+--- M8：获取当日 3 条日常任务视图（供 UI 人生面板「日常」Tab 展示）
+---@param state table
+---@return { id: string, title: string, desc: string, progress: integer, target: integer, completed: boolean, reward_text: string }[]
+function QuestManager.GetDailyQuests(state)
+    local list = {}
+    if type(state) ~= "table" or type(state.quests) ~= "table" then
+        return list
+    end
+    local curDay = math.max(1, math.floor(GameState.SafeNum(state.world and state.world.day, 1)))
+    if type(state.daily_quest_ids) ~= "table" or #state.daily_quest_ids == 0 then
+        QuestManager.ResetDailyQuests(state, curDay)
+    end
+    local ids = state.daily_quest_ids or {}
+    local qStore = state.quests
+    for i = 1, #ids do
+        local qid = ids[i]
+        local def = QuestManager.GetDef(qid)
+        if def then
+            local target = math.max(1, math.floor(GameState.SafeNum(def.target_count, 1)))
+            local cur = math.floor(GameState.SafeNum(qStore.progress and qStore.progress[qid], 0))
+            local completed = (qStore.states and qStore.states[qid] == "COMPLETED")
+            if completed then
+                cur = target
+            end
+            table.insert(list, {
+                id = qid,
+                title = def.title,
+                desc = def.short_hint,
+                progress = math.min(cur, target),
+                target = target,
+                completed = completed,
+                reward_text = formatDailyRewardText(def.rewards),
+            })
+        end
+    end
+    return list
+end
+
+--- M7：获取当前当年遗憾任务的分阶段进度视图（供 UI 概览与结局回顾展示）
+---@param state table
+---@return { id: string, title: string, stage_index: integer, stage_total: integer, stage_desc: string, completed: boolean, regret_points: integer }
+function QuestManager.GetRegretProgress(state)
+    local regretId = (type(state) == "table")
+        and (state.regret_id or (state.profile and state.profile.regret and state.profile.regret.id))
+        or "REGRET_01"
+    local def = QuestManager.GetDef(regretId)
+    local prog = (type(state) == "table" and def) and QuestManager.GetProgress(state, regretId) or nil
+    local completed = (prog ~= nil and prog.state == "COMPLETED")
+        or (type(state) == "table" and state.profile and state.profile.regret and state.profile.regret.fulfilled == true)
+        or false
+
+    local stageTotal = 1
+    local stageIndex = completed and 1 or 1
+    local stageDesc = (def and def.short_hint) or "跨年代弥补当年遗憾"
+
+    if prog and type(prog.sub_objectives) == "table" and #prog.sub_objectives > 0 then
+        stageTotal = #prog.sub_objectives
+        local doneCount = 0
+        local firstPendingDesc = nil
+        for i = 1, stageTotal do
+            local sub = prog.sub_objectives[i]
+            if sub.done then
+                doneCount = doneCount + 1
+            elseif firstPendingDesc == nil then
+                firstPendingDesc = sub.label
+            end
+        end
+        if completed or doneCount >= stageTotal then
+            stageIndex = stageTotal
+            stageDesc = "已圆满弥补当年遗憾"
+        else
+            stageIndex = math.min(stageTotal, doneCount + 1)
+            stageDesc = firstPendingDesc or stageDesc
+        end
+    elseif completed then
+        stageDesc = "已圆满弥补当年遗憾"
+    end
+
+    local regPts = 0
+    if type(state) == "table" then
+        if state.stats and state.stats.regret_points ~= nil then
+            regPts = math.floor(GameState.SafeNum(state.stats.regret_points, 0))
+        elseif state.profile and state.profile.regret and state.profile.regret.regret_points ~= nil then
+            regPts = math.floor(GameState.SafeNum(state.profile.regret.regret_points, 0))
+        end
+    end
+
+    return {
+        id = regretId,
+        title = (def and def.title) or "当年遗憾",
+        stage_index = stageIndex,
+        stage_total = stageTotal,
+        stage_desc = stageDesc,
+        completed = completed == true,
+        regret_points = math.max(0, regPts),
+    }
+end
+
+--- L1：获取 NPC 高好感关系链支线清单（供 UI 人生面板羁绊区展示）
+---@param state table
+---@return { id: string, npc_id: string, title: string, status: string, req_relation: integer, cur_relation: integer, desc: string }[]
+function QuestManager.GetNpcRelationQuests(state)
+    local list = {}
+    local npcs = (type(state) == "table" and state.family_state and state.family_state.npcs) or {}
+    local statesMap = (type(state) == "table" and state.quests and state.quests.states) or {}
+    local sides = QuestsData.side_quests or {}
+
+    for i = 1, #sides do
+        local def = sides[i]
+        if def.is_relation_quest == true or def.min_npc_relation ~= nil then
+            local npcId = def.giver_npc or ""
+            local reqRel = 50
+            if type(def.min_npc_relation) == "table" then
+                if def.min_npc_relation.npc_id ~= nil then
+                    npcId = def.min_npc_relation.npc_id
+                    reqRel = math.floor(GameState.SafeNum(def.min_npc_relation.value, 50))
+                elseif type(def.min_npc_relation[1]) == "table" then
+                    npcId = def.min_npc_relation[1].npc_id or npcId
+                    reqRel = math.floor(GameState.SafeNum(def.min_npc_relation[1].value, 50))
+                end
+            end
+            local npc = (type(npcs) == "table") and npcs[npcId] or nil
+            local curRel = math.floor(GameState.SafeNum(npc and npc.relation, 0) + 0.5)
+            local rawSt = statesMap[def.quest_id] or "LOCKED"
+            local status = rawSt
+            if rawSt == "LOCKED" and type(state) == "table" and prerequisitesMet(state, def) then
+                status = "AVAILABLE"
+            end
+            table.insert(list, {
+                id = def.quest_id,
+                npc_id = npcId,
+                title = def.title,
+                status = status,
+                req_relation = reqRel,
+                cur_relation = curRel,
+                desc = def.short_hint,
+            })
+        end
+    end
+    return list
 end
 
 --- 获取分类任务日志（供任务抽屉展示）
 ---@param state table
----@return table { main: table[], dynamic: table[], side: table[], regret: table[] }
+---@return table { main: table[], dynamic: table[], daily: table[], side: table[], regret: table[] }
 function QuestManager.GetQuestLog(state)
     local function collect(src)
         local arr = {}
@@ -900,6 +1477,7 @@ function QuestManager.GetQuestLog(state)
     return {
         main = collect(QuestsData.main_quests),
         dynamic = collect(QuestsData.dynamic_quests),
+        daily = collect(QuestsData.daily_quests or {}),
         side = collect(QuestsData.side_quests),
         regret = collect(QuestsData.regret_quests),
     }

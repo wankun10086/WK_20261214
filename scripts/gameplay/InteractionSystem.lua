@@ -132,6 +132,7 @@ local LANDMARK_INFOS = {
 ---@field tempNavLabel_ string|nil
 ---@field tempNavTimer_ number
 ---@field cameraModeGetter_ (fun(): string)|nil
+---@field npcTalkRoutes_ table<string, fun(source?: string)>
 local InteractionSystemInstance = {}
 InteractionSystemInstance.__index = InteractionSystemInstance
 
@@ -242,7 +243,87 @@ function InteractionSystem.Create(opts)
     self.tempNavTarget_ = nil
     self.tempNavLabel_ = nil
     self.tempNavTimer_ = 0.0
+    self.npcTalkRoutes_ = {}
     return self
+end
+
+--- 规范化 NPC 路由键（统一剥离 "npc:" 前缀）
+---@param npcId string
+---@return string
+local function normalizeNpcRouteId(npcId)
+    local raw = tostring(npcId or "")
+    if string.sub(raw, 1, 4) == "npc:" then
+        return string.sub(raw, 5)
+    end
+    return raw
+end
+
+--- 注册单个 NPC 对话路由处理器
+---@param npcId string
+---@param handler fun(source?: string)
+function InteractionSystemInstance:RegisterNpcTalkHandler(npcId, handler)
+    local key = normalizeNpcRouteId(npcId)
+    if key ~= "" and type(handler) == "function" then
+        self.npcTalkRoutes_[key] = handler
+    end
+end
+
+--- 批量注册 NPC 对话路由表 { [npcId] = handler }
+---@param routeMap table<string, fun(source?: string)>
+function InteractionSystemInstance:RegisterNpcTalkRoutes(routeMap)
+    if type(routeMap) ~= "table" then
+        return
+    end
+    for npcId, handler in pairs(routeMap) do
+        self:RegisterNpcTalkHandler(npcId, handler)
+    end
+end
+
+--- 注销单个 NPC 对话路由处理器
+---@param npcId string
+function InteractionSystemInstance:UnregisterNpcTalkHandler(npcId)
+    local key = normalizeNpcRouteId(npcId)
+    if key ~= "" then
+        self.npcTalkRoutes_[key] = nil
+    end
+end
+
+--- 查询已注册的 NPC 对话路由处理器
+---@param npcId string
+---@return (fun(source?: string))|nil
+function InteractionSystemInstance:GetNpcTalkHandler(npcId)
+    local key = normalizeNpcRouteId(npcId)
+    if key == "" then
+        return nil
+    end
+    return self.npcTalkRoutes_[key]
+end
+
+--- 查询已注册的全部 NPC 路由 ID 列表（升序，便于自检与扩展）
+---@return string[]
+function InteractionSystemInstance:GetRegisteredNpcIds()
+    local ids = {}
+    for k, _ in pairs(self.npcTalkRoutes_) do
+        table.insert(ids, k)
+    end
+    table.sort(ids)
+    return ids
+end
+
+--- 按路由表安全派发 NPC 对话
+---@param npcId string
+---@param source? string
+---@return boolean handled
+function InteractionSystemInstance:DispatchNpcTalk(npcId, source)
+    local handler = self:GetNpcTalkHandler(npcId)
+    if type(handler) ~= "function" then
+        return false
+    end
+    local ok, err = pcall(handler, source)
+    if not ok then
+        print("[InteractionSystem] DispatchNpcTalk error (" .. tostring(npcId) .. "): " .. tostring(err))
+    end
+    return ok
 end
 
 --- 绑定/更新回调（供 main.lua 挂载 MinimalHUD 与 WorldOverlay）

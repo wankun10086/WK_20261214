@@ -16,16 +16,16 @@ local M = {}
 M.FONT_REGULAR = "Fonts/MiSans-Regular.ttf"
 M.FONT_BOLD = "Fonts/MiSans-Bold.ttf"
 
--- 字号常量（单位 pt；UrhoX UI pixel 模式下 1pt ≈ 1.333px）
+-- 字号常量（单位 pt；UrhoX UI pixel 模式下 1pt ≈ 1.333px，移动端基线正文 >= 11pt）
 M.FONT_SIZE = {
-    DISPLAY = 18.0,
-    HEADLINE = 15.0,
-    TITLE = 12.5,
-    SUBTITLE = 11.0,
-    BODY = 10.0,
-    BODY_SMALL = 9.0,
-    CAPTION = 8.0,
-    TINY = 7.5,
+    DISPLAY = 19.0,
+    HEADLINE = 16.0,
+    TITLE = 13.5,
+    SUBTITLE = 12.0,
+    BODY = 11.0,
+    BODY_SMALL = 10.5,
+    CAPTION = 9.5,
+    TINY = 9.0,
 }
 
 -- 核心语义色板（半透明深色毛玻璃 + 高对比暖橙 / 科技蓝 / 收益金绿）
@@ -170,7 +170,8 @@ M.theme = UI.Theme.ExtendTheme(DefaultDark, {
     components = {
         Button = {
             borderRadius = 10,
-            height = 38,
+            height = 44,
+            minHeight = 44,
             fontSize = M.FONT_SIZE.BODY,
             fontWeight = "bold",
             borderWidth = 1,
@@ -403,6 +404,8 @@ end
 function M.CardButton(opts)
     local isSelected = opts.selected == true
     local isDisabled = opts.disabled == true
+    -- 已选中/已上架态（如已解锁配方）即使不可重复点击，也保持清晰可读高亮，不被禁用灰覆盖
+    local dimVisual = isDisabled and (not isSelected)
 
     local accentColor = M.COLORS.warmOrange
     if opts.accent == "blue" then
@@ -415,7 +418,7 @@ function M.CardButton(opts)
 
     local bg = isSelected and { 36, 48, 70, 232 } or M.COLORS.glassBgLight
     local border = isSelected and accentColor or M.COLORS.glassBorder
-    if isDisabled then
+    if dimVisual then
         bg = { 24, 30, 42, 150 }
         border = { 110, 124, 144, 52 }
     end
@@ -429,7 +432,7 @@ function M.CardButton(opts)
         text = opts.title or "",
         fontSize = M.FONT_SIZE.SUBTITLE,
         fontWeight = "bold",
-        fontColor = isDisabled and M.COLORS.textMuted or M.COLORS.text,
+        fontColor = dimVisual and M.COLORS.textMuted or M.COLORS.text,
         flexGrow = 1,
         flexShrink = 1,
     }))
@@ -438,7 +441,7 @@ function M.CardButton(opts)
             text = opts.badgeRight,
             fontSize = M.FONT_SIZE.BODY_SMALL,
             fontWeight = "bold",
-            fontColor = isDisabled and M.COLORS.textMuted or accentColor,
+            fontColor = dimVisual and M.COLORS.textMuted or accentColor,
         }))
     end
 
@@ -458,7 +461,7 @@ function M.CardButton(opts)
         table.insert(bodyChildren, M.MultilineLabel({
             text = opts.subtitle,
             fontSize = M.FONT_SIZE.BODY_SMALL,
-            fontColor = isDisabled and M.COLORS.textMuted or M.COLORS.textSecondary,
+            fontColor = dimVisual and M.COLORS.textMuted or M.COLORS.textSecondary,
             width = "100%",
             pointerEvents = "none",
         }))

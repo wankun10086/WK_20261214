@@ -3,7 +3,7 @@
 --- 遵循 UrhoX 沙箱约束：不依赖标准 io 或文件删除库，无 File 环境自动降级为内存存储
 local SaveManager = {}
 
-local SCHEMA_VERSION = 2
+local SCHEMA_VERSION = 5
 SaveManager.SCHEMA_VERSION = SCHEMA_VERSION
 local MAX_HISTORY_COUNT = 20
 local MAX_INT32 = 2147483647
@@ -181,6 +181,106 @@ local function writeRawFile(fileApi, path, encoded)
     return verify == encoded
 end
 
+---@param target table
+---@param defaults table
+---@param seen? table
+local function mergeDefaults(target, defaults, seen)
+    if type(target) ~= "table" or type(defaults) ~= "table" then
+        return
+    end
+    seen = seen or {}
+    if seen[defaults] then
+        return
+    end
+    seen[defaults] = true
+    for k, dv in pairs(defaults) do
+        local tv = target[k]
+        if tv == nil then
+            target[k] = deepCopy(dv)
+        elseif type(tv) == "table" and type(dv) == "table" then
+            mergeDefaults(tv, dv, seen)
+        end
+    end
+end
+
+--- 对旧版或缺失字段的局内存档执行就地迁移与一次性规范化（不再因 schemaVersion 不一致直接丢档）
+---@param payload table
+---@param fromVersion integer
+---@return table
+local function migrateRunState(payload, fromVersion)
+    if type(payload) ~= "table" then
+        return payload
+    end
+    local srcVer = math.floor(tonumber(fromVersion) or tonumber(payload.schema_version) or 0)
+    local okGs, GameState = pcall(require, "core.GameState")
+    if okGs and type(GameState) == "table" and type(GameState.New) == "function" then
+        local defaults = GameState.New()
+        mergeDefaults(payload, defaults)
+    end
+
+    local normalized = false
+    local db = payload.debt_and_buffs
+    local su = payload.startup
+    local b = payload.buildings
+
+    -- 0. 多帮工旧档兼容：has_parttime_helper=true 时回填 helper_count=1
+    if type(b) == "table" and b.has_parttime_helper == true and (tonumber(b.helper_count) or 0) < 1 then
+        b.helper_count = 1
+        normalized = true
+    end
+
+    -- 1. 降维打击旧档规范化：补齐限时剩余天数（无债且未查封时自动失效，否则给 3 天缓冲期）
+    if type(db) == "table" and db.buff_demotion_strike == true then
+        local daysLeft = math.floor(tonumber(db.buff_demotion_days_left) or 0)
+        if srcVer < SCHEMA_VERSION and daysLeft <= 0 then
+            local debt = tonumber(db.personal_debt) or 0.0
+            local sealed = (type(su) == "table" and su.bankrupt_sealed == true)
+            if debt <= 0.5 and not sealed then
+                db.buff_demotion_strike = false
+                db.buff_demotion_days_left = 0
+            else
+                db.buff_demotion_days_left = 3
+            end
+            normalized = true
+            print(string.format(
+                "[SaveManager] Migrated demotion buff (v%d -> v%d): active=%s, days_left=%d",
+                srcVer,
+                SCHEMA_VERSION,
+                tostring(db.buff_demotion_strike),
+                math.floor(tonumber(db.buff_demotion_days_left) or 0)
+            ))
+        end
+    end
+
+    -- 2. 融资防火墙与估值旧档一次性规范化
+    if type(su) == "table" then
+        local hasVc = type(su.vc_round) == "string" and su.vc_round ~= "" and su.vc_round ~= "none"
+        if hasVc and su.mode == "bootstrap" then
+            su.mode = "vc"
+            normalized = true
+            print(string.format("[SaveManager] Normalized startup mode to 'vc' for vc_round=%s (v%d -> v%d)", su.vc_round, srcVer, SCHEMA_VERSION))
+        end
+        if srcVer < SCHEMA_VERSION and su.active == true then
+            local okSu, StartupService = pcall(require, "core.StartupService")
+            if okSu and type(StartupService) == "table" and type(StartupService.RecalculateMetrics) == "function" then
+                local oldVal = math.floor(tonumber(su.valuation) or 0)
+                StartupService.RecalculateMetrics(payload)
+                local newVal = math.floor(tonumber(su.valuation) or 0)
+                if oldVal ~= newVal then
+                    normalized = true
+                    print(string.format("[SaveManager] Normalized startup valuation (v%d -> v%d): %d -> %d", srcVer, SCHEMA_VERSION, oldVal, newVal))
+                end
+            end
+        end
+    end
+
+    payload.schema_version = SCHEMA_VERSION
+    if srcVer ~= SCHEMA_VERSION or normalized then
+        print(string.format("[SaveManager] Migrated run save schemaVersion %d -> %d", srcVer, SCHEMA_VERSION))
+    end
+    return payload
+end
+
 ---@param fileApi table
 ---@param raw string|nil
 ---@return table|nil
@@ -192,9 +292,6 @@ local function decodeEnvelope(fileApi, raw)
     if not ok or type(decoded) ~= "table" then
         return nil
     end
-    if tonumber(decoded.schemaVersion) ~= SCHEMA_VERSION then
-        return nil
-    end
     if type(decoded.payload) ~= "table" then
         return nil
     end
@@ -202,8 +299,9 @@ local function decodeEnvelope(fileApi, raw)
     if rev < 0 then
         return nil
     end
+    local sv = math.floor(tonumber(decoded.schemaVersion) or 0)
     return {
-        schemaVersion = SCHEMA_VERSION,
+        schemaVersion = sv,
         revision = rev,
         savedAt = tonumber(decoded.savedAt) or 0,
         payload = decoded.payload,
@@ -221,22 +319,25 @@ end
 ---@return table|nil payload
 ---@return integer revision
 ---@return integer|nil bank
+---@return integer schemaVersion
 local function readDualSlot(baseKey)
     local fileApi = getFileApi()
     local mem = memoryStore[baseKey]
     ---@type table|nil
     local memPayload = nil
     local memRev = 0
+    local memSchema = SCHEMA_VERSION
     if type(mem) == "table" and type(mem.payload) == "table" then
         memPayload = mem.payload
         memRev = math.floor(tonumber(mem.revision) or 1)
+        memSchema = math.floor(tonumber(mem.schemaVersion) or SCHEMA_VERSION)
     end
 
     if not fileApi then
         if memPayload ~= nil then
-            return deepCopy(memPayload), memRev, 1
+            return deepCopy(memPayload), memRev, 1, memSchema
         end
-        return nil, 0, nil
+        return nil, 0, nil, 0
     end
 
     local primaryPath, backupPath = getSlotPaths(baseKey)
@@ -265,19 +366,19 @@ local function readDualSlot(baseKey)
         -- 若写盘失败曾降级落入 memoryStore 且版本更新，优先回读内存最新副本
         if memPayload ~= nil and memRev > bestDisk.revision then
             lastRevisionByKey[baseKey] = memRev
-            return deepCopy(memPayload), memRev, bestBank
+            return deepCopy(memPayload), memRev, bestBank, memSchema
         end
         lastBankByKey[baseKey] = bestBank
         lastRevisionByKey[baseKey] = bestDisk.revision
-        return bestDisk.payload, bestDisk.revision, bestBank
+        return bestDisk.payload, bestDisk.revision, bestBank, math.floor(tonumber(bestDisk.schemaVersion) or 0)
     end
 
     -- 磁盘主/备文件均不存在或读取失败时，回读 memoryStore 兜底副本
     if memPayload ~= nil then
         lastRevisionByKey[baseKey] = memRev
-        return deepCopy(memPayload), memRev, nil
+        return deepCopy(memPayload), memRev, nil, memSchema
     end
-    return nil, 0, nil
+    return nil, 0, nil, 0
 end
 
 ---@param baseKey string
@@ -373,6 +474,8 @@ function SaveManager.CreateDefaultMeta()
         best_wealth_wan = 0,
         unlocked_endings = {},
         unlocked_titles = {},
+        unlocked_achievements = {},
+        purchased_upgrades = {},
         history = {},
     }
 end
@@ -411,10 +514,11 @@ end
 function SaveManager.LoadRun(slotId)
     local slot = math.max(1, math.floor(tonumber(slotId) or 1))
     local baseKey = string.format("run_slot_%d", slot)
-    local payload = readDualSlot(baseKey)
+    local payload, _, _, fromVersion = readDualSlot(baseKey)
     if type(payload) ~= "table" then
         return nil, "no_save"
     end
+    migrateRunState(payload, fromVersion)
     return payload, nil
 end
 
@@ -462,6 +566,12 @@ function SaveManager.LoadMeta()
     if type(payload.unlocked_titles) == "table" then
         meta.unlocked_titles = deepCopy(payload.unlocked_titles)
     end
+    if type(payload.unlocked_achievements) == "table" then
+        meta.unlocked_achievements = deepCopy(payload.unlocked_achievements)
+    end
+    if type(payload.purchased_upgrades) == "table" then
+        meta.purchased_upgrades = deepCopy(payload.purchased_upgrades)
+    end
     if type(payload.history) == "table" then
         meta.history = deepCopy(payload.history)
     end
@@ -470,12 +580,24 @@ end
 
 --- 记录一局结算摘要到本地元进度，并返回更新后的 meta 与新增记忆碎片数
 ---@param endingResult table
+---@param options? { skipMeta?: boolean, skip_meta?: boolean }
 ---@return table meta
 ---@return integer gainedShards
-function SaveManager.RecordRunSummary(endingResult)
+function SaveManager.RecordRunSummary(endingResult, options)
     local meta = SaveManager.LoadMeta()
     if type(endingResult) ~= "table" then
         return meta, 0
+    end
+
+    local totalScore = math.floor(tonumber(endingResult.total_score) or 0)
+    local baseShards = math.max(1, math.floor(
+        tonumber(endingResult.base_memory_shards)
+            or tonumber(endingResult.memory_shards_gained)
+            or math.max(1, math.floor(totalScore / 10))
+    ))
+
+    if type(options) == "table" and (options.skipMeta == true or options.skip_meta == true) then
+        return meta, baseShards
     end
 
     local endingId = tostring(endingResult.ending_id or "ordinary")
@@ -493,10 +615,8 @@ function SaveManager.RecordRunSummary(endingResult)
         end
     end
 
-    local totalScore = math.floor(tonumber(endingResult.total_score) or 0)
-    local baseShards = math.max(1, math.floor(totalScore / 10))
     local bonusShards = (isNewEnding and 10 or 0) + newTitlesCount * 3
-    local gainedShards = math.max(1, math.floor(tonumber(endingResult.memory_shards_gained) or (baseShards + bonusShards)))
+    local gainedShards = math.max(1, baseShards + bonusShards)
 
     meta.memory_shards = meta.memory_shards + gainedShards
     meta.total_runs = meta.total_runs + 1
@@ -661,6 +781,64 @@ function SaveManager.FetchCloudSummary(callbacks)
             })
     end)
     return okCall == true
+end
+
+--- 创建默认用户设置（L6 设置面板持久化）
+---@return table
+function SaveManager.CreateDefaultSettings()
+    return {
+        master_volume = 0.8,
+        camera_sensitivity = 1.0,
+        invert_y = false,
+    }
+end
+
+--- 读取本地持久化设置
+---@return table
+function SaveManager.LoadSettings()
+    local defaults = SaveManager.CreateDefaultSettings()
+    local payload = readDualSlot("settings_v1")
+    if type(payload) ~= "table" then
+        return defaults
+    end
+    local vol = tonumber(payload.master_volume)
+    if vol == nil or vol ~= vol then vol = defaults.master_volume end
+    vol = math.max(0.0, math.min(1.0, vol))
+
+    local sens = tonumber(payload.camera_sensitivity)
+    if sens == nil or sens ~= sens then sens = defaults.camera_sensitivity end
+    sens = math.max(0.3, math.min(2.5, sens))
+
+    return {
+        master_volume = math.floor(vol * 100.0 + 0.5) / 100.0,
+        camera_sensitivity = math.floor(sens * 100.0 + 0.5) / 100.0,
+        invert_y = payload.invert_y == true,
+    }
+end
+
+--- 保存本地持久化设置
+---@param settings table
+---@return boolean ok, string mode
+function SaveManager.SaveSettings(settings)
+    local cur = SaveManager.LoadSettings()
+    if type(settings) == "table" then
+        if settings.master_volume ~= nil then
+            local v = tonumber(settings.master_volume)
+            if v ~= nil and v == v then
+                cur.master_volume = math.floor(math.max(0.0, math.min(1.0, v)) * 100.0 + 0.5) / 100.0
+            end
+        end
+        if settings.camera_sensitivity ~= nil then
+            local s = tonumber(settings.camera_sensitivity)
+            if s ~= nil and s == s then
+                cur.camera_sensitivity = math.floor(math.max(0.3, math.min(2.5, s)) * 100.0 + 0.5) / 100.0
+            end
+        end
+        if settings.invert_y ~= nil then
+            cur.invert_y = settings.invert_y == true
+        end
+    end
+    return writeDualSlot("settings_v1", cur)
 end
 
 --- 重置内存缓存（仅用于单元测试）

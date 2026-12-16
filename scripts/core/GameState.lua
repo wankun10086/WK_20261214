@@ -3,7 +3,7 @@
 --- 纯 Lua 5.4，零 3D/UI 引擎依赖，金额统一半角 ¥/元，所有小数状态字段均以浮点初始化
 local GameState = {}
 
-GameState.SCHEMA_VERSION = 2
+GameState.SCHEMA_VERSION = 5
 GameState.START_YEAR = 2015
 GameState.END_YEAR = 2035
 
@@ -690,6 +690,23 @@ function GameState.New(options)
         regret_id = regretId,
         finished = false,
         ending_result = nil,
+        blueprints_unlocked = {},
+        era_branches = {},
+        annual_reports = {},
+        daily_quests_day = 0,
+        daily_quest_ids = {},
+        life_ext = {
+            houses = {},
+            owned_houses = 0,
+            last_visit_parents_day = 0,
+            last_rest_day = 0,
+            daily_mortgage = 0.0,
+            low_stamina_streak = 0,
+            origin_applied = false,
+        },
+        npc_perks_claimed = {},
+        meta_bonuses = {},
+        ng_plus = false,
 
         -- 3D 实时世界状态
         world = {
@@ -715,6 +732,8 @@ function GameState.New(options)
             flags = {},
             tracked_id = nil,
             active_dynamic_id = nil,
+            dynamic_cooldowns = {},
+            dynamic_completions = {},
             completed_count = 0,
             chapter = 1,
             first_night_settled = false,
@@ -727,10 +746,12 @@ function GameState.New(options)
             stall_cashbox = 0.0,
             stall_today_sales = 0,
             stall_today_revenue = 0.0,
+            stall_today_passive = 0.0,
             stall_today_cost = 0.0,
             stall_today_cogs = 0.0,
             rain_awning_up = false,
             has_parttime_helper = false,
+            helper_count = 0,
             helper_timer = 0.0,
             helper_served_today = 0,
             office_rented = false,
@@ -819,6 +840,7 @@ function GameState.New(options)
             has_red_flag = false,
             has_viral_buff = false,
             lv3_lv4_discount = 0.0,
+            online_order_mult = 1.0,
             crit_streak = 0,
             max_crit_streak = 0,
             unlocked_skus = {
@@ -863,6 +885,10 @@ function GameState.New(options)
             valuation_mult = 1.0,
             vc_investor_name = "",
             total_vc_raised = 0.0,
+            vc_kpi_target_pmf = 0.0,
+            vc_kpi_deadline_year = 0,
+            vc_kpi_checked = false,
+            vc_kpi_breached = false,
             server_income_timer = 0.0,
             team_size = 1,
             cofounder = {
@@ -883,6 +909,7 @@ function GameState.New(options)
             debt_paid = 0.0,
             debt_cleared = false,
             buff_demotion_strike = false,
+            buff_demotion_days_left = 0,
         },
 
         finance = {
@@ -997,6 +1024,7 @@ function GameState.GetHudSummary(state)
         stall_cashbox = b.stall_cashbox,
         rain_awning_up = b.rain_awning_up,
         has_parttime_helper = b.has_parttime_helper,
+        helper_count = math.floor(GameState.SafeNum(b.helper_count, b.has_parttime_helper and 1 or 0)),
         office_rented = b.office_rented,
         office_bug_active = b.office_bug_active,
         runway_days = state.startup.runway_days,

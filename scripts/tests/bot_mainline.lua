@@ -195,9 +195,9 @@ bot:Start(function(b)
         string.format("Spawn pos=(%.2f,%.2f) must be near (0,-17.5) clear of SouthGateArch banner", sStart.pos.x, sStart.pos.z), true)
     b:Check(not sStart.visualSync.suNianUmbrellaEnabled, "W1_ISSUE011_BOOT_NO_UMBRELLA",
         "Su Nian umbrella must be hidden on clear start evening", true)
-    -- Wave 2 ISSUE-033: 顶栏显示体力徽标且 17:30 后 [跳黄昏] 自动切换为 [小票]
-    b:Check(string.find(sStart.hudStaminaText or "", "体力", 1, true) ~= nil and sStart.hudTopActionLabel == "[小票]",
-        "W2_ISSUE033_HUD_STAMINA_AND_SUMMARY_BTN",
+    -- M9 顶栏分层：体力徽标显示，且 [跳黄昏] 保持固定语义（17:30 后不再变形为 [小票]）
+    b:Check(string.find(sStart.hudStaminaText or "", "体力", 1, true) ~= nil and string.find(sStart.hudTopActionLabel or "", "跳黄昏", 1, true) ~= nil,
+        "M9_HUD_STAMINA_AND_FIXED_DUSK_BTN",
         string.format("hudStamina='%s' hudTopBtn='%s' (hour=%.2f)", tostring(sStart.hudStaminaText), tostring(sStart.hudTopActionLabel), sStart.hour), true)
     b:RecordMetric("BOOT_START", {
         cash = sStart.cash,
@@ -821,10 +821,18 @@ bot:Start(function(b)
             string.format("weather=%s suUmbrella=%s suAccFlag=%s",
                 tostring(endFlySnap.weather), tostring(endFlySnap.visualSync.suNianUmbrellaEnabled), tostring(endFlySnap.visualSync.suNianAccessoryFlag)), true)
 
-        -- 关闭 2018 横幅
+        -- 关闭 2018 横幅（M5 跨年若排队弹出年度经营报告则一并完成小抉择并关闭）
         api.TriggerHudButton("close_modal")
         b:WaitFrames(5)
         local afterBanner = b:Snap()
+        if afterBanner.modals.contextModal and afterBanner.modals.contextMode == "annual_report" then
+            local okOpt = api.ClickWidget("annual_choice_opt_1")
+            if not okOpt then
+                api.TriggerHudButton("close_modal")
+            end
+            b:WaitFrames(5)
+            afterBanner = b:Snap()
+        end
         b:Check(afterBanner.vcVisible and afterBanner.vcEnabled, "MQ_10_BANNER_VC_RESTORED",
             string.format("VC restored after closing era_banner (vis=%s en=%s)", tostring(afterBanner.vcVisible), tostring(afterBanner.vcEnabled)))
 

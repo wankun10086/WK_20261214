@@ -18,6 +18,8 @@ local FONT_SIZE = HUDTheme.FONT_SIZE
 ---@field inputBridge_ InputBridge|nil
 ---@field isOpen_ boolean
 ---@field onCloseCb_ fun()|nil
+---@field radarWidget_ RadarChart|nil
+---@field radarAnimElapsed_ number
 local EndingReceiptModal = {}
 EndingReceiptModal.__index = EndingReceiptModal
 
@@ -34,6 +36,8 @@ function EndingReceiptModal:Init(inputBridge)
     self.inputBridge_ = inputBridge
     self.isOpen_ = false
     self.onCloseCb_ = nil
+    self.radarWidget_ = nil
+    self.radarAnimElapsed_ = 0.0
 
     self.container_ = UI.Panel({
         id = "endingReceiptContainer",
@@ -70,7 +74,7 @@ function EndingReceiptModal:IsOpen()
     return self.isOpen_
 end
 
----@param opts { evaluation?: table, stateSummary?: table, isFinale2035?: boolean, onContinueExplore?: fun(), onRestart?: fun() }
+---@param opts { evaluation?: table, stateSummary?: table, isFinale2035?: boolean, onContinueExplore?: fun(), onRestart?: fun(), onRequestRestart?: fun(proceed: fun()) }
 function EndingReceiptModal:Show(opts)
     local cfg = opts or {}
     local eval = cfg.evaluation or {}
@@ -183,6 +187,7 @@ function EndingReceiptModal:Show(opts)
         width = 250,
         height = 200,
         values = scores,
+        animProgress = 0.0,
         fillColor = { 255, 159, 67, 92 },
         strokeColor = COLORS.warmOrange,
         gridColor = { 160, 146, 128, 170 },
@@ -190,6 +195,8 @@ function EndingReceiptModal:Show(opts)
         scoreColor = COLORS.stampRed,
         showScores = true,
     })
+    self.radarWidget_ = radar
+    self.radarAnimElapsed_ = 0.0
 
     local leftCol = UI.Panel({
         width = 264,
@@ -271,8 +278,9 @@ function EndingReceiptModal:Show(opts)
 
     local receiptCard = UI.Panel({
         id = "endingReceiptCard",
-        width = 620,
-        maxWidth = "92%",
+        width = 640,
+        maxWidth = "94%",
+        maxHeight = "92%",
         paddingHorizontal = 20,
         paddingVertical = 16,
         gap = 10,
@@ -304,12 +312,20 @@ function EndingReceiptModal:Show(opts)
                 },
             }),
             RadarChart.CreateReceiptDivider({ style = "sawtooth", color = COLORS.receiptLine }),
-            UI.Panel({
+            UI.ScrollView({
                 width = "100%",
-                flexDirection = "row",
-                gap = 16,
-                alignItems = "flex-start",
-                children = { leftCol, rightCol },
+                flexShrink = 1,
+                scrollY = true,
+                showScrollbar = true,
+                children = {
+                    UI.Panel({
+                        width = "100%",
+                        flexDirection = "row",
+                        gap = 16,
+                        alignItems = "flex-start",
+                        children = { leftCol, rightCol },
+                    }),
+                },
             }),
             RadarChart.CreateReceiptDivider({ style = "dashed", color = COLORS.receiptLine }),
             UI.Panel({
@@ -322,11 +338,18 @@ function EndingReceiptModal:Show(opts)
                         id = "receipt_btn_restart",
                         text = isFinale2035 and "重回 2015 开启新周目" or "重回 2015 开新局",
                         variant = "secondary",
-                        height = 38,
+                        height = 44,
                         onClick = function()
-                            self:Hide()
-                            if type(cfg.onRestart) == "function" then
-                                cfg.onRestart()
+                            local proceed = function()
+                                self:Hide()
+                                if type(cfg.onRestart) == "function" then
+                                    cfg.onRestart()
+                                end
+                            end
+                            if type(cfg.onRequestRestart) == "function" then
+                                cfg.onRequestRestart(proceed)
+                            else
+                                proceed()
                             end
                         end,
                     }),
@@ -334,7 +357,7 @@ function EndingReceiptModal:Show(opts)
                         id = "receipt_btn_continue",
                         text = isFinale2035 and "留在 2035 街区漫游" or "继续 3D 街区漫游",
                         variant = "primary",
-                        height = 38,
+                        height = 44,
                         onClick = function()
                             self:Hide()
                             if type(cfg.onContinueExplore) == "function" then
@@ -358,11 +381,24 @@ function EndingReceiptModal:Show(opts)
     end
 end
 
+function EndingReceiptModal:Update(dt)
+    if (not self.isOpen_) or self.radarWidget_ == nil then
+        return
+    end
+    local dur = 0.45
+    if self.radarAnimElapsed_ < dur then
+        self.radarAnimElapsed_ = math.min(dur, self.radarAnimElapsed_ + (tonumber(dt) or 0.0))
+        self.radarWidget_:SetAnimProgress(self.radarAnimElapsed_ / dur)
+    end
+end
+
 function EndingReceiptModal:Hide()
     if not self.isOpen_ then
         return
     end
     self.isOpen_ = false
+    self.radarWidget_ = nil
+    self.radarAnimElapsed_ = 0.0
     self.container_:ClearChildren()
     self.root_:SetVisible(false)
     if self.inputBridge_ then

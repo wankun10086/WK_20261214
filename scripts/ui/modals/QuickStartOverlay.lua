@@ -22,9 +22,17 @@ local FONT_SIZE = HUDTheme.FONT_SIZE
 ---@field regrets? QuickStartRegretOption[]
 ---@field hasSave? boolean
 ---@field saveSummary? string
+---@field metaSummary? string
+---@field dailySeed? table|nil
+---@field canNgPlus? boolean
+---@field ngPlusEnabled? boolean
 ---@field inputBridge? InputBridge
 ---@field onStartNew? fun(regretId: string)
+---@field onConfirmStartNew? fun(regretId: string, proceed: fun())
 ---@field onContinue? fun()
+---@field onOpenMetaGallery? fun()
+---@field onStartDaily? fun(seedInfo: table)
+---@field onToggleNgPlus? fun(enabled: boolean)
 
 ---@class QuickStartOverlay
 ---@field root_ SafeAreaView
@@ -32,11 +40,23 @@ local FONT_SIZE = HUDTheme.FONT_SIZE
 ---@field regretListBox_ Panel
 ---@field continueBtn_ Panel
 ---@field continueSubLabel_ Label
+---@field metaSummaryLabel_ Label
+---@field dailyBtn_ Panel
+---@field dailyBtnLabel_ Label
+---@field ngPlusBtn_ Panel
+---@field ngPlusBtnLabel_ Label
+---@field dailySeed_ table|nil
+---@field ngPlusEnabled_ boolean
 ---@field inputBridge_ InputBridge|nil
 ---@field regrets_ QuickStartRegretOption[]
 ---@field selectedRegretId_ string
+---@field hasSave_ boolean
 ---@field onStartNew_ fun(regretId: string)|nil
+---@field onConfirmStartNew_ fun(regretId: string, proceed: fun())|nil
 ---@field onContinue_ fun()|nil
+---@field onOpenMetaGallery_ fun()|nil
+---@field onStartDaily_ fun(seedInfo: table)|nil
+---@field onToggleNgPlus_ fun(enabled: boolean)|nil
 ---@field isOpen_ boolean
 local QuickStartOverlay = {}
 QuickStartOverlay.__index = QuickStartOverlay
@@ -65,8 +85,15 @@ function QuickStartOverlay:Init(opts)
     self.regrets_ = (type(cfg.regrets) == "table" and #cfg.regrets > 0) and cfg.regrets or DEFAULT_REGRETS
     local firstRegret = self.regrets_[1]
     self.selectedRegretId_ = firstRegret and firstRegret.id or "REGRET_01"
+    self.hasSave_ = (cfg.hasSave == true)
     self.onStartNew_ = cfg.onStartNew
+    self.onConfirmStartNew_ = cfg.onConfirmStartNew
     self.onContinue_ = cfg.onContinue
+    self.onOpenMetaGallery_ = cfg.onOpenMetaGallery
+    self.onStartDaily_ = cfg.onStartDaily
+    self.onToggleNgPlus_ = cfg.onToggleNgPlus
+    self.dailySeed_ = cfg.dailySeed
+    self.ngPlusEnabled_ = (cfg.ngPlusEnabled == true)
     self.isOpen_ = false
 
     self.regretListBox_ = UI.Panel({
@@ -76,7 +103,7 @@ function QuickStartOverlay:Init(opts)
 
     self.continueSubLabel_ = HUDTheme.Text({
         text = HUDTheme.SafeText(cfg.saveSummary or "读取上次 3D 街区进度"),
-        fontSize = FONT_SIZE.CAPTION,
+        fontSize = FONT_SIZE.BODY_SMALL,
         fontColor = COLORS.textSecondary,
         pointerEvents = "none",
     })
@@ -130,9 +157,16 @@ function QuickStartOverlay:Init(opts)
         pointerEvents = "auto",
         onClick = function()
             local chosen = self.selectedRegretId_
-            self:Hide()
-            if type(self.onStartNew_) == "function" then
-                self.onStartNew_(chosen)
+            local proceed = function()
+                self:Hide()
+                if type(self.onStartNew_) == "function" then
+                    self.onStartNew_(chosen)
+                end
+            end
+            if self.hasSave_ and type(self.onConfirmStartNew_) == "function" then
+                self.onConfirmStartNew_(chosen, proceed)
+            else
+                proceed()
             end
         end,
         children = {
@@ -144,6 +178,119 @@ function QuickStartOverlay:Init(opts)
                 pointerEvents = "none",
             }),
         },
+    })
+
+    local dailyTitle = (type(cfg.dailySeed) == "table" and type(cfg.dailySeed.title) == "string")
+        and ("每日人生挑战 · " .. HUDTheme.SafeText(cfg.dailySeed.title))
+        or "每日人生挑战"
+    self.dailyBtnLabel_ = HUDTheme.Text({
+        text = dailyTitle,
+        fontSize = FONT_SIZE.BODY_SMALL,
+        fontWeight = "bold",
+        fontColor = COLORS.textGold,
+        pointerEvents = "none",
+    })
+    self.dailyBtn_ = UI.Panel({
+        id = "quickstart_btn_daily",
+        width = "100%",
+        minHeight = 44,
+        paddingHorizontal = 12,
+        paddingVertical = 7,
+        borderRadius = 11,
+        backgroundColor = { 48, 36, 16, 224 },
+        borderColor = COLORS.warmAmber,
+        borderWidth = 1,
+        alignItems = "center",
+        justifyContent = "center",
+        visible = type(cfg.dailySeed) == "table",
+        pointerEvents = "auto",
+        onClick = function()
+            if type(self.onStartDaily_) == "function" and type(self.dailySeed_) == "table" then
+                local proceed = function()
+                    self:Hide()
+                    self.onStartDaily_(self.dailySeed_)
+                end
+                if self.hasSave_ and type(self.onConfirmStartNew_) == "function" then
+                    self.onConfirmStartNew_(self.selectedRegretId_, proceed)
+                else
+                    proceed()
+                end
+            end
+        end,
+        children = { self.dailyBtnLabel_ },
+    })
+
+    self.ngPlusBtnLabel_ = HUDTheme.Text({
+        text = self.ngPlusEnabled_ and "[已开启] 二周目 · 如果当年先知" or "[ ] 开启二周目 · 如果当年先知",
+        fontSize = FONT_SIZE.BODY_SMALL,
+        fontWeight = "bold",
+        fontColor = self.ngPlusEnabled_ and COLORS.success or COLORS.textSecondary,
+        pointerEvents = "none",
+    })
+    self.ngPlusBtn_ = UI.Panel({
+        id = "quickstart_btn_ngplus",
+        width = "100%",
+        minHeight = 44,
+        paddingHorizontal = 12,
+        paddingVertical = 7,
+        borderRadius = 10,
+        backgroundColor = self.ngPlusEnabled_ and { 22, 54, 46, 224 } or COLORS.glassCard,
+        borderColor = self.ngPlusEnabled_ and COLORS.success or COLORS.glassBorder,
+        borderWidth = 1,
+        alignItems = "center",
+        justifyContent = "center",
+        visible = cfg.canNgPlus == true,
+        pointerEvents = "auto",
+        onClick = function()
+            self.ngPlusEnabled_ = not self.ngPlusEnabled_
+            self.ngPlusBtnLabel_:SetText(self.ngPlusEnabled_ and "[已开启] 二周目 · 如果当年先知" or "[ ] 开启二周目 · 如果当年先知")
+            self.ngPlusBtnLabel_.props.fontColor = self.ngPlusEnabled_ and COLORS.success or COLORS.textSecondary
+            self.ngPlusBtn_.props.backgroundColor = self.ngPlusEnabled_ and { 22, 54, 46, 224 } or COLORS.glassCard
+            self.ngPlusBtn_.props.borderColor = self.ngPlusEnabled_ and COLORS.success or COLORS.glassBorder
+            if type(self.onToggleNgPlus_) == "function" then
+                self.onToggleNgPlus_(self.ngPlusEnabled_)
+            end
+        end,
+        children = { self.ngPlusBtnLabel_ },
+    })
+
+    local metaBtn = UI.Panel({
+        id = "quickstart_btn_meta",
+        width = "100%",
+        minHeight = 44,
+        paddingHorizontal = 14,
+        paddingVertical = 8,
+        borderRadius = 11,
+        backgroundColor = { 34, 28, 56, 224 },
+        borderColor = COLORS.eraPurple,
+        borderWidth = 1,
+        alignItems = "center",
+        justifyContent = "center",
+        pointerEvents = "auto",
+        onClick = function()
+            if type(self.onOpenMetaGallery_) == "function" then
+                self.onOpenMetaGallery_()
+            end
+        end,
+        children = {
+            HUDTheme.Text({
+                text = "记忆图鉴与碎片商店",
+                fontSize = FONT_SIZE.BODY,
+                fontWeight = "bold",
+                fontColor = COLORS.eraPurple,
+                pointerEvents = "none",
+            }),
+        },
+    })
+
+    self.metaSummaryLabel_ = HUDTheme.Text({
+        id = "quickstart_meta_summary",
+        text = HUDTheme.SafeText(cfg.metaSummary or ""),
+        fontSize = FONT_SIZE.CAPTION,
+        fontWeight = "bold",
+        fontColor = COLORS.eraPurple,
+        visible = (type(cfg.metaSummary) == "string" and cfg.metaSummary ~= ""),
+        pointerEvents = "none",
     })
 
     -- 右侧偏置透明毛玻璃卡（宽度 <= 348px，将左侧大面积 3D 毕业广场完整让出）
@@ -188,6 +335,7 @@ function QuickStartOverlay:Init(opts)
                         fontColor = COLORS.textSecondary,
                         width = "100%",
                     }),
+                    self.metaSummaryLabel_,
                 },
             }),
 
@@ -206,7 +354,8 @@ function QuickStartOverlay:Init(opts)
                     }),
                     UI.ScrollView({
                         width = "100%",
-                        height = 290,
+                        maxHeight = 290,
+                        flexShrink = 1,
                         scrollY = true,
                         showScrollbar = false,
                         children = { self.regretListBox_ },
@@ -218,21 +367,22 @@ function QuickStartOverlay:Init(opts)
             UI.Panel({
                 width = "100%",
                 gap = 6,
-                children = { startBtn, self.continueBtn_ },
+                children = { startBtn, self.continueBtn_, self.dailyBtn_, self.ngPlusBtn_, metaBtn },
             }),
         },
     })
 
-    -- 左下角轻量场景标题水印（不挡主体人物与拱门）
+    -- 左下角轻量场景标题与双端操作引导（PC 键鼠 + 移动触屏）
     local plazaWatermark = HUDTheme.GlassPanel({
         id = "plazaTitleBadge",
         position = "absolute",
         left = 18,
         bottom = 18,
         paddingHorizontal = 12,
-        paddingVertical = 7,
+        paddingVertical = 8,
+        gap = 3,
         borderRadius = 11,
-        backgroundColor = { 12, 18, 30, 176 },
+        backgroundColor = { 12, 18, 30, 188 },
         borderColor = COLORS.glassBorder,
         pointerEvents = "none",
         children = {
@@ -243,7 +393,14 @@ function QuickStartOverlay:Init(opts)
                 fontColor = COLORS.textGold,
             }),
             HUDTheme.Text({
-                text = "WASD 移动 · 右键拖视角 · E 交互 · Tab 任务 · V 切镜头",
+                id = "plazaTouchGuide",
+                text = "触屏：左下摇杆移动 · 右半屏滑动转视角 · 右下按钮交互",
+                fontSize = FONT_SIZE.BODY_SMALL,
+                fontColor = COLORS.techBlue,
+            }),
+            HUDTheme.Text({
+                id = "plazaPcGuide",
+                text = "键鼠：WASD 移动 · 右键拖视角 · E 交互 · Tab 任务 · V 切镜头",
                 fontSize = FONT_SIZE.CAPTION,
                 fontColor = COLORS.textSecondary,
             }),
@@ -346,7 +503,9 @@ end
 ---@param regrets QuickStartRegretOption[]|nil
 ---@param hasSave? boolean
 ---@param saveSummary? string
-function QuickStartOverlay:Show(regrets, hasSave, saveSummary)
+---@param metaSummary? string
+---@param extra? { dailySeed?: table|nil, canNgPlus?: boolean, ngPlusEnabled?: boolean }
+function QuickStartOverlay:Show(regrets, hasSave, saveSummary, metaSummary, extra)
     if type(regrets) == "table" and #regrets > 0 then
         self.regrets_ = regrets
         local found = false
@@ -362,10 +521,29 @@ function QuickStartOverlay:Show(regrets, hasSave, saveSummary)
         self:RebuildRegretList_()
     end
     if hasSave ~= nil then
-        self.continueBtn_:SetVisible(hasSave == true)
+        self.hasSave_ = (hasSave == true)
+        self.continueBtn_:SetVisible(self.hasSave_)
     end
     if type(saveSummary) == "string" and saveSummary ~= "" then
         self.continueSubLabel_:SetText(HUDTheme.SafeText(saveSummary))
+    end
+    if type(metaSummary) == "string" then
+        self.metaSummaryLabel_:SetText(HUDTheme.SafeText(metaSummary))
+        self.metaSummaryLabel_:SetVisible(metaSummary ~= "")
+    end
+    if type(extra) == "table" then
+        if extra.dailySeed ~= nil then
+            self.dailySeed_ = extra.dailySeed
+            self.dailyBtnLabel_:SetText("每日人生挑战 · " .. HUDTheme.SafeText(extra.dailySeed.title or "今日限定"))
+            self.dailyBtn_:SetVisible(true)
+        end
+        if extra.canNgPlus ~= nil then
+            self.ngPlusBtn_:SetVisible(extra.canNgPlus == true)
+        end
+        if extra.ngPlusEnabled ~= nil then
+            self.ngPlusEnabled_ = (extra.ngPlusEnabled == true)
+            self.ngPlusBtnLabel_:SetText(self.ngPlusEnabled_ and "[已开启] 二周目 · 如果当年先知" or "[ ] 开启二周目 · 如果当年先知")
+        end
     end
 
     self.isOpen_ = true

@@ -7,6 +7,22 @@ local SaveManager = require("core.SaveManager")
 ---@class EndingEvaluator
 local EndingEvaluator = {}
 
+--- 判断是否真实经历了创业负债/查封并清偿债务后东山再起（主动无债清算或未融资不计入 comeback）
+---@param state table
+---@return boolean
+local function hasRealComeback(state)
+    local db = state and state.debt_and_buffs
+    local su = state and state.startup
+    if type(db) ~= "table" then
+        return false
+    end
+    local hadRealDebt = GameState.SafeNum(db.debt_initial, 0.0) > 0.5
+        and GameState.SafeNum(db.debt_paid, 0.0) > 0.5
+    local debtCleared = (db.debt_cleared == true) and (GameState.SafeNum(db.personal_debt, 0.0) <= 1.0)
+    local stoodBackUp = (type(su) ~= "table") or (su.bankrupt_sealed ~= true)
+    return (db.was_bankrupt == true) and hadRealDebt and debtCleared and stoodBackUp
+end
+
 --- 检查开局选定的「当年遗憾」是否已弥补
 ---@param state table
 ---@param netWorth number
@@ -29,15 +45,23 @@ function EndingEvaluator.CheckRegretFulfilled(state, netWorth)
     local ok = false
 
     if ct == "stall_master" or ct == "biz_level" then
-        ok = (state.buildings.stall_level >= target) or (state.buildings.office_rented and state.buildings.office_prototype_done)
+        -- M7：不再被第 1 章主线 MQ_07/MQ_09 自动满足，需升级至 Lv3 门店或累计服务 80 份
+        local reqLv = math.max(3, math.floor(target))
+        ok = (state.buildings.stall_level >= reqLv) or (GameState.SafeNum(state.stall and state.stall.total_served, 0) >= 80)
     elseif ct == "startup_partner" then
+        -- M7：需原型跑通且达成 PMF 拐点(>=75) 或转型 OPC 或周子杰挚友(>=85)
+        local zhou = state.family_state and state.family_state.npcs and state.family_state.npcs.zhou_zijie
+        local zhouRel = zhou and GameState.SafeNum(zhou.relation, 0.0) or 0.0
         ok = state.buildings.office_rented and state.buildings.office_prototype_done
+            and (GameState.SafeNum(state.startup and state.startup.pmf, 0.0) >= 75.0
+                or (state.startup and state.startup.pivoted_to_opc == true)
+                or zhouRel >= 85.0)
     elseif ct == "npc_su_nian" then
         local sn = state.family_state.npcs.su_nian
         ok = (sn ~= nil and sn.relation >= target)
     elseif ct == "comeback_clear" then
-        ok = (state.debt_and_buffs.was_bankrupt and state.debt_and_buffs.personal_debt <= 1.0)
-            or (state.buildings.stall_level >= 2 and state.buildings.office_rented and state.buildings.office_prototype_done)
+        -- M7：必须真实经历破产负债清偿并东山再起（不再被第 1 章主线自动满足）
+        ok = hasRealComeback(state)
     elseif ct == "npc_lin_mo" then
         ok = (state.stats.linmo_served >= target) or (state.family_state.npcs.lin_mo and state.family_state.npcs.lin_mo.relation >= 70.0)
     elseif ct == "owned_houses" then
@@ -45,7 +69,7 @@ function EndingEvaluator.CheckRegretFulfilled(state, netWorth)
     elseif ct == "net_worth" then
         ok = (netWorth >= target) and (state.debt_and_buffs.personal_debt <= 1.0)
     else
-        ok = (state.buildings.stall_level >= 2)
+        ok = (state.buildings.stall_level >= 3)
     end
 
     r.fulfilled = (ok == true)
@@ -79,8 +103,8 @@ function EndingEvaluator.EvaluateTitles(state, scores, netWorth)
     local chenRel = npcs.chen_xiaoman and npcs.chen_xiaoman.relation or 0.0
     local suRel = npcs.su_nian and npcs.su_nian.relation or 0.0
 
-    addIf(state.debt_and_buffs.was_bankrupt and state.debt_and_buffs.personal_debt <= 1.0 and scores.wealth >= 60, "comeback_king", "跌倒过的人")
-    addIf(state.debt_and_buffs.buff_demotion_strike == true, "take_off_gown", "脱下长衫")
+    addIf(hasRealComeback(state) and scores.wealth >= 60, "comeback_king", "跌倒过的人")
+    addIf(state.debt_and_buffs.buff_demotion_strike == true or (state.debt_and_buffs.was_bankrupt == true and GameState.SafeNum(state.debt_and_buffs.debt_initial, 0.0) > 0.5), "take_off_gown", "脱下长衫")
     addIf(state.startup.pivoted_to_opc == true, "opc_pioneer", "一人成军")
     addIf(state.buildings.stall_level >= 2 and state.stall.unlocked_skus["sku_secret"] == true, "sauce_master", "一勺酱打天下")
     addIf(scores.wealth >= 85, "era_surfer", "时代弄潮儿")
@@ -191,14 +215,16 @@ function EndingEvaluator.Evaluate(state, opts)
         grade = "C"
     end
 
-    -- 3. 8 种结局严格优先级判定
+    -- 3. 8 种结局严格优先级判定（L2：health<=15 或住院≥2次可达 overwork；亲情/返乡可达 hometown）
     local endingId = "ordinary"
-    local isOverwork = (opts.force_overwork == true) or (state.stats.hospital_count >= 2)
-    local isComeback = state.debt_and_buffs.was_bankrupt and (state.debt_and_buffs.personal_debt <= 1.0) and (scores.wealth >= 60)
+    local isOverwork = (opts.force_overwork == true)
+        or (state.stats.hospital_count >= 2)
+        or (GameState.SafeNum(state.resources and state.resources.health, 80.0) <= 15.0)
+    local isComeback = hasRealComeback(state) and (scores.wealth >= 60)
     local isLonelyPeak = (scores.wealth >= 80 or scores.achievement >= 80) and (scores.happiness <= 30 or scores.family <= 30)
     local isFame = (scores.achievement >= 85) and (state.resources.reputation >= 70.0)
     local isWealthy = (scores.wealth >= 90)
-    local isHometown = ((state.profile.city == "county") or state.stats.returned_hometown) and (scores.family >= 70)
+    local isHometown = ((state.profile.city == "county") or state.stats.returned_hometown or (parentsRel >= 85.0)) and (scores.family >= 70)
     local isSimpleJoy = (scores.happiness >= 75) and (scores.family >= 70) and (scores.wealth >= 40)
 
     if isOverwork then
@@ -247,6 +273,7 @@ function EndingEvaluator.Evaluate(state, opts)
 
     local tpl = (npcsData and type(npcsData.receipt_template) == "table") and npcsData.receipt_template or {}
 
+    local baseShards = math.max(5, math.floor(totalScore / 10) + (regretFulfilled and 5 or 0))
     local result = {
         ending_id = endingId,
         ending_type = endingTypeName,
@@ -262,11 +289,19 @@ function EndingEvaluator.Evaluate(state, opts)
         year = state.year,
         net_worth = math.floor(netWorth + 0.5),
         net_worth_text = GameState.FormatMoney(netWorth),
+        owned_houses = math.floor(GameState.SafeNum(state.life_ext and state.life_ext.owned_houses, (state.finance and state.finance.has_house) and 1 or 0)),
+        house_net_worth = (state.finance and state.finance.has_house)
+            and math.floor(math.max(0.0, GameState.SafeNum(state.finance.house_value, 0.0) - GameState.SafeNum(state.finance.house_loan, 0.0)) + 0.5)
+            or 0,
         route_label = routeLabel,
         scores = scores,
         radar_labels = tpl.radar_labels or { "财富", "幸福", "健康", "家庭", "成就", "无憾" },
         regret_title = state.profile.regret and state.profile.regret.title or "",
         regret_fulfilled = regretFulfilled,
+        regret_points = math.floor(GameState.SafeNum(state.stats.regret_points, 0.0) + 0.5),
+        regret_review = regretFulfilled
+            and string.format("当年遗憾「%s」已圆满弥补（累计遗憾值 %d）。", state.profile.regret and state.profile.regret.title or "", math.floor(GameState.SafeNum(state.stats.regret_points, 0.0) + 0.5))
+            or string.format("当年遗憾「%s」暂未完全圆梦（累计遗憾值 %d）。", state.profile.regret and state.profile.regret.title or "", math.floor(GameState.SafeNum(state.stats.regret_points, 0.0) + 0.5)),
         regret_note = regretFulfilled
             and (state.profile.regret and state.profile.regret.fulfilled_text or "这一次，你弥补了当年的遗憾。")
             or (state.profile.regret and state.profile.regret.unfulfilled_text or "这一世走了另一条路，同样算数。"),
@@ -286,7 +321,8 @@ function EndingEvaluator.Evaluate(state, opts)
         closing_main = tpl.unified_closing_main or "人生没有标准答案，走过的路都算数。",
         closing_sub = tpl.unified_closing_sub or "现在是 2026 年。真实的你，还有很多个「那一年」。",
         key_timeline = {},
-        memory_shards_gained = math.max(5, math.floor(totalScore / 10) + (regretFulfilled and 5 or 0)),
+        base_memory_shards = baseShards,
+        memory_shards_gained = baseShards,
     }
 
     local tl = state.stats.timeline
@@ -303,12 +339,19 @@ function EndingEvaluator.Evaluate(state, opts)
         state.ending_result = result
     end
 
-    if not opts.skip_save_meta then
+    if not (opts.skip_save_meta or opts.skipMeta) then
         local meta, gained = SaveManager.RecordRunSummary(result)
         result.memory_shards_gained = gained
         result.total_memory_shards = meta.memory_shards
         result.history_count = #meta.history
         SaveManager.SyncSummaryToCloud(result, meta)
+        local okAch, newlyUnlocked = pcall(function()
+            local AchievementBridge = require("core.AchievementBridge")
+            return AchievementBridge.CheckEndingAchievements(state, result, opts)
+        end)
+        if okAch and type(newlyUnlocked) == "table" then
+            result.newly_unlocked_achievements = newlyUnlocked
+        end
     end
 
     return result

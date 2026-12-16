@@ -77,6 +77,10 @@ M.npcs = {
             { min_rel = 50, text = "认可你守规矩爱干净，常提前提醒客流和疏导点消息。" },
             { min_rel = 75, text = "正规夜市招商替你留转角好位，把你当自己晚辈看。" },
         },
+        relation_perks = {
+            { min_rel = 50, title = "转角黄金摊位", desc = "好感>=50：夜市摊位客流 +12%" },
+        },
+        quest_chain = { "SQ_01", "SQ_2020_SUPPLY_DISPATCH", "SQ_REL_LAOCHEN_SPOT" },
     },
     {
         id = "mei_jie",
@@ -110,6 +114,10 @@ M.npcs = {
             { min_rel = 55, text = "凌晨四点带你逛批发市场，悄悄点拨秘制底料门道。" },
             { min_rel = 80, text = "夜市过命的交情，危急关头愿借货款甚至合租小店。" },
         },
+        relation_perks = {
+            { min_rel = 50, title = "江湖无息周转金", desc = "好感>=50：可借一次性无息周转金 ¥3,000" },
+        },
+        quest_chain = { "SQ_02", "SQ_REL_MEIJIE_TRUST" },
     },
     {
         id = "lin_mo",
@@ -149,6 +157,10 @@ M.npcs = {
             { min_rel = 55, text = "升职后常带全组打包支持，把你的摊当深夜避风港。" },
             { min_rel = 80, text = "患难相伴的挚友，转型自由开发后免费帮你搭小程序。" },
         },
+        relation_perks = {
+            { min_rel = 50, title = "小程序线上订单", desc = "好感>=50：线上订单并入摊位客流 +18%" },
+        },
+        quest_chain = { "DQ_LINMO_RUSH", "SQ_REL_LINMO_MINIAPP" },
     },
     {
         id = "a_qi",
@@ -255,6 +267,10 @@ M.npcs = {
             { min_rel = 60, text = "为你撕掉大厂入职信一起写代码，是产品最硬的底气。" },
             { min_rel = 85, text = "生死相托的创业搭档，2023 年带头重构 AI 原生版本。" },
         },
+        relation_perks = {
+            { min_rel = 60, title = "CTO 极客护航", desc = "好感>=60：原型与 AI 迭代更稳健，携手冲刺高阶里程碑" },
+        },
+        quest_chain = { "MQ_08", "SQ_2023_AI_DRILL" },
     },
     {
         id = "gu_mingchuan",
@@ -288,6 +304,10 @@ M.npcs = {
             { min_rel = 55, text = "欣赏你对现金流与产品的克制判断，愿在关键节点给建议。" },
             { min_rel = 80, text = "从博弈对手变成忘年智囊，在后期亲自为你牵线顶级资源。" },
         },
+        relation_perks = {
+            { min_rel = 60, title = "老友过桥资金", desc = "好感>=60：可申请一次性公司过桥资金 ¥35,000（进公司账户）" },
+        },
+        quest_chain = { "DQ_CLIENT_DEMO", "SQ_REL_GUMINGCHUAN_BRIDGE" },
     },
     {
         id = "chen_xiaoman",
@@ -322,6 +342,10 @@ M.npcs = {
             { min_rel = 60, text = "婉拒外部高薪挖角留守公司，2020 寒冬里陪你熬过发薪日。" },
             { min_rel = 85, text = "独当一面的公司接班人，让你真正放心把招牌托付给她。" },
         },
+        relation_perks = {
+            { min_rel = 60, title = "金牌运营骨干", desc = "好感>=60：核心运营稳定性提升，逆周期留守忠诚度更高" },
+        },
+        quest_chain = { "SQ_04", "SQ_2023_AI_DRILL" },
     },
     {
         id = "lu_zhiyuan",
@@ -357,6 +381,10 @@ M.npcs = {
             { min_rel = 45, text = "历经大厂变动后脱下光环，开始真正尊重草根创业者的韧性。" },
             { min_rel = 70, text = "化敌为友的出海商业顾问，带着渠道资源助你打开海外增长。" },
         },
+        relation_perks = {
+            { min_rel = 60, title = "出海渠道顾问", desc = "好感>=60：海外与办公室渠道营收 +12%" },
+        },
+        quest_chain = { "SQ_REL_LUZHIYUAN_GLOBAL" },
     },
     {
         id = "lao_zhou",
@@ -594,5 +622,98 @@ M.receipt_quotes = {
     "无论是铁板前的烟火，还是白板前的凌晨，认真活过就了不起。",
     "现在是 2026 年，真实的你，依然握着下一次选择的笔。",
 }
+
+-- L6 关键 NPC 对话选项分支配置（供 StartupGameplay3D 与 ContextModal:ShowDialogueModal 消费）
+M.branch_dialogues = {
+    {
+        id = "DLG_ZHOU_EQUITY",
+        npc_id = "zhou_zijie",
+        speaker = "周子杰",
+        min_year = 2016,
+        require_office = true,
+        text = "原型已经跑通，咱们得把核心期权池和分工正式定下来，你怎么看？",
+        options = {
+            {
+                id = "opt_generous",
+                label = "让利激励核心团队",
+                desc = "周子杰好感+12 · 声望+5 · PMF+4",
+                effects = { rep = 5, pmf = 4, npc_rel = { zhou_zijie = 12 } },
+            },
+            {
+                id = "opt_balanced",
+                label = "按里程碑分期兑现",
+                desc = "公司现金+¥3,000 · 周子杰好感+6 · 心情+4",
+                effects = { company_cash = 3000, mood = 4, npc_rel = { zhou_zijie = 6 } },
+            },
+            {
+                id = "opt_founder",
+                label = "保留更多控股权",
+                desc = "个人现金+¥2,000 · 声望+2 · 周子杰好感-4",
+                effects = { cash = 2000, rep = 2, npc_rel = { zhou_zijie = -4 } },
+            },
+        },
+    },
+    {
+        id = "DLG_LAOCHEN_PRICE",
+        npc_id = "lao_chen",
+        speaker = "老陈",
+        min_year = 2020,
+        require_office = false,
+        text = "社区团购想把你的烤冷面放进便民保供清单，这批定价你打算怎么定？",
+        options = {
+            {
+                id = "opt_kind",
+                label = "平价惠民保供应",
+                desc = "老陈好感+15 · 声望+10 · 心情+8",
+                effects = { rep = 10, mood = 8, npc_rel = { lao_chen = 15 } },
+            },
+            {
+                id = "opt_fair",
+                label = "微利稳住现金流",
+                desc = "个人现金+¥3,500 · 老陈好感+6 · 声望+4",
+                effects = { cash = 3500, rep = 4, npc_rel = { lao_chen = 6 } },
+            },
+            {
+                id = "opt_bundle",
+                label = "推出家庭分享套餐",
+                desc = "个人现金+¥2,200 · 蓝图+1 · 老陈好感+10",
+                effects = { cash = 2200, blueprint = 1, npc_rel = { lao_chen = 10 } },
+            },
+        },
+    },
+    {
+        id = "DLG_LU_OVERSEAS",
+        npc_id = "lu_zhiyuan",
+        speaker = "陆志远",
+        min_year = 2023,
+        require_office = false,
+        text = "国内卷得厉害，我手里有几条海外渠道。若准备出海，你打算怎么切入？",
+        options = {
+            {
+                id = "opt_saas",
+                label = "轻量化 SaaS 订阅出海",
+                desc = "公司现金+¥8,000 · PMF+6 · 陆志远好感+10",
+                effects = { company_cash = 8000, pmf = 6, npc_rel = { lu_zhiyuan = 10 } },
+            },
+            {
+                id = "opt_partner",
+                label = "联合渠道分成共赢",
+                desc = "声望+10 · 蓝图+2 · 陆志远好感+15",
+                effects = { rep = 10, blueprint = 2, npc_rel = { lu_zhiyuan = 15 } },
+            },
+            {
+                id = "opt_steady",
+                label = "先稳住本土再试水",
+                desc = "个人现金+¥4,000 · 心情+6 · 陆志远好感+5",
+                effects = { cash = 4000, mood = 6, npc_rel = { lu_zhiyuan = 5 } },
+            },
+        },
+    },
+}
+
+M.branch_dialogues_by_id = {}
+for i = 1, #M.branch_dialogues do
+    M.branch_dialogues_by_id[M.branch_dialogues[i].id] = M.branch_dialogues[i]
+end
 
 return M

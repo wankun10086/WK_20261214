@@ -29,6 +29,7 @@ local NAMED_KEYS = { "wealth", "happiness", "health", "family", "achievement", "
 ---@field scoreColor? RGBAColor 顶点分值文字颜色
 ---@field showScores? boolean 是否在标签旁显示数值（默认 true）
 ---@field rings? integer 同心六边形环数（默认 4）
+---@field animProgress? number 展开动画进度 0..1（默认 1.0）
 
 ---@class RadarChart : Widget
 ---@overload fun(props?: RadarChartProps): RadarChart
@@ -37,6 +38,7 @@ local NAMED_KEYS = { "wealth", "happiness", "health", "family", "achievement", "
 ---@field labels_ string[]
 ---@field maxValue_ number
 ---@field rings_ integer
+---@field animProgress_ number
 local RadarChart = UI.Widget:Extend("RadarChart")
 
 --- 将数组或命名表统一规整为 6 个 0..maxValue 的数值
@@ -82,8 +84,21 @@ function RadarChart:Init(props)
     self.rings_ = math.max(1, math.floor(tonumber(p.rings) or 4))
     self.labels_ = p.labels or DEFAULT_LABELS
     self.values_ = normalizeValues(p.values, self.maxValue_)
+    local initAnim = tonumber(p.animProgress)
+    self.animProgress_ = (initAnim ~= nil) and math.max(0.0, math.min(1.0, initAnim)) or 1.0
 
     UI.Widget.Init(self, p)
+end
+
+--- 更新雷达图展开动画进度（0..1）
+---@param progress number
+---@return RadarChart
+function RadarChart:SetAnimProgress(progress)
+    local t = tonumber(progress) or 1.0
+    if t < 0.0 then t = 0.0 end
+    if t > 1.0 then t = 1.0 end
+    self.animProgress_ = t
+    return self
 end
 
 --- 动态更新 6 维雷达数据
@@ -169,12 +184,14 @@ function RadarChart:Render(nvg)
     nvgStrokeWidth(nvg, 1.0)
     nvgStroke(nvg)
 
-    -- 3. 计算数据顶点并绘制填充与硬描边
+    -- 3. 计算数据顶点并绘制填充与硬描边（叠加 easeOutCubic 展开动画）
+    local ap = self.animProgress_ or 1.0
+    local eased = 1.0 - (1.0 - ap) * (1.0 - ap) * (1.0 - ap)
     local ptsX = {}
     local ptsY = {}
     for i = 1, 6 do
         local val = self.values_[i] or 0.0
-        local ratio = val / self.maxValue_
+        local ratio = (val / self.maxValue_) * eased
         ptsX[i] = cx + cosA[i] * radius * ratio
         ptsY[i] = cy + sinA[i] * radius * ratio
     end

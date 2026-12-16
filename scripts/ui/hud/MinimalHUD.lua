@@ -22,6 +22,8 @@ local FONT_SIZE = HUDTheme.FONT_SIZE
 ---@field onOpenQuests? fun()
 ---@field onOpenStall? fun()
 ---@field onOpenStartup? fun()
+---@field onOpenLife? fun()
+---@field onOpenSettings? fun()
 ---@field onSave? fun()
 ---@field onCycleCamera? fun()
 ---@field onOpenSummary? fun()
@@ -56,7 +58,17 @@ local FONT_SIZE = HUDTheme.FONT_SIZE
 ---@field bankruptSealed? boolean
 ---@field personalDebt? number|nil
 ---@field trackedQuest? { title: string, hint: string, progressText: string, tag?: string, distance?: number|nil, readyEra?: boolean }|nil
+---@field eraKpiText? string|nil
+---@field hasBlueprintUnlock? boolean
 ---@field timedCommission? { title: string, remaining: number, total: number }|nil
+
+---@class MinimalHUDNoticeItem
+---@field text string
+---@field duration number
+---@field level string "normal"|"critical"
+---@field priority integer
+---@field category string|nil
+---@field count integer
 
 ---@class MinimalHUD
 ---@field root_ SafeAreaView
@@ -65,6 +77,7 @@ local FONT_SIZE = HUDTheme.FONT_SIZE
 ---@field collapsed_ boolean
 ---@field visible_ boolean
 ---@field controlsHidden_ boolean
+---@field topBarDisabled_ boolean
 ---@field isSummaryMode_ boolean
 ---@field currentAction_ MinimalHUDContextAction|nil
 ---@field topClockLabel_ Label
@@ -76,8 +89,10 @@ local FONT_SIZE = HUDTheme.FONT_SIZE
 ---@field staminaBox_ Panel
 ---@field staminaLabel_ Label
 ---@field runwayBox_ Panel
+---@field runwayPill_ Panel
 ---@field runwayLabel_ Label
 ---@field jumpDuskBtn_ Panel
+---@field jumpDuskPill_ Panel
 ---@field jumpDuskLabel_ Label
 ---@field finishDayBtn_ Panel
 ---@field noticeBar_ Panel
@@ -91,6 +106,7 @@ local FONT_SIZE = HUDTheme.FONT_SIZE
 ---@field questBody_ Panel
 ---@field questHintLabel_ Label
 ---@field questDistLabel_ Label
+---@field questCollapseBtn_ Panel
 ---@field questCollapseLabel_ Label
 ---@field timedBox_ Panel
 ---@field timedTextLabel_ Label
@@ -115,6 +131,7 @@ local FONT_SIZE = HUDTheme.FONT_SIZE
 ---@field actionBaseAccent_ RGBAColor
 ---@field actionBaseBorder_ RGBAColor
 ---@field startupPill_ Panel
+---@field startupPillVisual_ Panel
 ---@field startupPillLabel_ Label
 ---@field lastStartupPillKey_ string
 local MinimalHUD = {}
@@ -140,44 +157,53 @@ local function getActionStyle(kind)
     return "[交互]", { 24, 38, 58, 234 }, COLORS.techBlue, COLORS.text
 end
 
---- 构造顶部超薄小按钮
+--- 构造顶部紧凑小按钮（外层热区 minHeight >= 44pt，内层可视胶囊保持紧凑）
 ---@param id string
 ---@param text string
 ---@param accentColor RGBAColor
 ---@param onClick fun()
----@return Panel, Label
+---@return Panel btn, Label lbl, Panel visualPill
 local function buildMiniCapsuleButton(id, text, accentColor, onClick)
     local lbl = HUDTheme.Text({
         text = text,
-        fontSize = FONT_SIZE.CAPTION,
+        fontSize = FONT_SIZE.BODY_SMALL,
         fontWeight = "bold",
         fontColor = accentColor,
         pointerEvents = "none",
     })
-    local btn = UI.Panel({
-        id = id,
-        height = 24,
-        paddingHorizontal = 8,
-        borderRadius = 12,
+    local visualPill = UI.Panel({
+        height = 30,
+        paddingHorizontal = 9,
+        borderRadius = 15,
         backgroundColor = { 28, 42, 62, 210 },
         borderColor = accentColor,
         borderWidth = 1,
         justifyContent = "center",
         alignItems = "center",
+        pointerEvents = "none",
+        children = { lbl },
+    })
+    local btn = UI.Panel({
+        id = id,
+        minHeight = 44,
+        paddingVertical = 6,
+        justifyContent = "center",
+        alignItems = "center",
+        backgroundColor = COLORS.transparent,
         pointerEvents = "auto",
         onClick = function()
             onClick()
         end,
-        children = { lbl },
+        children = { visualPill },
     })
-    return btn, lbl
+    return btn, lbl, visualPill
 end
 
---- 构造底部边缘小图标胶囊
+--- 构造底部边缘小图标胶囊（外层热区 minHeight >= 44pt，可视高度紧凑）
 ---@param id string
 ---@param text string
 ---@param onClick fun()
----@return Panel, Label
+---@return Panel btn, Label lbl, Panel visualPill
 local function buildBottomPill(id, text, onClick)
     local lbl = HUDTheme.Text({
         text = text,
@@ -186,11 +212,10 @@ local function buildBottomPill(id, text, onClick)
         fontColor = COLORS.text,
         pointerEvents = "none",
     })
-    local btn = UI.Panel({
-        id = id,
-        height = 32,
-        paddingHorizontal = 11,
-        borderRadius = 16,
+    local visualPill = UI.Panel({
+        height = 36,
+        paddingHorizontal = 12,
+        borderRadius = 18,
         backgroundColor = COLORS.glassBgStrong,
         borderColor = COLORS.glassBorderStrong,
         borderWidth = 1,
@@ -198,13 +223,23 @@ local function buildBottomPill(id, text, onClick)
         boxShadow = HUDTheme.SHADOW.HUD,
         justifyContent = "center",
         alignItems = "center",
+        pointerEvents = "none",
+        children = { lbl },
+    })
+    local btn = UI.Panel({
+        id = id,
+        minHeight = 44,
+        paddingVertical = 4,
+        justifyContent = "center",
+        alignItems = "center",
+        backgroundColor = COLORS.transparent,
         pointerEvents = "auto",
         onClick = function()
             onClick()
         end,
-        children = { lbl },
+        children = { visualPill },
     })
-    return btn, lbl
+    return btn, lbl, visualPill
 end
 
 ---@param callbacks? MinimalHUDCallbacks
@@ -221,23 +256,36 @@ function MinimalHUD:Init(callbacks)
     self.collapsed_ = false
     self.visible_ = true
     self.controlsHidden_ = false
+    self.topBarDisabled_ = false
     self.isSummaryMode_ = false
+    self.jumpDuskDisabled_ = false
     self.currentAction_ = nil
     self.noticeTimer_ = 0.0
+    self.noticeQueue_ = {}
+    self.currentNotice_ = nil
+    self.noticeAnimElapsed_ = 1.0
+    self.noticeLastTop_ = 58
     self.lastClockStr_ = ""
+    self.lastWeatherKey_ = ""
     self.lastCashStr_ = ""
+    self.lastCashVal_ = nil
+    self.cashDeltaTimer_ = 0.0
+    self.cashDeltaLastOffset_ = 0
     self.lastRepStr_ = ""
     self.lastStaminaStr_ = ""
     self.lastQuestKey_ = ""
+    self.lastEraKpiStr_ = ""
     self.lastActionKey_ = ""
     self.lastGoldenKey_ = ""
     self.inGoldenZone_ = false
+    self.goldenPulsePhase_ = 0.0
     self.actionBaseAccent_ = COLORS.warmOrange
     self.actionBaseBorder_ = COLORS.warmOrange
     self.lastStartupPillKey_ = ""
+    self.lastLifePillKey_ = ""
 
     -- ========================================================================
-    -- 1. 顶部紧凑单行状态胶囊（右侧预留 TapTap 胶囊空间）
+    -- 1. 顶部信息分层：主行（现金优先 + 跳字 + 时钟 + 固定语义操作钮）+ 二级紧凑状态行
     -- ========================================================================
     self.topClockLabel_ = HUDTheme.Text({
         text = "2015·D1 17:30",
@@ -272,9 +320,18 @@ function MinimalHUD:Init(callbacks)
     })
     self.cashLabel_ = HUDTheme.Text({
         text = "¥300",
-        fontSize = FONT_SIZE.SUBTITLE,
+        fontSize = FONT_SIZE.TITLE,
         fontWeight = "bold",
         fontColor = COLORS.textCash,
+        pointerEvents = "none",
+    })
+    self.cashDeltaLabel_ = HUDTheme.Text({
+        id = "hudCashDelta",
+        text = "",
+        fontSize = FONT_SIZE.BODY_SMALL,
+        fontWeight = "bold",
+        fontColor = COLORS.success,
+        visible = false,
         pointerEvents = "none",
     })
     self.repLabel_ = HUDTheme.Text({
@@ -304,42 +361,63 @@ function MinimalHUD:Init(callbacks)
     })
     self.runwayLabel_ = HUDTheme.Text({
         text = "跑道 5天",
-        fontSize = FONT_SIZE.CAPTION,
+        fontSize = FONT_SIZE.BODY_SMALL,
         fontWeight = "bold",
         fontColor = COLORS.success,
         pointerEvents = "none",
     })
-    self.runwayBox_ = UI.Panel({
-        id = "hud_btn_runway",
-        paddingHorizontal = 6,
-        paddingVertical = 2,
-        borderRadius = 6,
+    self.runwayPill_ = UI.Panel({
+        height = 26,
+        paddingHorizontal = 7,
+        borderRadius = 8,
         backgroundColor = COLORS.successSoft,
         borderColor = COLORS.success,
         borderWidth = 1,
+        justifyContent = "center",
+        alignItems = "center",
+        pointerEvents = "none",
+        children = { self.runwayLabel_ },
+    })
+    self.runwayBox_ = UI.Panel({
+        id = "hud_btn_runway",
+        minHeight = 44,
+        paddingVertical = 6,
+        justifyContent = "center",
+        alignItems = "center",
+        backgroundColor = COLORS.transparent,
         visible = false,
         pointerEvents = "auto",
         onClick = function()
+            if self.controlsHidden_ or self.topBarDisabled_ then
+                return
+            end
             if type(self.callbacks_.onOpenStartup) == "function" then
                 self.callbacks_.onOpenStartup()
             end
         end,
-        children = { self.runwayLabel_ },
+        children = { self.runwayPill_ },
     })
 
-    local jumpBtn, jumpLbl = buildMiniCapsuleButton("hud_btn_jump_dusk", "[跳黄昏]", COLORS.warmOrange, function()
-        if self.isSummaryMode_ then
-            if type(self.callbacks_.onOpenSummary) == "function" then
-                self.callbacks_.onOpenSummary()
-            end
-        elseif type(self.callbacks_.onJumpDusk) == "function" then
+    local jumpBtn, jumpLbl, jumpPill = buildMiniCapsuleButton("hud_btn_jump_dusk", "[跳黄昏]", COLORS.warmOrange, function()
+        if self.controlsHidden_ or self.topBarDisabled_ then
+            return
+        end
+        if self.jumpDuskDisabled_ then
+            self:ShowNotice("当前已进入黄昏/夜晚时段，无需跳黄昏。", 2.0, { category = "jump_dusk" })
+            return
+        end
+        if type(self.callbacks_.onJumpDusk) == "function" then
             self.callbacks_.onJumpDusk()
         end
     end)
     self.jumpDuskBtn_ = jumpBtn
+    self.jumpDuskPill_ = jumpPill
     self.jumpDuskLabel_ = jumpLbl
 
-    local dayBtn, _ = buildMiniCapsuleButton("hud_btn_finish_day", "[日结]", COLORS.techBlue, function()
+    local dayBtn, _, _ = buildMiniCapsuleButton("hud_btn_finish_day", "[日结]", COLORS.techBlue, function()
+        if self.controlsHidden_ or self.topBarDisabled_ then
+            return
+        end
         if type(self.callbacks_.onFinishDay) == "function" then
             self.callbacks_.onFinishDay()
         end
@@ -348,48 +426,64 @@ function MinimalHUD:Init(callbacks)
 
     local topCapsule = HUDTheme.GlassPanel({
         id = "hudTopCapsule",
-        height = 34,
-        paddingHorizontal = 10,
-        borderRadius = 17,
+        minHeight = 44,
+        paddingHorizontal = 12,
+        borderRadius = 22,
         flexDirection = "row",
         alignItems = "center",
-        gap = 7,
+        gap = 8,
         pointerEvents = "auto",
         children = {
-            self.topClockLabel_,
-            self.topPhaseLabel_,
-            self.weatherBox_,
+            self.cashLabel_,
+            self.cashDeltaLabel_,
             UI.Panel({
                 width = 1,
-                height = 14,
+                height = 16,
                 backgroundColor = COLORS.glassBorder,
                 pointerEvents = "none",
             }),
-            self.cashLabel_,
-            self.repLabel_,
-            self.staminaBox_,
-            self.runwayBox_,
+            self.topClockLabel_,
+            self.topPhaseLabel_,
             self.jumpDuskBtn_,
             self.finishDayBtn_,
         },
     })
 
-    -- 顶部极简通知条（非弹窗，3 秒自动淡出；紧凑 maxWidth=420 居中悬浮 top=50 避免遮挡 NPC 气泡与 ? 标）
+    -- 二级紧凑状态行（天气 / 声望 / 体力 / 跑道）
+    local topSecondaryRow = HUDTheme.GlassPanel({
+        id = "hudTopSecondaryRow",
+        paddingHorizontal = 9,
+        paddingVertical = 3,
+        borderRadius = 12,
+        backgroundColor = { 12, 18, 30, 174 },
+        flexDirection = "row",
+        alignItems = "center",
+        gap = 7,
+        pointerEvents = "box-none",
+        children = {
+            self.weatherBox_,
+            self.repLabel_,
+            self.staminaBox_,
+            self.runwayBox_,
+        },
+    })
+
+    -- 顶部队列通知条（支持普通提示与红金警报强提示，带入场平滑滑入）
     self.noticeLabel_ = HUDTheme.Text({
         text = "",
         fontSize = FONT_SIZE.BODY_SMALL,
         fontWeight = "bold",
         fontColor = COLORS.textGold,
-        maxWidth = 396,
+        maxWidth = 420,
         textAlign = "center",
         pointerEvents = "none",
     })
     self.noticeBar_ = HUDTheme.GlassPanel({
         id = "hudNoticeBar",
-        maxWidth = 420,
+        maxWidth = 450,
         overflow = "hidden",
-        paddingHorizontal = 12,
-        paddingVertical = 5,
+        paddingHorizontal = 14,
+        paddingVertical = 6,
         borderRadius = 12,
         borderColor = COLORS.warmAmber,
         backgroundColor = { 26, 22, 14, 226 },
@@ -397,10 +491,10 @@ function MinimalHUD:Init(callbacks)
         pointerEvents = "none",
         children = { self.noticeLabel_ },
     })
-    local noticeWrap = UI.Panel({
+    self.noticeWrap_ = UI.Panel({
         id = "hudNoticeWrap",
         position = "absolute",
-        top = 50,
+        top = 58,
         left = 0,
         width = "100%",
         alignItems = "center",
@@ -453,20 +547,36 @@ function MinimalHUD:Init(callbacks)
     })
     local collapseBtn = UI.Panel({
         id = "hud_quest_collapse",
-        width = 20,
-        height = 20,
-        borderRadius = 10,
-        backgroundColor = { 255, 255, 255, 22 },
+        minWidth = 44,
+        minHeight = 44,
+        marginRight = -8,
+        marginVertical = -10,
+        backgroundColor = COLORS.transparent,
         justifyContent = "center",
         alignItems = "center",
         pointerEvents = "auto",
         onClick = function()
+            if self.controlsHidden_ or self.topBarDisabled_ then
+                return
+            end
             self.collapsed_ = not self.collapsed_
             self.questBody_:SetVisible(not self.collapsed_)
             self.questCollapseLabel_:SetText(self.collapsed_ and "+" or "-")
         end,
-        children = { self.questCollapseLabel_ },
+        children = {
+            UI.Panel({
+                width = 24,
+                height = 24,
+                borderRadius = 12,
+                backgroundColor = { 255, 255, 255, 26 },
+                justifyContent = "center",
+                alignItems = "center",
+                pointerEvents = "none",
+                children = { self.questCollapseLabel_ },
+            }),
+        },
     })
+    self.questCollapseBtn_ = collapseBtn
 
     self.questHintLabel_ = HUDTheme.MultilineLabel({
         text = "前往西北广场与老周聊聊",
@@ -512,6 +622,26 @@ function MinimalHUD:Init(callbacks)
         children = { self.timedTextLabel_, self.timedBar_ },
     })
 
+    -- 可选时代 KPI 二级行（预留展示当前时代 KPI / 进度提示）
+    self.questKpiLabel_ = HUDTheme.Text({
+        id = "hudQuestKpiLabel",
+        text = "",
+        fontSize = FONT_SIZE.CAPTION,
+        fontWeight = "bold",
+        fontColor = COLORS.eraPurple,
+        pointerEvents = "none",
+    })
+    self.questKpiBox_ = UI.Panel({
+        id = "hudQuestKpiBox",
+        width = "100%",
+        paddingTop = 3,
+        borderTopWidth = 1,
+        borderTopColor = { 167, 139, 250, 56 },
+        visible = false,
+        pointerEvents = "none",
+        children = { self.questKpiLabel_ },
+    })
+
     self.questBody_ = UI.Panel({
         width = "100%",
         gap = 4,
@@ -525,6 +655,7 @@ function MinimalHUD:Init(callbacks)
                 pointerEvents = "none",
                 children = { self.questHintLabel_, self.questDistLabel_ },
             }),
+            self.questKpiBox_,
             self.timedBox_,
         },
     })
@@ -540,6 +671,9 @@ function MinimalHUD:Init(callbacks)
         borderColor = { 251, 191, 36, 98 },
         pointerEvents = "auto",
         onClick = function()
+            if self.controlsHidden_ or self.topBarDisabled_ then
+                return
+            end
             if type(self.callbacks_.onFocusQuest) == "function" then
                 self.callbacks_.onFocusQuest()
             end
@@ -627,9 +761,10 @@ function MinimalHUD:Init(callbacks)
         id = "hudContextActionBtn",
         position = "absolute",
         right = 16,
-        bottom = 58,
-        minWidth = 132,
-        maxWidth = 240,
+        bottom = 72,
+        minWidth = 136,
+        minHeight = 52,
+        maxWidth = 248,
         paddingHorizontal = 14,
         paddingVertical = 9,
         gap = 3,
@@ -672,14 +807,28 @@ function MinimalHUD:Init(callbacks)
             self.callbacks_.onOpenStall()
         end
     end)
-    local startupPill, startupLbl = buildBottomPill("hud_pill_startup", "[公司]", function()
+    local startupPill, startupLbl, startupVisual = buildBottomPill("hud_pill_startup", "[公司]", function()
         if type(self.callbacks_.onOpenStartup) == "function" then
             self.callbacks_.onOpenStartup()
         end
     end)
     startupPill:SetVisible(false)
     self.startupPill_ = startupPill
+    self.startupPillVisual_ = startupVisual
     self.startupPillLabel_ = startupLbl
+    local lifePill, lifeLbl, lifeVisual = buildBottomPill("hud_btn_life", "[人生]", function()
+        if type(self.callbacks_.onOpenLife) == "function" then
+            self.callbacks_.onOpenLife()
+        end
+    end)
+    self.lifePill_ = lifePill
+    self.lifePillVisual_ = lifeVisual
+    self.lifePillLabel_ = lifeLbl
+    local settingsPill, _ = buildBottomPill("hud_btn_settings", "[设置]", function()
+        if type(self.callbacks_.onOpenSettings) == "function" then
+            self.callbacks_.onOpenSettings()
+        end
+    end)
     local savePill, _ = buildBottomPill("hud_pill_save", "[存档]", function()
         if type(self.callbacks_.onSave) == "function" then
             self.callbacks_.onSave()
@@ -699,9 +848,9 @@ function MinimalHUD:Init(callbacks)
         bottom = 12,
         flexDirection = "row",
         alignItems = "center",
-        gap = 7,
+        gap = 6,
         pointerEvents = "box-none",
-        children = { questPill, stallPill, startupPill, savePill, camPill },
+        children = { questPill, stallPill, startupPill, lifePill, settingsPill, savePill, camPill },
     })
 
     -- ========================================================================
@@ -711,10 +860,10 @@ function MinimalHUD:Init(callbacks)
         position = "absolute",
         top = 10,
         left = 12,
-        gap = 7,
+        gap = 5,
         alignItems = "flex-start",
         pointerEvents = "box-none",
-        children = { topCapsule, self.questCard_ },
+        children = { topCapsule, topSecondaryRow, self.questCard_ },
     })
 
     self.container_ = UI.Panel({
@@ -724,7 +873,7 @@ function MinimalHUD:Init(callbacks)
         pointerEvents = "box-none",
         children = {
             topLeftStack,
-            noticeWrap,
+            self.noticeWrap_,
             self.actionBtn_,
             self.bottomDock_,
         },
@@ -762,7 +911,41 @@ function MinimalHUD:SetVisible(visible)
     self.root_:SetVisible(self.visible_)
 end
 
---- 模态弹窗 / 过场运镜期间隐藏底层右下上下文交互按钮与底部 4 菜单胶囊，关闭后自动恢复
+--- 统一应用顶栏可点击按钮的禁用/隐藏态（防止无遮罩弹窗期间误点顶栏顶掉弹窗）
+function MinimalHUD:SyncTopBarInteractive_()
+    local blocked = self.controlsHidden_ or self.topBarDisabled_
+    local pe = blocked and "none" or "auto"
+    if self.jumpDuskBtn_ then
+        self.jumpDuskBtn_:SetVisible(not blocked)
+        self.jumpDuskBtn_.props.pointerEvents = pe
+    end
+    if self.finishDayBtn_ then
+        self.finishDayBtn_:SetVisible(not blocked)
+        self.finishDayBtn_.props.pointerEvents = pe
+    end
+    if self.runwayBox_ then
+        self.runwayBox_.props.pointerEvents = pe
+    end
+    if self.questCard_ then
+        self.questCard_.props.pointerEvents = pe
+    end
+    if self.questCollapseBtn_ then
+        self.questCollapseBtn_.props.pointerEvents = pe
+    end
+end
+
+--- 显式禁用/恢复顶栏可点按钮（供无遮罩弹窗调用）
+---@param disabled boolean
+function MinimalHUD:SetTopBarDisabled(disabled)
+    local want = disabled == true
+    if want == self.topBarDisabled_ then
+        return
+    end
+    self.topBarDisabled_ = want
+    self:SyncTopBarInteractive_()
+end
+
+--- 模态弹窗 / 过场运镜期间隐藏底层右下上下文交互按钮、底部菜单胶囊并禁用顶栏可点按钮，关闭后自动恢复
 ---@param hidden boolean
 function MinimalHUD:SetControlsHidden(hidden)
     local hide = hidden == true
@@ -777,29 +960,193 @@ function MinimalHUD:SetControlsHidden(hidden)
         self.bottomDock_:SetVisible(true)
         self.actionBtn_:SetVisible(self.currentAction_ ~= nil)
     end
+    self:SyncTopBarInteractive_()
 end
 
---- 显示顶部轻提示条（3 秒自动消失，不弹卡片）
+---@param text string
+---@return boolean
+local function isCriticalNoticeText(text)
+    local keywords = { "查封", "破产", "对赌", "违约", "红警", "负债", "债务", "清算" }
+    for _, kw in ipairs(keywords) do
+        if string.find(text, kw, 1, true) ~= nil then
+            return true
+        end
+    end
+    return false
+end
+
+--- 应用当前正在展示的通知项样式与入场动画
+---@param item MinimalHUDNoticeItem
+function MinimalHUD:DisplayNoticeItem_(item)
+    self.currentNotice_ = item
+    local isCrit = (item.level == "critical")
+    local disp = item.text
+    if item.count > 1 then
+        disp = string.format("%s (x%d)", disp, item.count)
+    end
+    if isCrit and not string.find(disp, "警报", 1, true) then
+        disp = "[警报] " .. disp
+    end
+    self.noticeLabel_:SetText(disp)
+    if isCrit then
+        self.noticeLabel_.props.fontColor = COLORS.textGold
+        self.noticeBar_.props.borderColor = COLORS.danger
+        self.noticeBar_.props.borderWidth = 2
+        self.noticeBar_.props.backgroundColor = { 62, 16, 20, 242 }
+    else
+        self.noticeLabel_.props.fontColor = COLORS.textGold
+        self.noticeBar_.props.borderColor = COLORS.warmAmber
+        self.noticeBar_.props.borderWidth = 1
+        self.noticeBar_.props.backgroundColor = { 26, 22, 14, 226 }
+    end
+    self.noticeTimer_ = item.duration
+    self.noticeAnimElapsed_ = 0.0
+    self.noticeLastTop_ = 44
+    self.noticeWrap_:SetStyle({ top = 44 })
+    self.noticeBar_:SetVisible(true)
+end
+
+--- 显示顶部通知条（队列化 + 同类合并 + 优先级排序；critical 强提示使用红金样式并插队优先展示）
 ---@param text string
 ---@param duration? number
-function MinimalHUD:ShowNotice(text, duration)
+---@param opts? { level?: "normal"|"critical", category?: string, priority?: integer }|string
+function MinimalHUD:ShowNotice(text, duration, opts)
     if type(text) ~= "string" or text == "" then
         return
     end
-    self.noticeLabel_:SetText(HUDTheme.SafeText(text))
-    self.noticeBar_:SetVisible(true)
-    self.noticeTimer_ = tonumber(duration) or 3.0
+    local safeText = HUDTheme.SafeText(text)
+    local cfg = type(opts) == "table" and opts or {}
+    local level = (type(opts) == "string" and opts) or cfg.level
+    if level == nil then
+        level = isCriticalNoticeText(safeText) and "critical" or "normal"
+    end
+    local isCrit = (level == "critical")
+    local dur = tonumber(duration) or (isCrit and 4.2 or 2.8)
+    if isCrit and dur < 3.8 then
+        dur = 3.8
+    end
+    local prio = tonumber(cfg.priority) or (isCrit and 10 or 1)
+    local cat = cfg.category
+
+    -- 1. 与当前正在显示的通知同类/同文案合并
+    if self.currentNotice_ ~= nil then
+        local sameText = (self.currentNotice_.text == safeText)
+        local sameCat = (cat ~= nil and self.currentNotice_.category == cat and self.currentNotice_.level == level)
+        if sameText or sameCat then
+            self.currentNotice_.text = safeText
+            self.currentNotice_.duration = math.max(self.currentNotice_.duration, dur)
+            self.currentNotice_.count = sameText and (self.currentNotice_.count + 1) or 1
+            self:DisplayNoticeItem_(self.currentNotice_)
+            return
+        end
+    end
+
+    -- 2. 与队列中已有通知同类/同文案合并
+    for _, qItem in ipairs(self.noticeQueue_) do
+        local sameText = (qItem.text == safeText)
+        local sameCat = (cat ~= nil and qItem.category == cat and qItem.level == level)
+        if sameText or sameCat then
+            qItem.text = safeText
+            qItem.duration = math.max(qItem.duration, dur)
+            qItem.priority = math.max(qItem.priority, prio)
+            qItem.count = sameText and (qItem.count + 1) or 1
+            return
+        end
+    end
+
+    ---@type MinimalHUDNoticeItem
+    local newItem = {
+        text = safeText,
+        duration = dur,
+        level = isCrit and "critical" or "normal",
+        priority = prio,
+        category = cat,
+        count = 1,
+    }
+
+    -- 3. 当前无通知直接展示；若新消息为 critical 且当前为普通消息，则立刻抢占展示
+    if self.currentNotice_ == nil then
+        self:DisplayNoticeItem_(newItem)
+        return
+    end
+    if isCrit and self.currentNotice_.level ~= "critical" then
+        self:DisplayNoticeItem_(newItem)
+        return
+    end
+
+    -- 4. 按优先级插入队列（限制上限 12 防止堆积）
+    if #self.noticeQueue_ >= 12 then
+        table.remove(self.noticeQueue_, #self.noticeQueue_)
+    end
+    local inserted = false
+    for idx, qItem in ipairs(self.noticeQueue_) do
+        if newItem.priority > qItem.priority then
+            table.insert(self.noticeQueue_, idx, newItem)
+            inserted = true
+            break
+        end
+    end
+    if not inserted then
+        table.insert(self.noticeQueue_, newItem)
+    end
 end
 
---- 每帧更新极简通知条淡出计时
+--- 每帧更新通知队列滑入与轮播、现金跳字过渡、烤制黄金区脉冲反馈
 ---@param dt number
 function MinimalHUD:Update(dt)
+    local step = tonumber(dt) or 0.0
+    if step <= 0.0 then
+        return
+    end
+
+    -- 1. 通知队列计时与入场滑入插值（0.18s easeOutCubic: top 44 -> 58）
     if self.noticeTimer_ > 0.0 then
-        self.noticeTimer_ = self.noticeTimer_ - (dt or 0.0)
+        if self.noticeAnimElapsed_ < 0.18 then
+            self.noticeAnimElapsed_ = math.min(0.18, self.noticeAnimElapsed_ + step)
+            local t = self.noticeAnimElapsed_ / 0.18
+            local eased = 1.0 - (1.0 - t) * (1.0 - t) * (1.0 - t)
+            local topVal = math.floor(44 + 14 * eased + 0.5)
+            if topVal ~= self.noticeLastTop_ then
+                self.noticeLastTop_ = topVal
+                self.noticeWrap_:SetStyle({ top = topVal })
+            end
+        end
+        self.noticeTimer_ = self.noticeTimer_ - step
         if self.noticeTimer_ <= 0.0 then
             self.noticeTimer_ = 0.0
-            self.noticeBar_:SetVisible(false)
+            self.currentNotice_ = nil
+            if #self.noticeQueue_ > 0 then
+                local nextItem = table.remove(self.noticeQueue_, 1)
+                self:DisplayNoticeItem_(nextItem)
+            else
+                self.noticeBar_:SetVisible(false)
+            end
         end
+    end
+
+    -- 2. 现金增减跳字平滑回落与自动隐藏
+    if self.cashDeltaTimer_ > 0.0 then
+        self.cashDeltaTimer_ = self.cashDeltaTimer_ - step
+        if self.cashDeltaTimer_ <= 0.0 then
+            self.cashDeltaTimer_ = 0.0
+            self.cashDeltaLabel_:SetVisible(false)
+        else
+            local elapsed = 1.6 - self.cashDeltaTimer_
+            local lift = (elapsed < 0.25) and math.floor((elapsed / 0.25) * 4.0 + 0.5)
+                or math.floor(math.max(0.0, 4.0 * (1.0 - (elapsed - 0.25) / 0.45)) + 0.5)
+            if lift ~= self.cashDeltaLastOffset_ then
+                self.cashDeltaLastOffset_ = lift
+                self.cashDeltaLabel_:SetStyle({ marginBottom = lift })
+            end
+        end
+    end
+
+    -- 3. 烤制黄金区命中脉冲反馈（柔和呼吸，不阻塞任何点击）
+    if self.inGoldenZone_ and self.actionBtn_:IsVisible() then
+        self.goldenPulsePhase_ = self.goldenPulsePhase_ + step * 9.0
+        local wave = 0.5 + 0.5 * math.sin(self.goldenPulsePhase_)
+        local alpha = math.floor(165 + 70 * wave + 0.5)
+        self.actionGoldenZone_.props.backgroundColor = { 255, 224, 96, alpha }
     end
 end
 
@@ -822,16 +1169,33 @@ function MinimalHUD:Refresh(view)
         self.topPhaseLabel_:SetText(HUDTheme.SafeText(view.phaseLabel))
     end
 
-    -- 2. 天气角标（支持按时段显示 晴日 / 晴夜 / 阵雨）
+    -- 2. 天气角标（脏检查避免每帧改 props）
     local isRain = (view.weather == "rain")
     local wText = isRain and "[阵雨]" or (type(view.weatherLabel) == "string" and view.weatherLabel ~= "" and ("[" .. HUDTheme.SafeText(view.weatherLabel) .. "]") or "[晴]")
-    self.weatherLabel_:SetText(wText)
-    self.weatherLabel_.props.fontColor = isRain and COLORS.warning or COLORS.techBlue
-    self.weatherBox_.props.borderColor = isRain and COLORS.warning or COLORS.techBlue
-    self.weatherBox_.props.backgroundColor = isRain and COLORS.warningSoft or COLORS.techBlueSoft
+    local wKey = (isRain and "R:" or "C:") .. wText
+    if wKey ~= self.lastWeatherKey_ then
+        self.lastWeatherKey_ = wKey
+        self.weatherLabel_:SetText(wText)
+        self.weatherLabel_.props.fontColor = isRain and COLORS.warning or COLORS.techBlue
+        self.weatherBox_.props.borderColor = isRain and COLORS.warning or COLORS.techBlue
+        self.weatherBox_.props.backgroundColor = isRain and COLORS.warningSoft or COLORS.techBlueSoft
+    end
 
-    -- 3. 现金（半角 ¥）、声望与紧凑体力徽标
-    local cashStr = HUDTheme.FormatMoney(view.cash or 0)
+    -- 3. 现金（半角 ¥，主行首位 + +/- 跳字反馈）、声望与紧凑体力徽标
+    local cashVal = tonumber(view.cash) or 0.0
+    if self.lastCashVal_ ~= nil then
+        local delta = cashVal - self.lastCashVal_
+        if math.abs(delta) >= 0.5 then
+            self.cashDeltaLabel_:SetText(HUDTheme.FormatMoney(delta, true))
+            self.cashDeltaLabel_.props.fontColor = (delta > 0.0) and COLORS.success or COLORS.danger
+            self.cashDeltaLabel_:SetVisible(true)
+            self.cashDeltaTimer_ = 1.6
+            self.cashDeltaLastOffset_ = 0
+            self.cashDeltaLabel_:SetStyle({ marginBottom = 0 })
+        end
+    end
+    self.lastCashVal_ = cashVal
+    local cashStr = HUDTheme.FormatMoney(cashVal)
     if cashStr ~= self.lastCashStr_ then
         self.lastCashStr_ = cashStr
         self.cashLabel_:SetText(cashStr)
@@ -862,19 +1226,22 @@ function MinimalHUD:Refresh(view)
         end
     end
 
-    -- 3b. 17:30 后将 [跳黄昏] 动态切换为 [小票] 一键直达平行人生纪念小票
+    -- 3b. [跳黄昏] 保持固定语义：17:30 后置灰禁用（不再变形为 [小票]，小票已拆至 [人生] 面板）
     local hourNum = tonumber(view.hour) or 17.5
-    local wantSummary = (hourNum >= 17.5)
-    if wantSummary ~= self.isSummaryMode_ then
-        self.isSummaryMode_ = wantSummary
-        if wantSummary then
-            self.jumpDuskLabel_:SetText("[小票]")
-            self.jumpDuskLabel_.props.fontColor = COLORS.textGold
-            self.jumpDuskBtn_.props.borderColor = COLORS.warmAmber
+    local duskPassed = (hourNum >= 17.5)
+    self.isSummaryMode_ = false
+    if duskPassed ~= self.jumpDuskDisabled_ then
+        self.jumpDuskDisabled_ = duskPassed
+        if duskPassed then
+            self.jumpDuskLabel_:SetText("[跳黄昏]")
+            self.jumpDuskLabel_.props.fontColor = COLORS.textMuted
+            self.jumpDuskPill_.props.borderColor = COLORS.glassBorder
+            self.jumpDuskPill_.props.backgroundColor = { 24, 32, 46, 140 }
         else
             self.jumpDuskLabel_:SetText("[跳黄昏]")
             self.jumpDuskLabel_.props.fontColor = COLORS.warmOrange
-            self.jumpDuskBtn_.props.borderColor = COLORS.warmOrange
+            self.jumpDuskPill_.props.borderColor = COLORS.warmOrange
+            self.jumpDuskPill_.props.backgroundColor = { 28, 42, 62, 210 }
         end
     end
 
@@ -884,13 +1251,13 @@ function MinimalHUD:Refresh(view)
         if debt > 0.5 then
             self.runwayLabel_:SetText("查封 债" .. HUDTheme.FormatMoneyExact(debt))
             self.runwayLabel_.props.fontColor = COLORS.danger
-            self.runwayBox_.props.borderColor = COLORS.danger
-            self.runwayBox_.props.backgroundColor = COLORS.dangerSoft
+            self.runwayPill_.props.borderColor = COLORS.danger
+            self.runwayPill_.props.backgroundColor = COLORS.dangerSoft
         else
             self.runwayLabel_:SetText("已查封·可重启")
             self.runwayLabel_.props.fontColor = COLORS.warning
-            self.runwayBox_.props.borderColor = COLORS.warning
-            self.runwayBox_.props.backgroundColor = COLORS.warningSoft
+            self.runwayPill_.props.borderColor = COLORS.warning
+            self.runwayPill_.props.backgroundColor = COLORS.warningSoft
         end
         self.runwayBox_:SetVisible(true)
     elseif type(view.runwayDays) == "number" then
@@ -898,8 +1265,8 @@ function MinimalHUD:Refresh(view)
         local low = view.runwayDays <= 2.0
         self.runwayLabel_:SetText(low and string.format("红警 %d天", daysInt) or string.format("跑道 %d天", daysInt))
         self.runwayLabel_.props.fontColor = low and COLORS.danger or COLORS.success
-        self.runwayBox_.props.borderColor = low and COLORS.danger or COLORS.success
-        self.runwayBox_.props.backgroundColor = low and COLORS.dangerSoft or COLORS.successSoft
+        self.runwayPill_.props.borderColor = low and COLORS.danger or COLORS.success
+        self.runwayPill_.props.backgroundColor = low and COLORS.dangerSoft or COLORS.successSoft
         self.runwayBox_:SetVisible(true)
     else
         self.runwayBox_:SetVisible(false)
@@ -927,7 +1294,25 @@ function MinimalHUD:Refresh(view)
                 self.lastStartupPillKey_ = lblText
                 self.startupPillLabel_:SetText(lblText)
                 self.startupPillLabel_.props.fontColor = fg
-                self.startupPill_.props.borderColor = bd
+                self.startupPillVisual_.props.borderColor = bd
+            end
+        end
+    end
+
+    -- 4c. 底部 [人生] 蓝图可研轻量提示
+    if self.lifePill_ ~= nil then
+        local hasBp = (view.hasBlueprintUnlock == true)
+        local lifeKey = hasBp and "bp_ready" or "normal"
+        if lifeKey ~= self.lastLifePillKey_ then
+            self.lastLifePillKey_ = lifeKey
+            if hasBp then
+                self.lifePillLabel_:SetText("[人生·可研]")
+                self.lifePillLabel_.props.fontColor = COLORS.textGold
+                self.lifePillVisual_.props.borderColor = COLORS.warmAmber
+            else
+                self.lifePillLabel_:SetText("[人生]")
+                self.lifePillLabel_.props.fontColor = COLORS.text
+                self.lifePillVisual_.props.borderColor = COLORS.glassBorderStrong
             end
         end
     end
@@ -966,6 +1351,18 @@ function MinimalHUD:Refresh(view)
         end
     else
         self.questCard_:SetVisible(false)
+    end
+
+    -- 6b. 左上任务卡可选时代 KPI 二级行
+    local kpiText = (type(view.eraKpiText) == "string" and view.eraKpiText ~= "") and HUDTheme.SafeText(view.eraKpiText) or ""
+    if kpiText ~= self.lastEraKpiStr_ then
+        self.lastEraKpiStr_ = kpiText
+        if kpiText ~= "" then
+            self.questKpiLabel_:SetText(kpiText)
+            self.questKpiBox_:SetVisible(true)
+        else
+            self.questKpiBox_:SetVisible(false)
+        end
     end
 
     -- 7. 限时委托紧迫倒计时条

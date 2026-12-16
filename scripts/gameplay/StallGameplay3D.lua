@@ -19,6 +19,12 @@ local NpcsData = require("data.npcs_m0")
 
 local CUSTOMER_SPAWN_INTERVAL = 3.2
 local RAIN_SPAWN_INTERVAL = 5.4
+local BASE_SPAWN_BY_LEVEL = {
+    [1] = 3.2,
+    [2] = 2.6,
+    [3] = 2.0,
+    [4] = 1.5,
+}
 local MAX_NORMAL_QUEUE = 4
 local CRIT_WINDOW_START = 0.62
 local CRIT_WINDOW_END = 0.98
@@ -92,6 +98,61 @@ StallGameplay3DInstance.__index = StallGameplay3DInstance
 
 ---@class StallGameplay3D
 local StallGameplay3D = {}
+
+--- 动态摊位客流刷客间隔公式（综合摊位等级、口碑、熟客、时段、天气、Buff 及线上订单乘数钩子）
+---@param state table
+---@return number seconds
+local function calcSpawnInterval(state)
+    if type(state) ~= "table" then
+        return CUSTOMER_SPAWN_INTERVAL
+    end
+    local b = state.buildings or {}
+    local stall = state.stall or {}
+    local w = state.world or {}
+    local db = state.debt_and_buffs or {}
+
+    local lv = math.floor(GameState.Clamp(GameState.SafeNum(b.stall_level, 1), 1, 4))
+    local baseInterval = BASE_SPAWN_BY_LEVEL[lv] or CUSTOMER_SPAWN_INTERVAL
+
+    -- 口碑与熟客加成：[0.80, 1.45]
+    local rep = GameState.Clamp(GameState.SafeNum(stall.reputation_shop, 50.0), 0.0, 100.0)
+    local reg = GameState.Clamp(GameState.SafeNum(stall.regulars, 6.0), 0.0, 100.0)
+    local repMult = GameState.Clamp(1.0 + (rep - 50.0) * 0.004 + (reg / 100.0) * 0.25, 0.80, 1.45)
+
+    -- 时段加成：夜市黄金档 (17:30-22:30) 客流提速 20%，上午偏淡
+    local hour = GameState.SafeNum(w.hour, 18.0)
+    local timeMult = 1.0
+    if hour >= 17.5 and hour < 22.5 then
+        timeMult = 1.20
+    elseif hour < 13.0 then
+        timeMult = 0.75
+    end
+
+    -- 天气影响：雨天未撑棚减速明显，撑棚或 Lv2+ 恢复正常
+    local weatherMult = 1.0
+    if w.weather == "rain" then
+        if (not b.rain_awning_up) and lv < 2 then
+            weatherMult = 0.55
+        else
+            weatherMult = 0.95
+        end
+    end
+
+    -- Buff 与未来「林默线上订单」乘数钩子
+    local buffMult = 1.0
+    if db.buff_demotion_strike == true then
+        buffMult = buffMult * 1.20
+    end
+    if stall.has_viral_buff == true then
+        buffMult = buffMult * 1.20
+    end
+    local onlineMult = GameState.Clamp(GameState.SafeNum(stall.online_order_mult, 1.0), 0.50, 3.00)
+
+    local totalMult = math.max(0.35, repMult * timeMult * weatherMult * buffMult * onlineMult)
+    return GameState.Clamp(baseInterval / totalMult, 0.85, 6.5)
+end
+
+StallGameplay3D.CalcSpawnInterval = calcSpawnInterval
 
 --- 安全触发短震动（桌面/无 SDK 环境兜底）
 ---@param style? "light"|"medium"|"heavy"
@@ -836,13 +897,17 @@ function StallGameplay3DInstance:SyncFromState()
 
     -- 严守任务阶段门禁：防止 MQ_03 提前建 Lv1 或 MQ_06 提前升 Lv2 导致永久软锁
     local stallBuilt = (b.stall_level or 0) >= 1
+    local dqRainActive = QuestManager.IsActive(st, "DQ_RAIN_AWNING")
     local canBuildLv1 = (not stallBuilt) and (mq04Active or mq03Done)
-    local needRainAwning = (mq06Active or st.world.weather == "rain") and stallBuilt and (b.stall_level == 1) and (not b.rain_awning_up)
+    local needRainAwning = (dqRainActive and stallBuilt and (not b.rain_awning_up))
+        or ((mq06Active or st.world.weather == "rain") and stallBuilt and (b.stall_level == 1) and (not b.rain_awning_up))
     local canShowLv2Pad = stallBuilt and (b.stall_level == 1) and (mq07Active or mq06Done)
     local canShowLv3Pad = stallBuilt and (b.stall_level == 2) and (b.has_parttime_helper == true)
         and QuestManager.IsCompleted(st, "MQ_07") and QuestManager.IsCompleted(st, "MQ_09")
     local canShowLv4Pad = stallBuilt and (b.stall_level == 3)
-    local canShowHelperPad = (b.stall_level >= 2) and (not b.has_parttime_helper) and (mq07Active or mq06Done)
+    local helperCount = math.floor(GameState.SafeNum(b.helper_count, b.has_parttime_helper and 1 or 0))
+    local maxHelpers = StallService.GetMaxHelpers(st)
+    local canShowHelperPad = (b.stall_level >= 2) and (helperCount < maxHelpers) and (mq07Active or mq06Done)
     local canUseSupply = QuestManager.IsCompleted(st, "MQ_02") or mq03Active or stallBuilt or canUseRescueSupply(st)
 
     if inter ~= nil then
@@ -1498,8 +1563,18 @@ function StallGameplay3DInstance:ToggleRainAwningNow(on)
                 self:_bubble("npc_su_nian", suHead, getNpcBubble("su_nian", "turnin", "还好赶上了，收款码没淋湿。"), "苏念", "green", 4.5)
             end
         end
+        local wasDqRain = QuestManager.IsActive(st, "DQ_RAIN_AWNING")
         local out = QuestManager.Notify(st, "interact_prop", "stall_rain_switch", 1)
         self:_handleQuestNotifyResults(out)
+        if wasDqRain and not QuestManager.IsActive(st, "DQ_RAIN_AWNING") and not QuestManager.IsActive(st, "MQ_06") then
+            TimeCycleManager.SetWeather(st, "clear")
+            if self.atmosphere_ ~= nil then
+                self.atmosphere_:SetWeather("clear")
+            end
+            if self.vfx_ ~= nil then
+                self.vfx_:SetRainActive(false)
+            end
+        end
         -- 同步推进 REGRET_03（雨夜错过送伞的人）第一步：雨夜撑棚实绩
         local outRegret = QuestManager.Notify(st, "survive", "rain_awning", 1)
         self:_handleQuestNotifyResults(outRegret)
@@ -2099,38 +2174,102 @@ function StallGameplay3DInstance:_tickDynamicCommissionScheduler(dt, playerPos)
         return
     end
 
-    self.dynamicCommTimer_ = self.dynamicCommTimer_ - dt
-    if self.dynamicCommTimer_ > 0.0 then
-        return
-    end
-    self.dynamicCommTimer_ = GameState.RandFloat(st, DYNAMIC_COMM_MIN_INTERVAL, DYNAMIC_COMM_MAX_INTERVAL)
-
-    -- 仅在玩家位于夜市附近且备有库存时安全触发，避免在孵化楼/零库存时强行开倒计时
-    if (b.stall_stock or 0) < 3 then
-        return
-    end
     local stallPos = getPointVec3("stall_build_pad", -19.5, 3.0)
-    if playerPos ~= nil and distSqXZ(playerPos, stallPos) > (24.0 * 24.0) then
-        return
+    local nearStall = (playerPos == nil) or (distSqXZ(playerPos, stallPos) <= (24.0 * 24.0))
+
+    -- 优先接入通用 CommissionScheduler.Tick，未加载时平滑回落至本地调度器
+    local okSched, CommissionScheduler = pcall(require, "core.CommissionScheduler")
+    if not okSched or type(CommissionScheduler) ~= "table" then
+        okSched, CommissionScheduler = pcall(require, "core/CommissionScheduler")
     end
 
-    local chosenId = "DQ_LINMO_RUSH"
-    local is2018Ready = ((st.year or 2015) >= 2018) and QuestManager.IsCompleted(st, "MQ_10")
-    if is2018Ready then
-        local linMoWeight = QuestManager.IsActive(st, "REGRET_05") and 0.65 or 0.45
-        if GameState.Rand(st) >= linMoWeight then
-            chosenId = "DQ_AQI_SHOOT"
+    local chosenId = nil
+    if okSched and type(CommissionScheduler) == "table" and type(CommissionScheduler.Tick) == "function" then
+        local schedOut = CommissionScheduler.Tick(st, dt, {
+            zone = "night_market",
+            near_stall = nearStall,
+            stock = b.stall_stock or 0,
+            weather = st.world.weather or "clear",
+        })
+        if type(schedOut) ~= "table" or schedOut.triggered == nil then
+            return
         end
-    end
+        chosenId = schedOut.triggered
+    else
+        self.dynamicCommTimer_ = self.dynamicCommTimer_ - dt
+        if self.dynamicCommTimer_ > 0.0 then
+            return
+        end
+        self.dynamicCommTimer_ = GameState.RandFloat(st, DYNAMIC_COMM_MIN_INTERVAL, DYNAMIC_COMM_MAX_INTERVAL)
 
-    local ok = QuestManager.TryTriggerDynamicCommission(st, chosenId)
-    if not ok then
-        return
+        -- 仅在玩家位于夜市附近且备有库存时安全触发，避免在孵化楼/零库存时强行开倒计时
+        if (b.stall_stock or 0) < 3 or (not nearStall) then
+            return
+        end
+
+        -- 构造未冷却的动态委托候选池（接入 DQ_RAIN_AWNING，配合委托冷却与连续完成衰减防无限刷取）
+        local is2018Ready = ((st.year or 2015) >= 2018) and QuestManager.IsCompleted(st, "MQ_10")
+        local rainReady = not QuestManager.IsDynamicOnCooldown(st, "DQ_RAIN_AWNING")
+        local linMoReady = not QuestManager.IsDynamicOnCooldown(st, "DQ_LINMO_RUSH")
+        local aqiReady = is2018Ready and (not QuestManager.IsDynamicOnCooldown(st, "DQ_AQI_SHOOT"))
+
+        if st.world.weather == "rain" and rainReady then
+            chosenId = "DQ_RAIN_AWNING"
+        else
+            local pool = {}
+            local totalWeight = 0.0
+            if linMoReady then
+                local w = QuestManager.IsActive(st, "REGRET_05") and 0.55 or 0.40
+                table.insert(pool, { id = "DQ_LINMO_RUSH", weight = w })
+                totalWeight = totalWeight + w
+            end
+            if rainReady then
+                local w = 0.30
+                table.insert(pool, { id = "DQ_RAIN_AWNING", weight = w })
+                totalWeight = totalWeight + w
+            end
+            if aqiReady then
+                local w = 0.35
+                table.insert(pool, { id = "DQ_AQI_SHOOT", weight = w })
+                totalWeight = totalWeight + w
+            end
+            if #pool == 0 then
+                return
+            end
+            local roll = GameState.Rand(st) * math.max(0.001, totalWeight)
+            local acc = 0.0
+            chosenId = pool[1].id
+            for i = 1, #pool do
+                acc = acc + pool[i].weight
+                if roll <= acc then
+                    chosenId = pool[i].id
+                    break
+                end
+            end
+        end
+
+        local ok = QuestManager.TryTriggerDynamicCommission(st, chosenId)
+        if not ok then
+            return
+        end
     end
 
     if chosenId == "DQ_LINMO_RUSH" then
         self:_spawnLinMoRushOrder(3)
         self:_notice("突发委托【林默加班加急单】：90秒内出餐3份双蛋烤冷面！", 4.0)
+    elseif chosenId == "DQ_RAIN_AWNING" then
+        TimeCycleManager.SetWeather(st, "rain")
+        b.rain_awning_up = false
+        if self.street_ ~= nil then
+            self.street_:SetRainAwning(false)
+        end
+        if self.atmosphere_ ~= nil then
+            self.atmosphere_:SetWeather("rain")
+        end
+        if self.vfx_ ~= nil then
+            self.vfx_:SetRainActive(true)
+        end
+        self:_notice("突发委托【突发阵雨撑雨棚】：阵雨突袭！25秒内按开关撑起防雨棚保住食材！", 4.0)
     elseif chosenId == "DQ_AQI_SHOOT" then
         self:_notice("突发委托【阿柒30秒探店拍片】：30秒内连出3份烤冷面！", 4.0)
         if self.npcs_ ~= nil then
@@ -2167,6 +2306,17 @@ function StallGameplay3DInstance:OnQuestTickResult(questTickResult)
             local rec = questTickResult.expired[i]
             if rec.quest_id == "DQ_LINMO_RUSH" then
                 self:_notice("林默加班急单超时了，下次手快点吧！", 3.0)
+            elseif rec.quest_id == "DQ_RAIN_AWNING" then
+                self:_notice("突发阵雨淋湿了部分食材，下次及时撑起防雨棚！", 3.2)
+                if not QuestManager.IsActive(self.state_, "MQ_06") then
+                    TimeCycleManager.SetWeather(self.state_, "clear")
+                    if self.atmosphere_ ~= nil then
+                        self.atmosphere_:SetWeather("clear")
+                    end
+                    if self.vfx_ ~= nil then
+                        self.vfx_:SetRainActive(false)
+                    end
+                end
             elseif rec.quest_id == "DQ_AQI_SHOOT" then
                 self:_notice("阿柒探店拍片时间到，等下次再战！", 3.0)
             end
@@ -2239,10 +2389,9 @@ function StallGameplay3DInstance:Update(dt, playerPos)
         end
     end
 
-    -- 3. 摊位支起后的 3D 顾客刷出流
+    -- 3. 摊位支起后的 3D 顾客刷出流（动态客流公式：摊位等级 + 口碑/熟客 + 时段 + 天气 + 线上订单乘数）
     if (b.stall_level or 0) >= 1 and not TimeCycleManager.IsPaused(st) then
-        local isUnprotectedRain = (st.world.weather == "rain") and (not b.rain_awning_up) and ((b.stall_level or 1) < 2)
-        local spawnInterval = isUnprotectedRain and RAIN_SPAWN_INTERVAL or CUSTOMER_SPAWN_INTERVAL
+        local spawnInterval = calcSpawnInterval(st)
         self.spawnTimer_ = self.spawnTimer_ - step
         if self.spawnTimer_ <= 0.0 then
             self.spawnTimer_ = spawnInterval

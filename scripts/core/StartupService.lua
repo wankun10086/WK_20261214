@@ -2,9 +2,103 @@
 --- 同时完整保留 Phase 2 现金流/融资双轨、现金跑道红警与 2023 AI 一人公司 (OPC) 转型接口
 --- 纯 Lua 5.4，零 3D/UI 引擎依赖，金额统一半角 ¥/元
 local GameState = require("core.GameState")
+local Economy = require("core.Economy")
+local BlueprintTreeService = require("core.BlueprintTreeService")
+local LifeDimensionService = require("core.LifeDimensionService")
+
+local EMPLOYEE_CANDIDATES = {
+    {
+        id = "emp_fullstack",
+        name = "林宇",
+        role = "全栈工程师",
+        hire_cost = 4000.0,
+        daily_salary = 320.0,
+        skill = 75,
+        pmf_bonus = 0.12,
+        income_bonus = 0.08,
+        desc = "前后端一把抓，显著加速原型迭代（PMF +12% / 营收 +8%）。",
+    },
+    {
+        id = "emp_growth",
+        name = "苏晴",
+        role = "增长运营",
+        hire_cost = 3500.0,
+        daily_salary = 280.0,
+        skill = 70,
+        pmf_bonus = 0.08,
+        income_bonus = 0.14,
+        desc = "擅长获客裂变与留存转化（营收 +14% / PMF +8%）。",
+    },
+    {
+        id = "emp_designer",
+        name = "陆明",
+        role = "产品设计",
+        hire_cost = 3000.0,
+        daily_salary = 250.0,
+        skill = 68,
+        pmf_bonus = 0.10,
+        income_bonus = 0.06,
+        desc = "打磨交互与品牌视觉，提升口碑转化（PMF +10% / 营收 +6%）。",
+    },
+    {
+        id = "emp_ai_ops",
+        name = "沈澈",
+        role = "AI 算法工程师",
+        hire_cost = 6000.0,
+        daily_salary = 420.0,
+        skill = 86,
+        pmf_bonus = 0.16,
+        income_bonus = 0.18,
+        desc = "大模型与自动化专家，大幅拉升公司产出（PMF +16% / 营收 +18%）。",
+    },
+}
+
+---@param state table|nil
+---@return number payroll, number pmfBonus, number incomeBonus
+local function calcEmployeeTotals(state)
+    local su = state and state.startup
+    local emps = (type(su) == "table" and type(su.employees) == "table") and su.employees or {}
+    local payroll = 0.0
+    local pmfBonus = 0.0
+    local incomeBonus = 0.0
+    for i = 1, #emps do
+        local e = emps[i]
+        if type(e) == "table" then
+            local loyaltyMult = GameState.Clamp(GameState.SafeNum(e.loyalty, 80.0) / 80.0, 0.65, 1.20)
+            payroll = payroll + GameState.SafeNum(e.daily_salary, 260.0)
+            pmfBonus = pmfBonus + GameState.SafeNum(e.pmf_bonus, 0.08) * loyaltyMult
+            incomeBonus = incomeBonus + GameState.SafeNum(e.income_bonus, 0.08) * loyaltyMult
+        end
+    end
+    return payroll, pmfBonus, incomeBonus
+end
+
+---@param state table|nil
+---@param key string
+---@return number
+local function getEraBranchBonus(state, key)
+    if type(state) ~= "table" or type(state.era_branches) ~= "table" then
+        return 0.0
+    end
+    local sum = 0.0
+    for _, b in pairs(state.era_branches) do
+        if type(b) == "table" and type(b.bonuses) == "table" and type(b.bonuses[key]) == "number" then
+            sum = sum + b.bonuses[key]
+        end
+    end
+    return sum
+end
 
 ---@class StartupService
 local StartupService = {}
+
+StartupService.DEMOTION_BUFF_DAYS = 3
+
+---@param su table|nil
+---@return boolean
+local function hasRaisedVc(su)
+    return type(su) == "table" and type(su.vc_round) == "string" and su.vc_round ~= "" and su.vc_round ~= "none"
+end
 
 local FALLBACK_SLOTS = {
     [1] = { slot = 1, id = "office_pad_slot1", name = "创始双屏工位", cost = 8000, prop_name = "Office_Slot1_Desk", pmf_rate = 0.6 },
@@ -65,13 +159,28 @@ function StartupService.RecalculateMetrics(state)
         su.unit_health = "red"
     end
 
-    -- 每日固定开销与现金跑道（天数）
+    -- 每日团队薪资与运营固定开销（随 team_size 与 Economy.Scale 增长，让跑道成为真实约束）
     local teamSize = math.max(1, math.floor(GameState.SafeNum(su.team_size, 2)))
-    local vcBurn = 160.0
-    if isVc then
-        vcBurn = (su.vc_round == "series_a") and 2400.0 or 600.0
+    local salaryScale = Economy.GetScaleFactor(state.year, "salary")
+    local costScale = Economy.GetScaleFactor(state.year, "cost")
+    local b = state.buildings or {}
+    local slots = (type(b.office_slots) == "table") and b.office_slots or {}
+    local dailyBurn = 0.0
+    local empPayroll = calcEmployeeTotals(state)
+    if isOpc then
+        dailyBurn = 160.0 * salaryScale + empPayroll
+    else
+        local perPersonSalary = isVc and 380.0 or 260.0
+        local infraOverhead = 140.0 + (slots[3] == true and 220.0 or 0.0) + (slots[4] == true and 180.0 or 0.0)
+        local vcExpansionBurn = 0.0
+        if isVc then
+            vcExpansionBurn = (su.vc_round == "series_a") and 1400.0 or 450.0
+        end
+        -- 若已通过员工系统显式聘用员工，其薪资按 empPayroll 计入，基础创始团队按 2 人计，避免重复叠加
+        local coreFounders = math.max(1, math.min(teamSize, 2))
+        local extraTeam = math.max(0, teamSize - coreFounders - ((type(su.employees) == "table") and #su.employees or 0))
+        dailyBurn = (perPersonSalary * (coreFounders + extraTeam)) * salaryScale + empPayroll + (infraOverhead + vcExpansionBurn) * costScale
     end
-    local dailyBurn = isOpc and (120.0 * cpi) or ((220.0 * teamSize + vcBurn) * cpi)
     su.daily_burn = math.floor(dailyBurn + 0.5) + 0.0
     if dailyBurn <= 0.0 then
         su.runway_days = 99.0
@@ -79,13 +188,44 @@ function StartupService.RecalculateMetrics(state)
     else
         local days = math.max(0.0, su.company_cash / dailyBurn)
         su.runway_days = math.floor(days * 10.0 + 0.5) / 10.0
-        su.runway_alert = (su.runway_days <= 2.0)
+        su.runway_alert = (su.runway_days <= 3.0)
+    end
+
+    if su.bankrupt_sealed then
+        su.valuation = 0.0
+        return
     end
 
     local vcMult = GameState.GetVcMultiplier(state.year, su.industry_tag)
     local sheetValMult = math.max(0.5, GameState.SafeNum(su.valuation_mult, 1.0))
-    local baseVal = (pmf >= 75.0) and (500000.0 * cpi) or (120000.0 * cpi)
-    su.valuation = math.floor(math.max(su.valuation, baseVal * vcMult * sheetValMult + su.company_cash * 2.5) + 0.5) + 0.0
+    local capBase = (b.office_prototype_done == true and 80000.0 or 35000.0) * cpi
+    if slots[3] == true then
+        capBase = capBase + 40000.0 * cpi
+    end
+    if slots[4] == true then
+        capBase = capBase + 120000.0 * cpi
+    end
+    local pmfFactor = 0.25 + (pmf / 100.0) * 1.25
+    local roundMult = 1.0
+    if su.vc_round == "series_a" then
+        roundMult = 2.8
+    elseif su.vc_round == "angel" then
+        roundMult = 1.6
+    end
+    if isOpc then
+        roundMult = math.max(roundMult, 1.8)
+    end
+    local healthMult = 1.0
+    if su.runway_alert then
+        healthMult = 0.65
+    elseif su.unit_health == "red" then
+        healthMult = 0.80
+    elseif su.unit_health == "green" then
+        healthMult = 1.15
+    end
+    local officeIncomeBonus = BlueprintTreeService.GetBonus(state, "office_income_mult") + getEraBranchBonus(state, "office_income_mult_add")
+    local computedVal = capBase * pmfFactor * roundMult * vcMult * sheetValMult * healthMult * (1.0 + officeIncomeBonus * 0.5)
+    su.valuation = math.max(0.0, math.floor(computedVal + 0.5)) + 0.0
 end
 
 --- MQ_08：在极光咖啡馆与技术室友周子杰签下第一份纸巾 BP
@@ -109,7 +249,8 @@ end
 ---@return boolean ok, string reason, number cost
 function StartupService.CanRentOffice(state)
     local cfg = getStartupCfg()
-    local cost = GameState.SafeNum(cfg.office_lease_cost, 8000.0)
+    local baseCost = GameState.SafeNum(cfg.office_lease_cost, 8000.0)
+    local cost = Economy.Scale(baseCost, state and state.year or 2015, "cost")
     if state.buildings.office_rented then
         return false, "孵化楼 101 办公室已租下。", cost
     end
@@ -242,27 +383,31 @@ function StartupService.CanBuildSlot(state, slotIdx)
         local ok1, r1, c1 = StartupService.CanRentOffice(state)
         return ok1, r1, c1, "personal"
     end
+    local scaledCost = Economy.Scale(cfg.cost, state and state.year or 2015, "cost")
     if state.startup and state.startup.bankrupt_sealed then
-        return false, "办公室已查封，请先还清债务并撕封条重启。", cfg.cost + 0.0, "company"
+        return false, "办公室已查封，请先还清债务并撕封条重启。", scaledCost, "company"
     end
     if not state.buildings.office_rented then
-        return false, "请先租下孵化楼 101 首工位。", cfg.cost + 0.0, "personal"
+        return false, "请先租下孵化楼 101 首工位。", scaledCost, "personal"
     end
     if state.buildings.office_slots[idx] == true then
         return false, string.format("槽位 %d【%s】已建成。", idx, cfg.name), 0.0, "company"
     end
     if cfg.unlock_year and state.year < cfg.unlock_year then
-        return false, string.format("【%s】需进入 %d 年后解锁。", cfg.name, math.floor(cfg.unlock_year)), cfg.cost + 0.0, "company"
+        return false, string.format("【%s】需进入 %d 年后解锁。", cfg.name, math.floor(cfg.unlock_year)), scaledCost, "company"
+    end
+    if idx == 4 and state.debt_and_buffs and GameState.SafeNum(state.debt_and_buffs.personal_debt, 0.0) > 0.5 then
+        return false, string.format("尚有未清偿个人连带债务 %s，需先还清债务方可建造灵犀 AI 终端并转型 OPC。", GameState.FormatMoney(state.debt_and_buffs.personal_debt)), scaledCost, "company"
     end
     local su = state.startup
     local companyCash = (su and su.active and not su.bankrupt_sealed) and GameState.SafeNum(su.company_cash, 0.0) or 0.0
-    if companyCash >= cfg.cost then
-        return true, string.format("从公司专户支取 %s 建造【%s】！", GameState.FormatMoney(cfg.cost), cfg.name), cfg.cost + 0.0, "company"
+    if companyCash >= scaledCost then
+        return true, string.format("从公司专户支取 %s 建造【%s】！", GameState.FormatMoney(scaledCost), cfg.name), scaledCost, "company"
     end
-    if state.resources.cash >= cfg.cost then
-        return true, string.format("个人垫资 %s 建造【%s】！", GameState.FormatMoney(cfg.cost), cfg.name), cfg.cost + 0.0, "personal"
+    if state.resources.cash >= scaledCost then
+        return true, string.format("个人垫资 %s 建造【%s】！", GameState.FormatMoney(scaledCost), cfg.name), scaledCost, "personal"
     end
-    return false, string.format("建造【%s】需要 %s（公司与个人现金均不足）。", cfg.name, GameState.FormatMoney(cfg.cost)), cfg.cost + 0.0, "company"
+    return false, string.format("建造【%s】需要 %s（公司与个人现金均不足）。", cfg.name, GameState.FormatMoney(scaledCost)), scaledCost, "company"
 end
 
 --- 建造孵化楼指定槽位 (1..4)
@@ -327,11 +472,193 @@ function StartupService.HasChenXiaoman(state)
     return false
 end
 
---- 获取孵化楼当前研发与产出增速倍率（陈小满入职后 1.35x）
+--- 获取孵化楼当前研发与产出增速倍率（陈小满 1.35x × 蓝图研发/时代持久分支/员工 PMF 增速）
 ---@param state table
 ---@return number
 function StartupService.GetResearchSpeedMult(state)
-    return StartupService.HasChenXiaoman(state) and 1.35 or 1.0
+    local base = StartupService.HasChenXiaoman(state) and 1.35 or 1.0
+    local _, empPmfBonus = calcEmployeeTotals(state)
+    local pmfBonus = BlueprintTreeService.GetBonus(state, "pmf_mult") + getEraBranchBonus(state, "pmf_mult_add") + empPmfBonus
+    return base * (1.0 + math.max(0.0, pmfBonus))
+end
+
+--- 获取办公室日结营收综合倍率（蓝图研发 + 时代持久分支 + 员工技能 + 陆志远 L1 背书）
+---@param state table
+---@return number
+function StartupService.GetOfficeIncomeMult(state)
+    local _, _, empIncomeBonus = calcEmployeeTotals(state)
+    local luPerk = LifeDimensionService.GetPassivePerkBonus(state, "office_income_mult")
+    local bonus = BlueprintTreeService.GetBonus(state, "office_income_mult")
+        + getEraBranchBonus(state, "office_income_mult_add")
+        + empIncomeBonus
+        + luPerk
+    return 1.0 + math.max(0.0, bonus)
+end
+
+--- L3 员工系统：获取当前已聘员工与可招候选人面板视图
+---@param state table
+---@return table { hired: table[], candidates: table[], max_slots: integer, daily_payroll: number }
+function StartupService.GetEmployeePanel(state)
+    local su = state and state.startup or {}
+    local b = state and state.buildings or {}
+    local slots = type(b.office_slots) == "table" and b.office_slots or {}
+    local builtSlots = 0
+    for i = 1, 4 do
+        if slots[i] == true then
+            builtSlots = builtSlots + 1
+        end
+    end
+    local maxSlots = math.min(4, math.max(2, builtSlots + 1))
+    local year = math.floor(GameState.SafeNum(state and state.year, 2015))
+    local hiredRaw = type(su.employees) == "table" and su.employees or {}
+    local hiredMap = {}
+    local hired = {}
+    local payroll = 0.0
+    for i = 1, #hiredRaw do
+        local e = hiredRaw[i]
+        if type(e) == "table" and type(e.id) == "string" then
+            hiredMap[e.id] = true
+            local sal = GameState.SafeNum(e.daily_salary, 260.0)
+            payroll = payroll + sal
+            table.insert(hired, {
+                id = e.id,
+                name = e.name or e.id,
+                role = e.role or "员工",
+                daily_salary = sal,
+                daily_salary_text = GameState.FormatMoney(sal),
+                skill = math.floor(GameState.SafeNum(e.skill, 70)),
+                loyalty = math.floor(GameState.SafeNum(e.loyalty, 80)),
+            })
+        end
+    end
+
+    local candidates = {}
+    for i = 1, #EMPLOYEE_CANDIDATES do
+        local c = EMPLOYEE_CANDIDATES[i]
+        if not hiredMap[c.id] then
+            local hireCost = Economy.Scale(c.hire_cost, year, "cost")
+            local dailySal = Economy.Scale(c.daily_salary, year, "salary")
+            table.insert(candidates, {
+                id = c.id,
+                name = c.name,
+                role = c.role,
+                hire_cost = hireCost,
+                hire_cost_text = GameState.FormatMoney(hireCost),
+                daily_salary = dailySal,
+                daily_salary_text = GameState.FormatMoney(dailySal),
+                skill = c.skill,
+                desc = c.desc,
+            })
+        end
+    end
+
+    return {
+        hired = hired,
+        candidates = candidates,
+        max_slots = maxSlots,
+        daily_payroll = math.floor(payroll + 0.5) + 0.0,
+        daily_payroll_text = GameState.FormatMoney(payroll),
+    }
+end
+
+--- L3 员工系统：招募新员工（优先公司专户出资，不足回落个人现金）
+---@param state table
+---@param empId string
+---@return boolean ok, string msg
+function StartupService.HireEmployee(state, empId)
+    if type(state) ~= "table" or type(state.startup) ~= "table" then
+        return false, "状态未初始化。"
+    end
+    local su = state.startup
+    if not su.active or su.bankrupt_sealed then
+        return false, "需先在孵化楼 101 正常经营公司方可招聘员工。"
+    end
+    if type(su.employees) ~= "table" then
+        su.employees = {}
+    end
+    local panel = StartupService.GetEmployeePanel(state)
+    if #panel.hired >= panel.max_slots then
+        return false, string.format("当前工位编制已满（%d/%d），扩建办公室槽位可提升人数上限。", #panel.hired, panel.max_slots)
+    end
+    local picked = nil
+    local rawDef = nil
+    for i = 1, #panel.candidates do
+        if panel.candidates[i].id == empId then
+            picked = panel.candidates[i]
+            break
+        end
+    end
+    for i = 1, #EMPLOYEE_CANDIDATES do
+        if EMPLOYEE_CANDIDATES[i].id == empId then
+            rawDef = EMPLOYEE_CANDIDATES[i]
+            break
+        end
+    end
+    if not picked or not rawDef then
+        return false, "该候选人不存在或已在职。"
+    end
+
+    local paySrc = "company"
+    if GameState.SafeNum(su.company_cash, 0.0) >= picked.hire_cost then
+        su.company_cash = su.company_cash - picked.hire_cost
+    elseif GameState.SafeNum(state.resources.cash, 0.0) >= picked.hire_cost then
+        state.resources.cash = state.resources.cash - picked.hire_cost
+        paySrc = "personal"
+    else
+        return false, string.format("招募【%s】需要 %s，公司专户与个人现金均不足。", picked.name, picked.hire_cost_text)
+    end
+
+    table.insert(su.employees, {
+        id = picked.id,
+        name = picked.name,
+        role = picked.role,
+        daily_salary = picked.daily_salary,
+        skill = picked.skill,
+        loyalty = 80,
+        pmf_bonus = rawDef.pmf_bonus,
+        income_bonus = rawDef.income_bonus,
+    })
+    su.team_size = math.max(math.floor(GameState.SafeNum(su.team_size, 2)), 2 + #su.employees)
+    StartupService.RecalculateMetrics(state)
+    local srcLabel = (paySrc == "company") and "公司专户" or "个人现金"
+    GameState.AddTimeline(state, string.format("从%s支付 %s 招募【%s·%s】入职孵化楼 101！", srcLabel, picked.hire_cost_text, picked.name, picked.role), "startup")
+    return true, string.format("招募成功！【%s·%s】已入职（日薪 %s）。", picked.name, picked.role, picked.daily_salary_text)
+end
+
+--- L3 员工系统：解雇员工（降低其余成员忠诚度与合伙人信任）
+---@param state table
+---@param empId string
+---@return boolean ok, string msg
+function StartupService.FireEmployee(state, empId)
+    if type(state) ~= "table" or type(state.startup) ~= "table" or type(state.startup.employees) ~= "table" then
+        return false, "当前无在职员工。"
+    end
+    local su = state.startup
+    local idx = nil
+    local removed = nil
+    for i = 1, #su.employees do
+        if su.employees[i] and su.employees[i].id == empId then
+            idx = i
+            removed = su.employees[i]
+            break
+        end
+    end
+    if not idx or not removed then
+        return false, "未找到该在职员工。"
+    end
+    table.remove(su.employees, idx)
+    for i = 1, #su.employees do
+        if type(su.employees[i]) == "table" then
+            su.employees[i].loyalty = math.max(20, math.floor(GameState.SafeNum(su.employees[i].loyalty, 80) - 12))
+        end
+    end
+    if su.cofounder then
+        su.cofounder.trust = GameState.Clamp(GameState.SafeNum(su.cofounder.trust, 78.0) - 4.0, 0.0, 100.0)
+    end
+    su.team_size = math.max(2, 2 + #su.employees)
+    StartupService.RecalculateMetrics(state)
+    GameState.AddTimeline(state, string.format("优化调整团队架构，解雇【%s·%s】，团队士气略有波动。", removed.name or empId, removed.role or "员工"), "startup")
+    return true, string.format("已解雇【%s】（剩余员工忠诚度 -12，日烧钱已重新核算）。", removed.name or empId)
 end
 
 --- 实时驱动办公室 PMF 自动研发、服务器/AI 终端实时营收与周期性 Bug 气泡（陈小满在岗时享 1.35x 研发提速）
@@ -363,23 +690,12 @@ function StartupService.TickOffice(state, dt)
             GameState.AddMilestone(state, "pmf_reached", "产品跑通 PMF 拐点")
         end
 
-        -- 槽3 服务器机柜集群 / 槽4 AI终端：每 6s 自动产生真实订阅/AI回款注入公司账户
-        if b.office_slots[3] == true or b.office_slots[4] == true then
-            su.server_income_timer = GameState.SafeNum(su.server_income_timer, 0.0) + step * speedMult
-            if su.server_income_timer >= 6.0 then
-                su.server_income_timer = su.server_income_timer - 6.0
-                local gain = (b.office_slots[3] and 180.0 or 0.0) + (b.office_slots[4] and 650.0 or 0.0)
-                if gain > 0.0 then
-                    su.company_cash = GameState.SafeNum(su.company_cash, 0.0) + gain
-                    passiveCashGained = gain
-                    StartupService.RecalculateMetrics(state)
-                end
-            end
-        end
+        -- 办公室收入统一在 TimeCycleManager.FinishDay 按当日经过时长比例单口结算，此处不再实时双算入账
 
         if b.office_prototype_done then
+            local bugInterval = 45.0 * (1.0 + BlueprintTreeService.GetBonus(state, "bug_interval_mult"))
             b.office_pmf_timer = GameState.SafeNum(b.office_pmf_timer, 0.0) + step * speedMult
-            if b.office_pmf_timer >= 45.0 then
+            if b.office_pmf_timer >= bugInterval then
                 b.office_pmf_timer = 0.0
                 b.office_bug_active = true
                 bugTriggered = true
@@ -395,16 +711,34 @@ function StartupService.TickOffice(state, dt)
     }
 end
 
---- Phase 2：切换现金流派 ("bootstrap") vs 融资扩张派 ("vc")
+--- Phase 2：检查能否切换创业战略模式（签过任意融资后锁定 vc，禁止切回 bootstrap）
 ---@param state table
 ---@param mode string
----@return boolean ok, string msg
-function StartupService.SetMode(state, mode)
+---@return boolean ok, string reason
+function StartupService.CanSwitchMode(state, mode)
+    if type(state) ~= "table" or type(state.startup) ~= "table" then
+        return false, "当前尚未激活创业公司。"
+    end
     if not state.startup.active or state.startup.bankrupt_sealed then
         return false, "当前尚未激活创业公司（或办公室已查封）。"
     end
     if mode ~= "bootstrap" and mode ~= "vc" then
         return false, "无效的创业战略模式。"
+    end
+    if mode == "bootstrap" and hasRaisedVc(state.startup) then
+        return false, "签署外部融资后已锁定股权融资模式，不可切回现金流派。"
+    end
+    return true, ""
+end
+
+--- Phase 2：切换现金流派 ("bootstrap") vs 融资扩张派 ("vc")
+---@param state table
+---@param mode string
+---@return boolean ok, string msg
+function StartupService.SetMode(state, mode)
+    local canSwitch, reason = StartupService.CanSwitchMode(state, mode)
+    if not canSwitch then
+        return false, reason
     end
     state.startup.mode = mode
     StartupService.RecalculateMetrics(state)
@@ -464,9 +798,13 @@ function StartupService.GetTermSheets(state)
     local minYear = math.floor(GameState.SafeNum(roundCfg and roundCfg.min_year, (roundId == "angel") and 2015 or 2016))
 
     local list = {}
+    local curYear = math.floor(GameState.SafeNum(state.year, 2015))
     if type(roundCfg) == "table" and type(roundCfg.offers) == "table" then
         for i = 1, #roundCfg.offers do
             local off = roundCfg.offers[i]
+            local kpiTarget = math.floor(GameState.SafeNum(off.kpi_target_pmf, (roundId == "angel") and 50 or 82))
+            local rawDeadline = math.floor(GameState.SafeNum(off.kpi_deadline_year, curYear + 2))
+            local kpiDeadline = math.max(rawDeadline, curYear + 1)
             table.insert(list, {
                 id = off.id,
                 round_id = roundId,
@@ -478,6 +816,9 @@ function StartupService.GetTermSheets(state)
                 valuation_mult = GameState.SafeNum(off.valuation_mult, 1.0),
                 cac_discount = GameState.SafeNum(off.cac_discount, 0.0),
                 has_personal_guarantee = off.personal_guarantee == true,
+                kpi_target_pmf = kpiTarget,
+                kpi_deadline_year = kpiDeadline,
+                kpi_desc = string.format("%d年前 PMF≥%d%%", kpiDeadline, kpiTarget),
                 min_pmf = minPmf,
                 min_year = minYear,
                 eligible = eligible,
@@ -529,12 +870,108 @@ function StartupService.AcceptTermSheet(state, sheetId)
     su.has_personal_guarantee = (su.has_personal_guarantee == true) or (picked.has_personal_guarantee == true)
     su.cac_discount = math.max(GameState.SafeNum(su.cac_discount, 0.0), GameState.SafeNum(picked.cac_discount, 0.0))
     su.valuation_mult = math.max(GameState.SafeNum(su.valuation_mult, 1.0), GameState.SafeNum(picked.valuation_mult, 1.0))
+    su.vc_kpi_target_pmf = GameState.SafeNum(picked.kpi_target_pmf, (picked.round_id == "series_a") and 82.0 or 50.0)
+    su.vc_kpi_deadline_year = math.floor(GameState.SafeNum(picked.kpi_deadline_year, math.floor(GameState.SafeNum(state.year, 2015)) + 2))
+    su.vc_kpi_checked = false
+    su.vc_kpi_breached = false
 
     GameState.AddMilestone(state, "vc_" .. picked.round_id, string.format("完成%s（%s）", picked.round_name or "融资", picked.investor_name))
     GameState.AdjustNpcRelation(state, "gu_mingchuan", 15, "签署 Term Sheet 推进公司扩张")
-    GameState.AddTimeline(state, string.format("与【%s】签署%s，%s 注入公司专户（出让 %.0f%% 股权）！", picked.investor_name, picked.round_name or "融资协议", picked.amount_text, picked.dilution), "startup")
+    GameState.AddTimeline(state, string.format("与【%s】签署%s，%s 注入公司专户（出让 %.0f%% 股权，对赌 %d年前 PMF≥%d%%）！", picked.investor_name, picked.round_name or "融资协议", picked.amount_text, picked.dilution, su.vc_kpi_deadline_year, math.floor(su.vc_kpi_target_pmf)), "startup")
     StartupService.RecalculateMetrics(state)
-    return true, string.format("签约成功！%s 已注入公司专户（稀释 %.0f%%）。", picked.amount_text, picked.dilution)
+    return true, string.format("签约成功！%s 已注入公司专户（稀释 %.0f%%，对赌 %d年前 PMF≥%d%%）。", picked.amount_text, picked.dilution, su.vc_kpi_deadline_year, math.floor(su.vc_kpi_target_pmf))
+end
+
+--- 检查融资对赌 KPI 考核（到期时由跨年或日结自动触发，未达标扣除公司现金并触发信用预警）
+---@param state table
+---@return table kpiOut { checked: boolean, passed: boolean, breached: boolean, penalty_cash: number, bankrupt_triggered: boolean, message: string|nil }
+function StartupService.CheckVcKpi(state)
+    local empty = { checked = false, passed = false, breached = false, penalty_cash = 0.0, bankrupt_triggered = false, message = nil }
+    if type(state) ~= "table" or type(state.startup) ~= "table" then
+        return empty
+    end
+    local su = state.startup
+    if (not su.active) or su.bankrupt_sealed or (not hasRaisedVc(su)) or su.vc_kpi_checked == true then
+        return empty
+    end
+    local deadline = math.floor(GameState.SafeNum(su.vc_kpi_deadline_year, 0))
+    local targetPmf = GameState.SafeNum(su.vc_kpi_target_pmf, 0.0)
+    local curYear = math.floor(GameState.SafeNum(state.year, 2015))
+    if deadline <= 0 or targetPmf <= 0.0 or curYear < deadline then
+        return empty
+    end
+
+    su.vc_kpi_checked = true
+    local curPmf = GameState.SafeNum(su.pmf, 0.0)
+    if curPmf >= targetPmf then
+        su.vc_kpi_breached = false
+        su.valuation_mult = math.min(2.2, GameState.SafeNum(su.valuation_mult, 1.0) + 0.10)
+        state.resources.reputation = GameState.Clamp(state.resources.reputation + 8.0, 0.0, 100.0)
+        local msg = string.format("融资对赌 KPI 达标（PMF %d%% ≥ %d%%）！投资人追加信任，声望 +8。", math.floor(curPmf + 0.5), math.floor(targetPmf + 0.5))
+        GameState.AddTimeline(state, msg, "startup")
+        StartupService.RecalculateMetrics(state)
+        return { checked = true, passed = true, breached = false, penalty_cash = 0.0, bankrupt_triggered = false, message = msg }
+    end
+
+    -- 未达标：触发对赌违约扣款与信用警报
+    su.vc_kpi_breached = true
+    local curCash = math.max(0.0, GameState.SafeNum(su.company_cash, 0.0))
+    local penaltyRatio = (su.has_personal_guarantee == true) and 0.25 or 0.15
+    local penalty = math.floor(curCash * penaltyRatio + 0.5)
+    if su.has_personal_guarantee == true and curCash > 0.0 then
+        penalty = math.min(curCash, math.max(penalty, 15000.0))
+    end
+    su.company_cash = math.max(0.0, curCash - penalty)
+    su.valuation_mult = math.max(0.60, GameState.SafeNum(su.valuation_mult, 1.0) - 0.20)
+    state.resources.reputation = GameState.Clamp(state.resources.reputation - 10.0, 0.0, 100.0)
+
+    local bankruptTriggered = false
+    if su.company_cash <= 0.5 and penalty > 0.0 then
+        local okBk = StartupService.TriggerBankruptcy(state, { reason = "未达成融资对赌 KPI 引发资金链断裂" })
+        bankruptTriggered = (okBk == true)
+    else
+        StartupService.RecalculateMetrics(state)
+    end
+
+    local msg = string.format(
+        "【对赌违约】%d年考核未达标（PMF %d%% < %d%%），扣除公司违约金 %s，声望 -10！",
+        deadline,
+        math.floor(curPmf + 0.5),
+        math.floor(targetPmf + 0.5),
+        GameState.FormatMoney(penalty)
+    )
+    GameState.AddTimeline(state, msg, "startup")
+    return {
+        checked = true,
+        passed = false,
+        breached = true,
+        penalty_cash = penalty + 0.0,
+        bankrupt_triggered = bankruptTriggered,
+        message = msg,
+    }
+end
+
+--- 获取融资对赌 KPI 状态摘要（供 UI 展示）
+---@param state table
+---@return string
+function StartupService.GetVcKpiSummary(state)
+    local su = state and state.startup
+    if type(su) ~= "table" or not hasRaisedVc(su) then
+        return ""
+    end
+    local deadline = math.floor(GameState.SafeNum(su.vc_kpi_deadline_year, 0))
+    local target = math.floor(GameState.SafeNum(su.vc_kpi_target_pmf, 0.0) + 0.5)
+    if deadline <= 0 or target <= 0 then
+        return ""
+    end
+    if su.vc_kpi_checked == true then
+        if su.vc_kpi_breached == true then
+            return string.format("对赌 KPI 未达标（%d年目标 PMF≥%d%% · 违约预警）", deadline, target)
+        end
+        return string.format("对赌 KPI 已达标（PMF≥%d%%）", target)
+    end
+    local curPmf = math.floor(GameState.SafeNum(su.pmf, 0.0) + 0.5)
+    return string.format("对赌 KPI：%d年前 PMF≥%d%%（当前 %d%%）", deadline, target, curPmf)
 end
 
 --- Phase 2：个人现金向公司专户紧急注资（消除现金跑道红警）
@@ -569,6 +1006,9 @@ function StartupService.WithdrawDividend(state, amount)
     local amt = math.floor(GameState.SafeNum(amount, 0.0))
     if not su.active or su.bankrupt_sealed then
         return false, "当前公司不可分红。"
+    end
+    if hasRaisedVc(su) then
+        return false, "已签署外部融资协议，融资款专款专用，不可直接分红提现。"
     end
     if su.mode ~= "bootstrap" then
         return false, "【融资扩张派】融资款专款专用，不可直接分红提现；自力更生现金流派方可分红。"
@@ -605,9 +1045,9 @@ function StartupService.TriggerBankruptcy(state, opts)
     local cfg = getStartupCfg()
     local bkCfg = (type(cfg.bankruptcy) == "table") and cfg.bankruptcy or {}
     local stallLoan = GameState.SafeNum(bkCfg.stall_loan, 3000.0)
-    local debtRatio = GameState.SafeNum(bkCfg.debt_ratio, 0.25)
-    local debtMin = GameState.SafeNum(bkCfg.debt_min, 120000.0)
-    local debtCap = GameState.SafeNum(bkCfg.debt_cap, 800000.0)
+    local debtRatio = GameState.SafeNum(bkCfg.debt_ratio, 0.35)
+    local debtMin = GameState.SafeNum(bkCfg.debt_min, 40000.0)
+    local debtCap = GameState.SafeNum(bkCfg.debt_cap, 250000.0)
 
     local hadGuarantee = (su.has_personal_guarantee == true)
     local debtAdded = 0.0
@@ -615,7 +1055,7 @@ function StartupService.TriggerBankruptcy(state, opts)
         if opts and type(opts.custom_debt) == "number" and opts.custom_debt >= 0 then
             debtAdded = math.floor(opts.custom_debt + 0.5) + 0.0
         else
-            local baseRef = math.max(GameState.SafeNum(su.total_vc_raised, 0.0), 480000.0)
+            local baseRef = math.max(GameState.SafeNum(su.total_vc_raised, 0.0), 120000.0)
             debtAdded = GameState.Clamp(math.floor(baseRef * debtRatio + 0.5), debtMin, debtCap)
         end
     end
@@ -624,12 +1064,14 @@ function StartupService.TriggerBankruptcy(state, opts)
     su.active = false
     su.runway_alert = false
     su.company_cash = 0.0
+    su.valuation = 0.0
     su.runway_days = 0.0
     su.bankrupt_count = math.floor(GameState.SafeNum(su.bankrupt_count, 0)) + 1
     b.office_bug_active = false
 
     db.was_bankrupt = true
     db.buff_demotion_strike = true
+    db.buff_demotion_days_left = StartupService.DEMOTION_BUFF_DAYS
     if debtAdded > 0.0 then
         db.personal_debt = GameState.SafeNum(db.personal_debt, 0.0) + debtAdded
         db.debt_initial = math.max(GameState.SafeNum(db.debt_initial, 0.0), db.personal_debt)
@@ -655,8 +1097,8 @@ function StartupService.TriggerBankruptcy(state, opts)
     end
 
     local summaryMsg = hadGuarantee
-        and string.format("孵化楼已查封！因连带担保背负 %s 债务，【降维打击】已激活（提速30%%/单价+20%%/进货9折），回夜市摆摊翻身吧！", GameState.FormatMoney(debtAdded))
-        or "孵化楼已查封！幸亏没签个人连带担保，零个人负债轻装清盘，【降维打击】已激活，回夜市再攒东山资金！"
+        and string.format("孵化楼已查封！因连带担保背负 %s 债务，【降维打击】已激活（限时%d天/还清即止：提速30%%/单价+20%%/进货9折），回夜市摆摊翻身吧！", GameState.FormatMoney(debtAdded), StartupService.DEMOTION_BUFF_DAYS)
+        or string.format("孵化楼已查封！幸亏没签个人连带担保，零个人负债轻装清盘，【降维打击】已激活（限时%d天），回夜市再攒东山资金！", StartupService.DEMOTION_BUFF_DAYS)
 
     return true, summaryMsg, {
         had_personal_guarantee = hadGuarantee,
@@ -696,6 +1138,8 @@ function StartupService.RepayDebt(state, amount)
     if db.personal_debt <= 0.5 then
         db.personal_debt = 0.0
         db.debt_cleared = true
+        db.buff_demotion_strike = false
+        db.buff_demotion_days_left = 0
         justCleared = true
         state.resources.reputation = GameState.Clamp(state.resources.reputation + 20.0, 0.0, 100.0)
         state.skills.courage = GameState.Clamp(state.skills.courage + 15.0, 0.0, 100.0)
@@ -759,8 +1203,16 @@ function StartupService.ReopenOffice(state)
     su.cac_discount = 0.0
     su.valuation_mult = 1.0
     su.total_vc_raised = 0.0
+    su.vc_kpi_target_pmf = 0.0
+    su.vc_kpi_deadline_year = 0
+    su.vc_kpi_checked = false
+    su.vc_kpi_breached = false
     su.company_cash = cost + 0.0
     su.team_size = math.max(2, su.team_size)
+    if state.debt_and_buffs then
+        state.debt_and_buffs.buff_demotion_strike = false
+        state.debt_and_buffs.buff_demotion_days_left = 0
+    end
     b.office_rented = true
     b.office_slots[1] = true
     b.office_bug_active = true
@@ -781,6 +1233,12 @@ function StartupService.CanPivotToOPC(state)
     if state.startup.pivoted_to_opc then
         return false, "当前已是 AI 一人公司 (OPC) 形态。"
     end
+    if state.startup.bankrupt_sealed then
+        return false, "孵化楼 101 已被查封，请先还清债务并撕掉封条重启，不可直接转型 OPC。"
+    end
+    if state.debt_and_buffs and GameState.SafeNum(state.debt_and_buffs.personal_debt, 0.0) > 0.5 then
+        return false, string.format("尚有未清偿个人连带债务 %s，需先还清债务方可转型 AI 一人公司 (OPC)。", GameState.FormatMoney(state.debt_and_buffs.personal_debt))
+    end
     return true, "可一键转型灵犀 AI 一人公司，大幅降低固定人力成本！"
 end
 
@@ -797,7 +1255,9 @@ function StartupService.PivotToOPC(state)
     su.route_id = "SU-11"
     su.company_name = "灵犀AI一人公司"
     su.industry_tag = "AI科技"
-    su.mode = "bootstrap"
+    if not hasRaisedVc(su) then
+        su.mode = "bootstrap"
+    end
     su.pivoted_to_opc = true
     su.team_size = 1
     su.has_personal_guarantee = false
@@ -845,8 +1305,10 @@ function StartupService.GetView(state)
         }
     end
 
+    local vcLocked = hasRaisedVc(su)
+    local canSwitchToBootstrap = (StartupService.CanSwitchMode(state, "bootstrap") == true)
     local safetyReserve = GameState.SafeNum(su.daily_burn, 300.0) * 3.0
-    local canWithdraw = su.active and (not su.bankrupt_sealed) and (su.mode == "bootstrap")
+    local canWithdraw = su.active and (not su.bankrupt_sealed) and (su.mode == "bootstrap") and (not vcLocked)
         and (GameState.SafeNum(su.company_cash, 0.0) >= 3000.0 + safetyReserve)
 
     return {
@@ -870,7 +1332,14 @@ function StartupService.GetView(state)
         equity_partner = su.equity_partner,
         equity_investor = su.equity_investor,
         vc_round = su.vc_round,
+        vc_locked = vcLocked,
+        can_switch_to_bootstrap = canSwitchToBootstrap,
         vc_investor_name = su.vc_investor_name or "",
+        vc_kpi_target_pmf = math.floor(GameState.SafeNum(su.vc_kpi_target_pmf, 0.0) + 0.5),
+        vc_kpi_deadline_year = math.floor(GameState.SafeNum(su.vc_kpi_deadline_year, 0)),
+        vc_kpi_checked = su.vc_kpi_checked == true,
+        vc_kpi_breached = su.vc_kpi_breached == true,
+        vc_kpi_summary = StartupService.GetVcKpiSummary(state),
         cac_discount = GameState.SafeNum(su.cac_discount, 0.0),
         has_personal_guarantee = su.has_personal_guarantee == true,
         pmf = math.floor(su.pmf + 0.5),
@@ -899,11 +1368,13 @@ function StartupService.GetView(state)
         debt_paid = db.debt_paid,
         debt_cleared = db.debt_cleared == true,
         buff_demotion_strike = db.buff_demotion_strike == true,
+        buff_demotion_days_left = math.floor(GameState.SafeNum(db.buff_demotion_days_left, 0)),
         can_reopen = canReopen,
         reopen_reason = reopenReason,
         can_withdraw_dividend = canWithdraw,
         has_xiaoman = StartupService.HasChenXiaoman(state),
         research_speed_mult = StartupService.GetResearchSpeedMult(state),
+        employee_panel = StartupService.GetEmployeePanel(state),
     }
 end
 

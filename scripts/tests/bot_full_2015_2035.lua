@@ -188,6 +188,15 @@ local function triggerMonumentTransition(b, stepId, targetYear, expectNextQuest,
 
     b.api_.ClickWidget("era_banner_btn_go")
     b:WaitFrames(6)
+    -- M5 跨年若排队弹出年度经营报告，完成年度小抉择并关闭
+    local postBannerSnap = b:Snap()
+    if postBannerSnap.modals.contextModal and postBannerSnap.modals.contextMode == "annual_report" then
+        local okAnnualChoice = b.api_.ClickWidget("annual_choice_opt_1")
+        if not okAnnualChoice then
+            b.api_.TriggerHudButton("close_modal")
+        end
+        b:WaitFrames(6)
+    end
 
     if expectNextQuest ~= nil then
         local after = b:Snap()
@@ -451,8 +460,10 @@ bot:Start(function(b)
     b:Check(post0202.modals.contextModal and post0202.modals.contextMode == "era_choice", "P4_2018_ERA_CHOICE_SHOWN",
         "2018 EraChoice modal appeared after MQ_02_02 (mode=" .. tostring(post0202.modals.contextMode) .. ")", true)
 
-    -- 选 3【携爆单数据约见顾明川】：+¥10,000，PMF+20%，公司+¥12,000
-    local okC1 = api.ClickWidget("era_choice_opt_3")
+    -- 选 3【携爆单数据约见顾明川】：+¥10,000，PMF+20%，公司+¥12,000（S2 两步确认：选中预览 -> 确认此路）
+    local okC1Sel = api.ClickWidget("era_choice_opt_3")
+    b:WaitFrames(2)
+    local okC1 = okC1Sel and api.ClickWidget("era_choice_btn_confirm")
     b:WaitFrames(5)
     local postC1 = b:Snap()
     b:Check(okC1 and postC1.eraChoices.era_2018_viral == "angel_pitch_fasttrack", "P4_2018_ERA_CHOICE_APPLIED",
@@ -519,8 +530,10 @@ bot:Start(function(b)
     b:Check(post0301.modals.contextModal and post0301.modals.contextMode == "era_choice", "P4_2020_ERA_CHOICE_SHOWN",
         "2020 EraChoice modal shown (mode=" .. tostring(post0301.modals.contextMode) .. ")", true)
 
-    -- 选 3【抄底盘下临街退租旺铺】：+¥18,000 + Lv3/Lv4 半价（Lv3 仅需 ¥9,000）
-    local okC2 = api.ClickWidget("era_choice_opt_3")
+    -- 选 3【抄底盘下临街退租旺铺】：+¥18,000 + Lv3/Lv4 半价（Lv3 仅需 ¥9,000）（S2 两步确认）
+    local okC2Sel = api.ClickWidget("era_choice_opt_3")
+    b:WaitFrames(2)
+    local okC2 = okC2Sel and api.ClickWidget("era_choice_btn_confirm")
     b:WaitFrames(5)
     b:Check(okC2 and b:Snap().eraChoices.era_2020_resilience == "bottom_fish_shop", "P4_2020_ERA_CHOICE_APPLIED",
         "Applied 2020 bottom_fish_shop cash=" .. tostring(b:Snap().cash), true)
@@ -577,8 +590,10 @@ bot:Start(function(b)
     b:Check(post0401.modals.contextModal and post0401.modals.contextMode == "era_choice", "P4_2023_ERA_CHOICE_SHOWN",
         "2023 EraChoice modal shown (mode=" .. tostring(post0401.modals.contextMode) .. ")", true)
 
-    -- 选 2【AI 智能排班 x 实体旗舰店】：+¥38,000 冲刺 Lv4 半价实体小店 (¥40,000)！
-    local okC3 = api.ClickWidget("era_choice_opt_2")
+    -- 选 2【AI 智能排班 x 实体旗舰店】：+¥38,000 冲刺 Lv4 半价实体小店 (¥40,000)！（S2 两步确认）
+    local okC3Sel = api.ClickWidget("era_choice_opt_2")
+    b:WaitFrames(2)
+    local okC3 = okC3Sel and api.ClickWidget("era_choice_btn_confirm")
     b:WaitFrames(5)
     b:Check(okC3 and b:Snap().eraChoices.era_2023_ai_wave == "ai_plus_flagship", "P4_2023_ERA_CHOICE_APPLIED",
         "Applied 2023 ai_plus_flagship cash=" .. tostring(b:Snap().cash), true)
@@ -633,7 +648,9 @@ bot:Start(function(b)
     b:Check(post0501.modals.contextModal and post0501.modals.contextMode == "era_choice", "P4_2030_ERA_CHOICE_SHOWN",
         "2030 EraChoice modal shown (mode=" .. tostring(post0501.modals.contextMode) .. ")", true)
 
-    local okC4 = api.ClickWidget("era_choice_opt_1")
+    local okC4Sel = api.ClickWidget("era_choice_opt_1")
+    b:WaitFrames(2)
+    local okC4 = okC4Sel and api.ClickWidget("era_choice_btn_confirm")
     b:WaitFrames(5)
     b:Check(okC4 and b:Snap().eraChoices.era_2030_letter == "toast_original_heart", "P4_2030_ERA_CHOICE_APPLIED",
         "Applied 2030 toast_original_heart", true)

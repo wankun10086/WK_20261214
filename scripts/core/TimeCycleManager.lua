@@ -2,6 +2,7 @@
 --- 纯 Lua 5.4，零 3D/UI 引擎依赖
 local GameState = require("core.GameState")
 local StartupService = require("core.StartupService")
+local LifeDimensionService = require("core.LifeDimensionService")
 
 ---@class TimeCycleManager
 local TimeCycleManager = {}
@@ -171,10 +172,14 @@ function TimeCycleManager.FinishDay(state, opts)
 
     local finishedDay = math.floor(GameState.SafeNum(w.day, 1))
     local eraMult = GameState.GetDaySettlementMult(state.year)
+    local dayElapsed = math.max(0.0, GameState.SafeNum(w.day_elapsed_sec, 0.0))
+    local dayDuration = math.max(1.0, TimeCycleManager.SECONDS_PER_DAY)
+    local dayRatio = math.min(1.0, dayElapsed / dayDuration)
 
-    -- 1. 现场摆摊净利与年代经营折算（按当日实际出餐 COGS 核算，囤货不惩罚；现场销售额已实时入账，此处发放 (eraMult - 1) 折算差额）
+    -- 1. 现场摆摊净利与年代经营折算（按当日实际出餐 COGS 核算，囤货不惩罚；堂食被动收入已实时单算不混入此处）
     local onsiteSales = math.floor(GameState.SafeNum(b.stall_today_sales, 0))
     local onsiteRevenue = GameState.SafeNum(b.stall_today_revenue, 0.0)
+    local onsitePassive = GameState.SafeNum(b.stall_today_passive, 0.0)
     local onsiteCost = GameState.SafeNum(b.stall_today_cost, 0.0)
     local onsiteCogs = GameState.SafeNum(b.stall_today_cogs, 0.0)
     if onsiteSales > 0 and onsiteCogs <= 0.0 then
@@ -184,18 +189,20 @@ function TimeCycleManager.FinishDay(state, opts)
     local onsiteNet = math.max(0.0, onsiteRevenue - onsiteCogs)
     local eraBonus = math.floor(onsiteNet * math.max(0.0, eraMult - 1.0) + 0.5)
 
-    -- 2. 自动帮工与高阶摊位日结稳定收益（0 库存且当日帮工未出餐时不凭空发放 ¥180 固定奖金）
+    -- 2. 自动帮工与高阶摊位日结稳定收益（支持多帮工，按当日真实经过时长比例折算，杜绝 30s 跳天 5 倍刷钱）
     local helperBonus = 0.0
-    if b.has_parttime_helper and b.stall_level >= 2 then
+    local helperCount = math.floor(GameState.SafeNum(b.helper_count, b.has_parttime_helper and 1 or 0))
+    if helperCount >= 1 and b.stall_level >= 2 then
         local helperServed = math.floor(GameState.SafeNum(b.helper_served_today, 0))
         local stockLeft = math.floor(GameState.SafeNum(b.stall_stock, 0))
         if stockLeft > 0 or helperServed > 0 then
             local lvScale = (b.stall_level >= 4) and 4.0 or ((b.stall_level >= 3) and 2.2 or 1.0)
-            helperBonus = math.floor((180.0 + helperServed * 20.0) * lvScale * (eraMult / 6.0) + 0.5)
+            local helperMult = 1.0 + 0.65 * math.max(0, helperCount - 1)
+            helperBonus = math.floor((180.0 + helperServed * 20.0) * lvScale * helperMult * (eraMult / 6.0) * dayRatio + 0.5)
         end
     end
 
-    -- 3. 创业办公室日结净流（陈小满 1.35x 研发提速；公司余额归零触发破产查封与夜市重来）
+    -- 3. 创业办公室日结净流（唯一入账口，按当日真实经过时长比例折算；公司余额归零触发破产查封与夜市重来）
     local officeNet = 0.0
     local bankruptTriggered = false
     local bankruptDetail = nil
@@ -216,8 +223,11 @@ function TimeCycleManager.FinishDay(state, opts)
         if StartupService.HasChenXiaoman(state) then
             passiveRev = passiveRev * 1.35
         end
+        if type(StartupService.GetOfficeIncomeMult) == "function" then
+            passiveRev = passiveRev * StartupService.GetOfficeIncomeMult(state)
+        end
         local dailyBurn = GameState.SafeNum(su.daily_burn, 300.0)
-        officeNet = math.floor((passiveRev - dailyBurn) + 0.5)
+        officeNet = math.floor((passiveRev - dailyBurn) * dayRatio + 0.5)
         local nextCompanyCash = GameState.SafeNum(su.company_cash, 0.0) + officeNet
         if nextCompanyCash <= 0.0 and officeNet < 0.0 then
             su.company_cash = 0.0
@@ -228,6 +238,12 @@ function TimeCycleManager.FinishDay(state, opts)
             su.company_cash = math.max(0.0, nextCompanyCash)
             StartupService.RecalculateMetrics(state)
         end
+    end
+
+    -- 3b. 检查融资对赌 KPI 考核（到期时触发达标加分或违约罚金）
+    local vcKpiResult = StartupService.CheckVcKpi(state)
+    if vcKpiResult and vcKpiResult.bankrupt_triggered then
+        bankruptTriggered = true
     end
 
     -- 4. 入账个人现金（若背负创业连带担保债，按日结 40% 自动还债并保留 60% 现金）
@@ -245,11 +261,25 @@ function TimeCycleManager.FinishDay(state, opts)
             if db.personal_debt <= 0.5 then
                 db.personal_debt = 0.0
                 db.debt_cleared = true
+                db.buff_demotion_strike = false
+                db.buff_demotion_days_left = 0
                 debtJustCleared = true
                 state.resources.reputation = GameState.Clamp(state.resources.reputation + 20.0, 0.0, 100.0)
                 state.skills.courage = GameState.Clamp(state.skills.courage + 15.0, 0.0, 100.0)
                 GameState.AddMilestone(state, "debt_cleared_comeback", "夜市日结清偿全部创业债！")
             end
+        end
+    end
+    -- 4b. 【降维打击】限时递减（本次日结新触发破产的当日不扣减；还清债务或天数归零自动失效）
+    local demotionExpired = false
+    if db ~= nil and db.buff_demotion_strike == true and not bankruptTriggered then
+        local daysLeft = math.floor(GameState.SafeNum(db.buff_demotion_days_left, 0)) - 1
+        if daysLeft <= 0 then
+            db.buff_demotion_days_left = 0
+            db.buff_demotion_strike = false
+            demotionExpired = true
+        else
+            db.buff_demotion_days_left = daysLeft
         end
     end
     state.resources.cash = state.resources.cash + settlementCashGain
@@ -272,7 +302,10 @@ function TimeCycleManager.FinishDay(state, opts)
         )
     end
 
-    -- 6. 统计采样、回满体力、推进至次日
+    -- 6. L2 人生维度日结（房贷日供 + 过劳健康与住院判定）
+    local lifeTick = LifeDimensionService.TickDailyLife(state)
+
+    -- 7. 统计采样、回满体力、推进至次日
     state.stats.days_completed = state.stats.days_completed + 1
     state.stats.mood_weighted_sum = state.stats.mood_weighted_sum + state.resources.mood
     state.stats.mood_weight_total = state.stats.mood_weight_total + 1.0
@@ -289,9 +322,18 @@ function TimeCycleManager.FinishDay(state, opts)
     w.day_elapsed_sec = 0.0
     w.weather = "clear"
 
+    -- M8：切至新一天时安全刷新当日 3 条日常任务（按 day 幂等）
+    pcall(function()
+        local QuestManager = require("core.QuestManager")
+        if type(QuestManager) == "table" and type(QuestManager.ResetDailyQuests) == "function" then
+            QuestManager.ResetDailyQuests(state, w.day)
+        end
+    end)
+
     -- 重置当日摆摊流水
     b.stall_today_sales = 0
     b.stall_today_revenue = 0.0
+    b.stall_today_passive = 0.0
     b.stall_today_cost = 0.0
     b.stall_today_cogs = 0.0
     b.helper_served_today = 0
@@ -309,6 +351,9 @@ function TimeCycleManager.FinishDay(state, opts)
         ),
         string.format("年代经营折算 (%d倍)：%s", math.floor(eraMult + 0.5), GameState.FormatMoney(eraBonus, { with_sign = true })),
     }
+    if onsitePassive > 0.5 then
+        table.insert(summaryLines, string.format("堂食自动入账（已实时结算）：%s", GameState.FormatMoney(onsitePassive, { with_sign = true })))
+    end
     if helperBonus > 0 then
         table.insert(summaryLines, string.format("3D 帮工自动出餐收益：%s", GameState.FormatMoney(helperBonus, { with_sign = true })))
     end
@@ -331,12 +376,29 @@ function TimeCycleManager.FinishDay(state, opts)
         end
     end
 
+    if vcKpiResult and vcKpiResult.checked and type(vcKpiResult.message) == "string" then
+        table.insert(summaryLines, vcKpiResult.message)
+    end
+    if lifeTick and type(lifeTick.notes) == "table" then
+        for i = 1, #lifeTick.notes do
+            table.insert(summaryLines, lifeTick.notes[i])
+        end
+    end
+    if demotionExpired then
+        table.insert(summaryLines, "【降维打击】3天限时红利已到期失效。")
+    end
+
     return {
         day = finishedDay,
         next_day = w.day,
         year = state.year,
+        day_ratio = dayRatio,
+        vc_kpi_result = vcKpiResult,
+        life_tick = lifeTick,
+        life_note = (lifeTick and type(lifeTick.notes) == "table" and #lifeTick.notes > 0) and table.concat(lifeTick.notes, "；") or nil,
         onsite_sales = onsiteSales,
         onsite_revenue = math.floor(onsiteRevenue + 0.5),
+        onsite_passive = math.floor(onsitePassive + 0.5),
         onsite_cost = math.floor(onsiteCost + 0.5),
         onsite_cogs = math.floor(onsiteCogs + 0.5),
         onsite_net = math.floor(onsiteNet + 0.5),
@@ -409,6 +471,73 @@ function TimeCycleManager.AdvanceEra(state, targetYear)
     GameState.AddMilestone(state, string.format("era_%d", nextYear), string.format("迈入 %d 年新纪元", nextYear))
     GameState.AddTimeline(state, string.format("街区跨年变身：%d -> %d，%s", fromYear, nextYear, yd.era_screen_title or ""), "era")
 
+    local vcKpiResult = StartupService.CheckVcKpi(state)
+    if state.startup and state.startup.active then
+        StartupService.RecalculateMetrics(state)
+    end
+
+    -- M7：跨年时若当年遗憾尚未弥补，真实累计 regret_points（使 2030「无憾+15」真正生效）
+    local regret = state.profile and state.profile.regret
+    local regretDone = (type(regret) == "table" and regret.fulfilled == true)
+    if (not regretDone) and type(regret) == "table" and type(regret.id) == "string" then
+        if state.quests and state.quests.states and state.quests.states[regret.id] == "COMPLETED" then
+            regretDone = true
+        end
+    end
+    local skippedYears = math.max(1, nextYear - fromYear)
+    if not regretDone and nextYear > fromYear and state.stats ~= nil then
+        local deltaRegret = (skippedYears >= 4) and 10.0 or 6.0
+        state.stats.regret_points = GameState.Clamp(
+            GameState.SafeNum(state.stats.regret_points, 0.0) + deltaRegret,
+            0.0,
+            100.0
+        )
+    end
+
+    -- M5：生成跨年区间年度经营报告并存档至 state.annual_reports
+    local eraData = GameState.GetEraData()
+    local milestoneMeta = (eraData and type(eraData.getEraMilestoneMeta) == "function")
+        and eraData.getEraMilestoneMeta(nextYear) or nil
+    local kpiCfg = milestoneMeta and milestoneMeta.kpi or nil
+    local netWorth = GameState.GetNetWorth(state)
+    local stallLv = math.floor(GameState.SafeNum(state.buildings and state.buildings.stall_level, 0))
+    local rep = GameState.SafeNum(state.resources and state.resources.reputation, 0.0)
+    local hasSlot4 = state.buildings and state.buildings.office_slots and state.buildings.office_slots[4] == true
+    local kpiPassed = true
+    local kpiSummary = "稳步迈入新纪元"
+    if type(kpiCfg) == "table" then
+        local okNet = (kpiCfg.min_net_worth ~= nil) and (netWorth >= kpiCfg.min_net_worth)
+        local okStall = (kpiCfg.min_stall_level ~= nil) and (stallLv >= kpiCfg.min_stall_level)
+        local okRep = (kpiCfg.min_rep ~= nil) and (rep >= kpiCfg.min_rep)
+        local okSlot4 = (kpiCfg.require_slot4 == true) and hasSlot4
+        kpiPassed = okNet or okStall or okRep or okSlot4
+        kpiSummary = string.format(
+            "%s（%s）",
+            kpiCfg.label or "时代阶段目标",
+            kpiPassed and "已达标" or "仍需加油"
+        )
+    end
+
+    local midMult = GameState.GetDaySettlementMult(math.floor((fromYear + nextYear) * 0.5))
+    local baseScale = math.max(1, stallLv) * 420.0 + ((state.startup and state.startup.active) and 680.0 or 0.0)
+    local estRevenue = math.floor(baseScale * (midMult / 6.0) * skippedYears + 0.5)
+    local annualReport = {
+        from_year = fromYear,
+        to_year = nextYear,
+        skipped_years = skippedYears,
+        est_revenue = estRevenue,
+        est_revenue_text = GameState.FormatMoney(estRevenue),
+        kpi_passed = kpiPassed,
+        kpi_summary = kpiSummary,
+        headline = yd.headline or "",
+        small_choice = milestoneMeta and milestoneMeta.annual_choice or nil,
+        small_choice_picked = nil,
+    }
+    if type(state.annual_reports) ~= "table" then
+        state.annual_reports = {}
+    end
+    table.insert(state.annual_reports, annualReport)
+
     return {
         ok = true,
         from_year = fromYear,
@@ -418,6 +547,8 @@ function TimeCycleManager.AdvanceEra(state, targetYear)
         screen_color = yd.era_screen_color or "#FF9F43",
         headline = yd.headline or "",
         is_near_future = yd.is_near_future == true,
+        vc_kpi_result = vcKpiResult,
+        annual_report = annualReport,
     }
 end
 

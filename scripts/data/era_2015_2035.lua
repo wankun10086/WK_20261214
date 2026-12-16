@@ -1317,4 +1317,126 @@ function M.getMVc(year, tag)
     return yd.m_vc or 1.0
 end
 
+-- 跨年节点（空年区间）年度经营 KPI 与年度小抉择配置（供 TimeCycleManager.AdvanceEra 与 EraChoiceService 使用）
+M.era_milestones_meta = {
+    [2018] = {
+        kpi = { label = "净资产 ≥ ¥15,000 或摊位达 Lv2", min_net_worth = 15000, min_stall_level = 2 },
+        annual_choice = {
+            prompt = "2015–2018 移动支付与直播浪潮交汇，这三年攒下的精力打算重点投入哪一端？",
+            options = {
+                {
+                    id = "ac_2018_reinvest",
+                    title = "加码设备与口碑研发",
+                    desc = "蓝图 +2，声望 +6，商业 +3",
+                    effects = { blueprint = 2, rep = 6, skill = { biz = 3 } },
+                    notice = "三年口碑深耕见效！蓝图 +2，声望 +6，商业 +3！",
+                },
+                {
+                    id = "ac_2018_care_family",
+                    title = "带家人体检聚餐蓄力",
+                    desc = "健康 +8，心态 +8，声望 +2",
+                    effects = { health = 8, mood = 8, rep = 2 },
+                    notice = "陪家人好好休整了一番！健康 +8，心态 +8！",
+                },
+            },
+        },
+    },
+    [2020] = {
+        kpi = { label = "净资产 ≥ ¥35,000 或声望 ≥ 45", min_net_worth = 35000, min_rep = 45 },
+        annual_choice = {
+            prompt = "2018–2020 短视频风口转入存量深耕，面对即将到来的波动周期如何布防？",
+            options = {
+                {
+                    id = "ac_2020_cash_reserve",
+                    title = "压缩开支厚植现金垫",
+                    desc = "个人现金 +¥4,500，商业 +3",
+                    effects = { cash = 4500, skill = { biz = 3 } },
+                    notice = "稳健留出应急现金垫！个人现金 +¥4,500，商业 +3！",
+                },
+                {
+                    id = "ac_2020_blueprint_rd",
+                    title = "沉淀配方与数字化流程",
+                    desc = "蓝图 +3，技术 +4，声望 +5",
+                    effects = { blueprint = 3, skill = { tech = 4 }, rep = 5 },
+                    notice = "数字化流程沉淀完成！蓝图 +3，技术 +4，声望 +5！",
+                },
+            },
+        },
+    },
+    [2023] = {
+        kpi = { label = "净资产 ≥ ¥70,000 或摊位达 Lv3", min_net_worth = 70000, min_stall_level = 3 },
+        annual_choice = {
+            prompt = "2020–2023 熬过三年韧性考验，AI 算力平权近在眼前，准备如何迎战？",
+            options = {
+                {
+                    id = "ac_2023_ai_study",
+                    title = "报班精研 AI 工具链",
+                    desc = "蓝图 +3，技术 +6，PMF +8",
+                    effects = { blueprint = 3, skill = { tech = 6 }, pmf = 8 },
+                    notice = "抢先跑通 AI 工具链！蓝图 +3，技术 +6，PMF +8！",
+                },
+                {
+                    id = "ac_2023_store_reserve",
+                    title = "预留实体店装修储备金",
+                    desc = "个人现金 +¥8,000，心态 +6",
+                    effects = { cash = 8000, mood = 6 },
+                    notice = "备足实体升级储备金！个人现金 +¥8,000，心态 +6！",
+                },
+            },
+        },
+    },
+    [2030] = {
+        kpi = { label = "净资产 ≥ ¥120,000 或建成 Lv4/槽4", min_net_worth = 120000, min_stall_level = 4, require_slot4 = true },
+        annual_choice = {
+            prompt = "2023–2030 七年飞驰，街区已步入近未来智慧时代，这七年最想给自己留下一份什么？",
+            options = {
+                {
+                    id = "ac_2030_health_balance",
+                    title = "慢下来跑半马陪老友",
+                    desc = "健康 +12，心态 +12，苏念好感 +8",
+                    effects = { health = 12, mood = 12, npc_affinity = { su_nian = 8 } },
+                    notice = "找回生活与事业的节奏！健康 +12，心态 +12，苏念 +8！",
+                },
+                {
+                    id = "ac_2030_brand_dividend",
+                    title = "兑现七年品牌复利分红",
+                    desc = "个人现金 +¥15,000，蓝图 +3，声望 +8",
+                    effects = { cash = 15000, blueprint = 3, rep = 8 },
+                    notice = "七年品牌复利兑现！个人现金 +¥15,000，蓝图 +3，声望 +8！",
+                },
+            },
+        },
+    },
+    [2035] = {
+        kpi = { label = "净资产 ≥ ¥180,000 或声望 ≥ 70", min_net_worth = 180000, min_rep = 70 },
+        annual_choice = {
+            prompt = "2030–2035 毕业二十周年将至，回望这一路跌宕起伏，最后一次把筹码押在哪里？",
+            options = {
+                {
+                    id = "ac_2035_legacy",
+                    title = "为南门街区留下纪念基金",
+                    desc = "声望 +15，心态 +10，勇气 +6",
+                    effects = { rep = 15, mood = 10, skill = { courage = 6 } },
+                    notice = "南门纪念基金留名街区！声望 +15，心态 +10，勇气 +6！",
+                },
+                {
+                    id = "ac_2035_harvest",
+                    title = "稳健收官清点二十年成果",
+                    desc = "个人现金 +¥20,000，健康 +8",
+                    effects = { cash = 20000, health = 8 },
+                    notice = "二十年成果稳健落袋！个人现金 +¥20,000，健康 +8！",
+                },
+            },
+        },
+    },
+}
+
+--- 获取指定跨年目标年份的 KPI 与年度小抉择元数据
+---@param year integer
+---@return table|nil
+function M.getEraMilestoneMeta(year)
+    local y = math.floor(tonumber(year) or M.START_YEAR)
+    return M.era_milestones_meta[y]
+end
+
 return M

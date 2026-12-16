@@ -1,6 +1,25 @@
 --- 3D 实时夜市摆摊核心服务：补货三档、单份实时点单抽取、扣库存算毛利与翻面暴击、收钱箱堆高、防雨棚、Lv1->Lv4 升级与兼职 3D 帮工自动结算
 --- 纯 Lua 5.4，零 3D/UI 引擎依赖，金额统一半角 ¥/元
 local GameState = require("core.GameState")
+local Economy = require("core.Economy")
+local BlueprintTreeService = require("core.BlueprintTreeService")
+local LifeDimensionService = require("core.LifeDimensionService")
+
+---@param state table|nil
+---@param key string
+---@return number
+local function getEraBranchBonus(state, key)
+    if type(state) ~= "table" or type(state.era_branches) ~= "table" then
+        return 0.0
+    end
+    local sum = 0.0
+    for _, b in pairs(state.era_branches) do
+        if type(b) == "table" and type(b.bonuses) == "table" and type(b.bonuses[key]) == "number" then
+            sum = sum + b.bonuses[key]
+        end
+    end
+    return sum
+end
 
 ---@class StallService
 local StallService = {}
@@ -55,17 +74,20 @@ function StallService.GetSupplyPacks(state)
     local src = (type(cfg.supply_packs) == "table" and #cfg.supply_packs > 0) and cfg.supply_packs or FALLBACK_SUPPLY_PACKS
     local cash = state and GameState.SafeNum(state.resources.cash, 0.0) or 0.0
     local hasDemotionBuff = (state ~= nil and state.debt_and_buffs ~= nil and state.debt_and_buffs.buff_demotion_strike == true)
+    local bpDiscount = BlueprintTreeService.GetBonus(state, "stock_discount")
+    local branchDiscount = getEraBranchBonus(state, "stock_discount_add")
+    local totalDiscount = GameState.Clamp((hasDemotionBuff and 0.10 or 0.0) + bpDiscount + branchDiscount, 0.0, 0.35)
     local list = {}
     for i = 1, #src do
         local p = src[i]
-        local finalCost = hasDemotionBuff and math.floor(p.cost * 0.90 + 0.5) or p.cost
-        local label = hasDemotionBuff
-            and string.format("%d份 ¥%d(9折)", math.floor(p.qty), math.floor(finalCost))
+        local finalCost = (totalDiscount > 0.001) and math.max(1, math.floor(p.cost * (1.0 - totalDiscount) + 0.5)) or p.cost
+        local discLabel = (totalDiscount > 0.001)
+            and string.format("%d份 ¥%d(%.1f折)", math.floor(p.qty), math.floor(finalCost), (1.0 - totalDiscount) * 10.0)
             or (p.short_label or string.format("%d份 ¥%d", math.floor(p.qty), math.floor(finalCost)))
         table.insert(list, {
             id = p.id,
             name = p.name,
-            short_label = label,
+            short_label = discLabel,
             qty = math.floor(p.qty),
             cost = finalCost + 0.0,
             cost_text = GameState.FormatMoney(finalCost),
@@ -402,6 +424,10 @@ function StallService.ServeOrder(state, order, opts)
     if state.stall.has_viral_buff then
         basePrice = math.floor(basePrice * 1.15 + 0.5)
     end
+    local bpPriceAdd = BlueprintTreeService.GetBonus(state, "stall_price_mult") + getEraBranchBonus(state, "stall_price_mult_add")
+    if bpPriceAdd > 0.001 then
+        basePrice = math.floor(basePrice * (1.0 + bpPriceAdd) + 0.5)
+    end
 
     local isCrit = (opts.is_crit == true)
     local critBonus = isCrit and math.max(2, math.floor(basePrice * critRate + 0.5)) or 0
@@ -428,6 +454,7 @@ function StallService.ServeOrder(state, order, opts)
                 streakLabel = string.format("%d连爆香", curStreak)
             end
             if streakRate > 0.0 then
+                streakRate = streakRate + BlueprintTreeService.GetBonus(state, "combo_bonus")
                 streakBonus = math.max(1, math.floor(basePrice * streakRate + 0.5))
             end
             if curStreak >= 3 then
@@ -496,12 +523,51 @@ function StallService.ServeOrder(state, order, opts)
     }
 end
 
+---@param b table|nil
+---@return integer
+local function getHelperCount(b)
+    if type(b) ~= "table" then
+        return 0
+    end
+    local cnt = math.floor(GameState.SafeNum(b.helper_count, 0))
+    if cnt <= 0 and b.has_parttime_helper == true then
+        cnt = 1
+        b.helper_count = 1
+    end
+    return math.max(0, cnt)
+end
+
+--- 获取当前摊位等级允许雇佣的最大帮工人数（Lv1=0, Lv2=1, Lv3=2, Lv4=2）
+---@param state table
+---@return integer
+function StallService.GetMaxHelpers(state)
+    local lv = math.floor(GameState.SafeNum(state and state.buildings and state.buildings.stall_level, 0))
+    if lv < 1 then
+        return 0
+    end
+    local cfg = getLevelCfg(lv)
+    return math.max(0, math.floor(GameState.SafeNum(cfg and cfg.max_helpers, (lv >= 3) and 2 or ((lv >= 2) and 1 or 0))))
+end
+
+--- 获取雇佣第 N 名兼职帮工的当前年代价格
+---@param state table
+---@param nextHelperIdx? integer
+---@return number
+function StallService.GetHelperCost(state, nextHelperIdx)
+    local cfg = getStallCfg()
+    local baseFirst = GameState.SafeNum(cfg.parttime_helper_cost, 1200.0)
+    local idx = nextHelperIdx and math.floor(nextHelperIdx) or (getHelperCount(state and state.buildings) + 1)
+    local baseCost = (idx >= 2) and (baseFirst * 2.0) or baseFirst
+    return Economy.Scale(baseCost, state and state.year or 2015, "cost")
+end
+
 ---@param state table
 ---@param nextLv integer
 ---@param cfg table
 ---@return number
 local function getEffectiveUpgradeCost(state, nextLv, cfg)
-    local baseCost = GameState.SafeNum(cfg and cfg.cost, 4500.0)
+    local rawBase = GameState.SafeNum(cfg and cfg.cost, 4500.0)
+    local baseCost = Economy.Scale(rawBase, state and state.year or 2015, "cost")
     if nextLv >= 3 and state ~= nil and type(state.stall) == "table" then
         local disc = GameState.Clamp(GameState.SafeNum(state.stall.lv3_lv4_discount, 0.0), 0.0, 0.80)
         if disc > 0.0 then
@@ -574,28 +640,29 @@ function StallService.UpgradeStall(state, targetLevel)
     return true, string.format("升级成功！已原地建成【%s】！", cfg.name), nextLv
 end
 
---- 检查能否雇佣兼职 3D 学弟帮工（需 Lv2 及以上、费用 ¥1,200）
+--- 检查能否雇佣兼职 3D 学弟帮工（支持多帮工：Lv2 上限 1 人，Lv3/Lv4 上限 2 人）
 ---@param state table
 ---@return boolean ok, string reason, number cost
 function StallService.CanHireParttimeHelper(state)
-    local cfg = getStallCfg()
-    local cost = GameState.SafeNum(cfg.parttime_helper_cost, 1200.0)
+    local curCount = getHelperCount(state.buildings)
+    local maxHelpers = StallService.GetMaxHelpers(state)
+    local cost = StallService.GetHelperCost(state, curCount + 1)
     if not isUpgradeLv2QuestUnlocked(state) then
         return false, "需先完成首夜阵雨考验并进入 MQ_07 后才可雇佣帮工。", cost
     end
     if state.buildings.stall_level < 2 then
         return false, "需先升级至 Lv2 霓虹防雨棚摊才能雇佣帮工。", cost
     end
-    if state.buildings.has_parttime_helper then
-        return false, "已雇佣兼职 3D 学弟帮工，正在摊位自动工作。", cost
+    if curCount >= maxHelpers then
+        return false, string.format("当前摊位帮工已满（%d/%d），升级更高档摊位可扩充帮工位。", curCount, maxHelpers), cost
     end
     if state.resources.cash < cost then
-        return false, string.format("雇佣兼职帮工需要 %s，当前现金不足。", GameState.FormatMoney(cost)), cost
+        return false, string.format("雇佣第 %d 名兼职帮工需要 %s，当前现金不足。", curCount + 1, GameState.FormatMoney(cost)), cost
     end
-    return true, string.format("可花费 %s 雇佣兼职 3D 学弟自动烤冷面！", GameState.FormatMoney(cost)), cost
+    return true, string.format("可花费 %s 雇佣第 %d 名兼职 3D 学弟自动烤冷面！", GameState.FormatMoney(cost), curCount + 1), cost
 end
 
---- 执行雇佣兼职 3D 学弟帮工（-¥1,200）
+--- 执行雇佣兼职 3D 学弟帮工（支持多帮工，双向同步 helper_count 与 has_parttime_helper）
 ---@param state table
 ---@return boolean ok, string msg
 function StallService.HireParttimeHelper(state)
@@ -603,21 +670,31 @@ function StallService.HireParttimeHelper(state)
     if not canHire then
         return false, reason
     end
+    local nextCount = getHelperCount(state.buildings) + 1
     state.resources.cash = state.resources.cash - cost
+    state.buildings.helper_count = nextCount
     state.buildings.has_parttime_helper = true
     state.buildings.helper_timer = 0.0
-    GameState.UnlockProp(state, "Stall_Helper_01")
-    GameState.AddTimeline(state, string.format("花费 %s 雇佣兼职学弟帮工，副铁板位开始自动出餐！", GameState.FormatMoney(cost)), "stall")
+    GameState.UnlockProp(state, nextCount >= 2 and "Stall_Helper_02" or "Stall_Helper_01")
+    GameState.AddTimeline(state, string.format("花费 %s 雇佣第 %d 名兼职学弟帮工，铁板位自动出餐提速！", GameState.FormatMoney(cost), nextCount), "stall")
+    if nextCount >= 2 then
+        return true, string.format("雇佣成功！第 %d 名兼职帮工上岗，双帮工协同出餐效率大幅提升！", nextCount)
+    end
     return true, "雇佣成功！3D 学弟已站上副铁板位，每 4 秒自动出餐赚钱！"
 end
 
---- 驱动 3D 帮工自动出餐计时器（每 4.0s / Lv3+ 2.5s 自动服务 1 位顾客）
+-- 兼容多帮工统一别名
+StallService.CanHireHelper = StallService.CanHireParttimeHelper
+StallService.HireHelper = StallService.HireParttimeHelper
+
+--- 驱动 3D 帮工自动出餐计时器（Lv2 4.0s / Lv3 2.5s / Lv4 2.0s，第 2 名帮工提供 1.75x 协同提速）
 ---@param state table
 ---@param dt number
 ---@return table tickOut { served: boolean, out_of_stock: boolean, result: table|nil }
 function StallService.TickHelper(state, dt)
     local b = state.buildings
-    if not b.has_parttime_helper or b.stall_level < 2 then
+    local helperCount = getHelperCount(b)
+    if helperCount < 1 or b.stall_level < 2 then
         return { served = false, out_of_stock = false, result = nil }
     end
     local step = GameState.SafeNum(dt, 0.0)
@@ -626,7 +703,8 @@ function StallService.TickHelper(state, dt)
     end
     local cfg = getLevelCfg(b.stall_level)
     local interval = math.max(1.5, GameState.SafeNum(cfg.helper_interval, 4.0))
-    b.helper_timer = GameState.SafeNum(b.helper_timer, 0.0) + step
+    local speedMult = 1.0 + 0.75 * math.max(0, helperCount - 1)
+    b.helper_timer = GameState.SafeNum(b.helper_timer, 0.0) + step * speedMult
     if b.helper_timer < interval then
         return { served = false, out_of_stock = false, result = nil }
     end
@@ -671,10 +749,13 @@ function StallService.TickPassiveIncome(state, dt)
     b.stall_passive_timer = b.stall_passive_timer - 5.0
 
     local mult = GameState.GetEraMultiplier(state.year, "餐饮")
-    local gain = math.max(1, math.floor(basePer5s * mult + 0.5))
+    local passiveBonusMult = 1.0 + getEraBranchBonus(state, "stall_passive_mult_add") + BlueprintTreeService.GetBonus(state, "stall_price_mult")
+    local gain = math.max(1, math.floor(basePer5s * mult * passiveBonusMult + 0.5))
     state.resources.cash = state.resources.cash + gain
-    b.stall_today_revenue = GameState.SafeNum(b.stall_today_revenue, 0.0) + gain
+    -- 堂食被动收入单独记入 stall_today_passive，不混入 stall_today_revenue，避免日结再乘 (年代倍率 - 1) 双算
+    b.stall_today_passive = GameState.SafeNum(b.stall_today_passive, 0.0) + gain
     b.stall_cashbox = GameState.SafeNum(b.stall_cashbox, 0.0) + gain
+    state.stall.total_profit = GameState.SafeNum(state.stall.total_profit, 0.0) + gain
     state.stats.total_earned_cash = GameState.SafeNum(state.stats.total_earned_cash, 0.0) + gain
 
     return {
@@ -689,12 +770,15 @@ end
 ---@param state table
 ---@return table
 function StallService.GetView(state)
+    LifeDimensionService.SyncPassivePerks(state)
     local b = state.buildings
     local canUp, upReason, upCost = StallService.CanUpgradeStall(state)
     local canUpLv4 = (math.floor(GameState.SafeNum(b.stall_level, 0)) == 3) and (StallService.CanUpgradeStall(state, 4) == true)
     local canHire, hireReason, hireCost = StallService.CanHireParttimeHelper(state)
     local canRescue, rescueReason = StallService.CanUseRescueSupply(state)
     local lvCfg = (b.stall_level >= 1) and getLevelCfg(b.stall_level) or { name = "尚未支摊" }
+    local helperCount = getHelperCount(b)
+    local maxHelpers = StallService.GetMaxHelpers(state)
 
     return {
         active = b.stall_level >= 1,
@@ -707,10 +791,15 @@ function StallService.GetView(state)
         today_sales = b.stall_today_sales,
         today_revenue = b.stall_today_revenue,
         today_revenue_text = GameState.FormatMoney(b.stall_today_revenue),
+        today_passive = GameState.SafeNum(b.stall_today_passive, 0.0),
         rain_awning_up = b.rain_awning_up,
-        has_parttime_helper = b.has_parttime_helper,
+        has_parttime_helper = helperCount >= 1,
+        has_helper = helperCount >= 1,
+        helper_count = helperCount,
+        max_helpers = maxHelpers,
         cook_duration = StallService.GetCookDuration(state),
         passive_income_per_5s = GameState.SafeNum(lvCfg.passive_income_per_5s, 0.0),
+        online_order_mult = GameState.SafeNum(state.stall and state.stall.online_order_mult, 1.0),
         regulars = math.floor(state.stall.regulars + 0.5),
         reputation_shop = math.floor(state.stall.reputation_shop + 0.5),
         has_red_flag = state.stall.has_red_flag == true,
@@ -723,10 +812,14 @@ function StallService.GetView(state)
         upgrade_reason = upReason,
         upgrade_cost = upCost,
         upgrade_cost_text = GameState.FormatMoney(upCost),
+        next_upgrade_cost = upCost,
+        next_upgrade_cost_text = GameState.FormatMoney(upCost),
         can_hire_helper = canHire,
         hire_reason = hireReason,
         hire_cost = hireCost,
         hire_cost_text = GameState.FormatMoney(hireCost),
+        next_helper_cost = hireCost,
+        next_helper_cost_text = GameState.FormatMoney(hireCost),
     }
 end
 

@@ -290,14 +290,15 @@ function WorldOverlay:Init()
             pointerEvents = "none",
             children = { tagLabel },
         })
-        -- 单行 HUDTheme.Text（严禁在自适应绝对定位 row 中使用 whiteSpace="normal"+flexShrink=1，
-        -- 否则初始空串会被 Yoga 锁定为 0 宽导致正文消失；所有头顶气泡台词均严格 <= 20 汉字）
+        -- 允许长台词在 maxWidth 内优雅折行，避免撑出气泡框外
         local textLabel = HUDTheme.Text({
             text = "",
             fontSize = FONT_SIZE.BODY_SMALL,
             fontWeight = "bold",
             fontColor = COLORS.text,
-            flexShrink = 0,
+            whiteSpace = "normal",
+            flexShrink = 1,
+            maxWidth = 220,
             pointerEvents = "none",
         })
         local progressBar = UI.ProgressBar({
@@ -401,6 +402,39 @@ function WorldOverlay:Init()
         }
     end
 
+    -- 4. 预分配 1 个屏外/远距离（>28m）方向指示胶囊（零重排）
+    self.offscreenLabel_ = HUDTheme.Text({
+        id = "wo_offscreen_label",
+        text = "> 目标 30m",
+        fontSize = FONT_SIZE.BODY_SMALL,
+        fontWeight = "bold",
+        fontColor = COLORS.textGold,
+        pointerEvents = "none",
+    })
+    self.offscreenBox_ = UI.Panel({
+        id = "wo_offscreen_indicator",
+        position = "absolute",
+        left = 0,
+        top = 0,
+        paddingHorizontal = 10,
+        paddingVertical = 5,
+        borderRadius = 12,
+        backgroundColor = { 24, 30, 48, 228 },
+        borderColor = COLORS.warmOrange,
+        borderWidth = 1,
+        boxShadow = HUDTheme.SHADOW.BUBBLE,
+        visible = false,
+        pointerEvents = "none",
+        children = { self.offscreenLabel_ },
+    })
+    table.insert(children, self.offscreenBox_)
+    self.navTargetPos_ = nil
+    self.navTargetLabel_ = ""
+    self.offscreenShown_ = false
+    self.offscreenLastX_ = -9999.0
+    self.offscreenLastY_ = -9999.0
+    self.offscreenLastText_ = ""
+
     self.root_ = UI.Panel({
         id = "worldOverlayLayer",
         position = "absolute",
@@ -440,7 +474,28 @@ function WorldOverlay:SetVisible(visible)
                 f.widget:SetVisible(false)
             end
         end
+        if self.offscreenShown_ and self.offscreenBox_ ~= nil then
+            self.offscreenShown_ = false
+            self.offscreenBox_:SetVisible(false)
+        end
     end
+end
+
+--- 设置当前追踪目标（目标在屏外或距离 >28m 时自动在屏幕边缘显示方向与米数）
+---@param worldPos Vector3|nil
+---@param label? string
+function WorldOverlay:SetTrackedNavTarget(worldPos, label)
+    if worldPos == nil then
+        self.navTargetPos_ = nil
+        self.navTargetLabel_ = ""
+        if self.offscreenShown_ and self.offscreenBox_ ~= nil then
+            self.offscreenShown_ = false
+            self.offscreenBox_:SetVisible(false)
+        end
+        return
+    end
+    self.navTargetPos_ = Vector3(worldPos.x or 0.0, worldPos.y or 0.0, worldPos.z or 0.0)
+    self.navTargetLabel_ = type(label) == "string" and HUDTheme.SafeText(label) or "目标"
 end
 
 --- 设置或更新一个世界任务标 (! / ? / 急)
@@ -811,9 +866,13 @@ function WorldOverlay:PostUpdate(dt, camera, cameraNode)
                     local marginX = 12.0
                     local maxTx = math.max(marginX, uiScreenW - w - marginX)
                     local tx = math.max(marginX, math.min(maxTx, uiX - w * 0.5))
-                    local minTy = 54.0
+                    local minTy = 64.0
                     local maxTy = math.max(minTy, uiScreenH - h - 18.0)
                     local ty = math.max(minTy, math.min(maxTy, uiY - h))
+                    -- 避让左上角顶栏 + 任务追踪卡矩形区域（x < 276, y < 212）
+                    if tx < 276.0 and ty < 212.0 then
+                        ty = math.min(maxTy, 214.0)
+                    end
 
                     local keyStr = tostring(b.key or "")
                     local prio = 1
@@ -923,6 +982,66 @@ function WorldOverlay:PostUpdate(dt, camera, cameraNode)
                     f.widget:SetVisible(false)
                 end
             end
+        end
+    end
+
+    -- 4. 更新屏外/远距离（>28m）方向指示器
+    if self.navTargetPos_ ~= nil and self.offscreenBox_ ~= nil then
+        local tPos = self.navTargetPos_
+        local dx = tPos.x - camPos.x
+        local dz = tPos.z - camPos.z
+        local dist = math.sqrt(dx * dx + dz * dz)
+        local projPos = Vector3(tPos.x, (tPos.y or 0.0) + 1.8, tPos.z)
+        local vis, uiX, uiY = projectToUI(camera, cameraNode, projPos, uiScale, screenW, screenH)
+        local onScreen = vis and uiX >= 24.0 and uiX <= (uiScreenW - 24.0) and uiY >= 60.0 and uiY <= (uiScreenH - 60.0)
+        if (not onScreen) or dist > 28.0 then
+            local toTarget = Vector3(dx, 0.0, dz)
+            local camFwd = cameraNode.worldDirection
+            local camRight = cameraNode.worldRight
+            local rx = camRight.x * toTarget.x + camRight.z * toTarget.z
+            local fy = camFwd.x * toTarget.x + camFwd.z * toTarget.z
+            local len = math.sqrt(rx * rx + fy * fy)
+            if len > 0.001 then
+                rx = rx / len
+                fy = fy / len
+            end
+            local cx = uiScreenW * 0.5
+            local cy = uiScreenH * 0.5
+            local edgePadX = 68.0
+            local edgeTop = 96.0
+            local edgeBottom = 86.0
+            local halfW = math.max(60.0, cx - edgePadX)
+            local halfH = math.max(60.0, (uiScreenH - edgeTop - edgeBottom) * 0.5)
+            local scale = 1.0 / math.max(math.abs(rx) / halfW, math.abs(fy) / halfH, 0.001)
+            local ex = math.max(18.0, math.min(uiScreenW - 136.0, cx + rx * scale - 54.0))
+            local ey = math.max(edgeTop, math.min(uiScreenH - edgeBottom, cy - fy * scale - 14.0))
+            if ex < 276.0 and ey < 212.0 then
+                ey = 214.0
+            end
+            local arrow = ">"
+            if math.abs(rx) >= math.abs(fy) then
+                arrow = (rx >= 0.0) and ">" or "<"
+            else
+                arrow = (fy >= 0.0) and "^" or "v"
+            end
+            local txt = string.format("%s %s %dm", arrow, (self.navTargetLabel_ ~= "" and self.navTargetLabel_ or "目标"), math.floor(dist + 0.5))
+            if txt ~= self.offscreenLastText_ then
+                self.offscreenLastText_ = txt
+                self.offscreenLabel_:SetText(txt)
+            end
+            if not self.offscreenShown_ then
+                self.offscreenShown_ = true
+                self.offscreenBox_:SetVisible(true)
+            end
+            if math.abs(ex - self.offscreenLastX_) >= MOVE_EPSILON or math.abs(ey - self.offscreenLastY_) >= MOVE_EPSILON then
+                self.offscreenBox_.props.translateX = ex
+                self.offscreenBox_.props.translateY = ey
+                self.offscreenLastX_ = ex
+                self.offscreenLastY_ = ey
+            end
+        elseif self.offscreenShown_ then
+            self.offscreenShown_ = false
+            self.offscreenBox_:SetVisible(false)
         end
     end
 end
