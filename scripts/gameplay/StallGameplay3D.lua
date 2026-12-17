@@ -14,6 +14,7 @@ local QuestManager = require("core.QuestManager")
 local StallService = require("core.StallService")
 local EraChoiceService = require("core.EraChoiceService")
 local TimeCycleManager = require("core.TimeCycleManager")
+local LifeDimensionService = require("core.LifeDimensionService")
 local WorldLayout = require("data.world_layout")
 local NpcsData = require("data.npcs_m0")
 
@@ -146,9 +147,21 @@ local function calcSpawnInterval(state)
     if stall.has_viral_buff == true then
         buffMult = buffMult * 1.20
     end
+    if type(LifeDimensionService.HasTrait) == "function"
+        and LifeDimensionService.HasTrait(state, "night_owl")
+        and (hour >= 17.5 or hour < 4.0) then
+        buffMult = buffMult * 1.20
+    end
     local onlineMult = GameState.Clamp(GameState.SafeNum(stall.online_order_mult, 1.0), 0.50, 3.00)
+    local eraTrafficMult = 1.0
+    if type(LifeDimensionService.GetEraArchetype) == "function" and (state.start_year or 2015) ~= 2015 then
+        local arch = LifeDimensionService.GetEraArchetype(state.year or 2015)
+        if type(arch) == "table" and type(arch.traffic_mult) == "number" then
+            eraTrafficMult = GameState.Clamp(arch.traffic_mult, 0.80, 1.25)
+        end
+    end
 
-    local totalMult = math.max(0.35, repMult * timeMult * weatherMult * buffMult * onlineMult)
+    local totalMult = math.max(0.35, repMult * timeMult * weatherMult * buffMult * onlineMult * eraTrafficMult)
     return GameState.Clamp(baseInterval / totalMult, 0.85, 6.5)
 end
 
@@ -1075,6 +1088,21 @@ function StallGameplay3DInstance:_onInteractSupply()
     end
 end
 
+--- 检查 SQ_2020_SUPPLY_DISPATCH 第 1 步（备齐团购食材）是否仍待推进
+---@param st table
+---@return boolean
+local function isSq2020Step1Pending(st)
+    if not QuestManager.IsActive(st, "SQ_2020_SUPPLY_DISPATCH") then
+        return false
+    end
+    local prog = QuestManager.GetProgress(st, "SQ_2020_SUPPLY_DISPATCH")
+    local sub1 = prog and type(prog.sub_objectives) == "table" and prog.sub_objectives[1] or nil
+    if sub1 == nil then
+        return false
+    end
+    return (tonumber(sub1.current) or 0) < (tonumber(sub1.target) or 1)
+end
+
 --- 领取老周赊账救济包（+10 份冷面料 ¥0，彻底杜绝经济死锁）
 ---@param anchorPos? Vector3
 ---@return boolean ok, string msg
@@ -1101,14 +1129,20 @@ function StallGameplay3DInstance:ClaimRescueSupplyNow(anchorPos)
     local qty = math.floor(tonumber(detail and detail.qty) or 10)
     self:_floatText(pos + Vector3(0.0, 1.9, 0.0), string.format("老周赊账 +%d份 ¥0", qty), "green", 1.3)
 
-    if QuestManager.IsActive(st, "MQ_03") then
-        local out = QuestManager.Notify(st, "interact_prop", "LM_B2_supply", 1)
+    local wasMq03 = QuestManager.IsActive(st, "MQ_03")
+    local sq2020WasPending = isSq2020Step1Pending(st)
+    local out = QuestManager.Notify(st, "interact_prop", "LM_B2_supply", 1)
+    self:_handleQuestNotifyResults(out)
+    local sq2020Step1Advanced = sq2020WasPending and (not isSq2020Step1Pending(st))
+
+    if wasMq03 and QuestManager.IsCompleted(st, "MQ_03") then
         if self.vfx_ ~= nil then
             self.vfx_:PlayQuestComplete()
         end
         self:_notice("老周赊了 10 份救济冷面料！快端回夜市建造圈支摊翻身！", 3.6)
-        self:_handleQuestNotifyResults(out)
-    else
+    elseif sq2020Step1Advanced then
+        self:_notice("保供食材已备齐，回夜市出餐 5 份社区保供单！", 3.6)
+    elseif not (type(out) == "table" and type(out.completed) == "table" and #out.completed > 0) then
         self:_notice(msg or "已领取老周赊账救济包（+10 份冷面料 ¥0），快回摊出餐！", 3.2)
     end
 
@@ -1135,6 +1169,21 @@ function StallGameplay3DInstance:PurchaseSupply(packId)
         return false, msg
     end
 
+    -- 出身/特质进货折扣（城郊老铺家庭 -15% / 抠门账房 -12% / 烟火县城 -8%，默认 2015 为 0 不影响基线）
+    if detail ~= nil and (tonumber(detail.cost) or 0.0) > 0.0 and type(LifeDimensionService.GetOriginModifier) == "function" then
+        local originDisc = GameState.Clamp(LifeDimensionService.GetOriginModifier(st, "stock_discount", 0.0), 0.0, 0.35)
+        if originDisc > 0.001 then
+            local rebate = math.floor(detail.cost * originDisc + 0.5)
+            if rebate > 0 then
+                st.resources.cash = st.resources.cash + rebate
+                st.buildings.stall_today_cost = math.max(0.0, GameState.SafeNum(st.buildings.stall_today_cost, 0.0) - rebate)
+                detail.cost = math.max(1.0, detail.cost - rebate)
+                msg = string.format("已采购 %d 份冷面料（-%s，特质/老铺省下 %s），端回摊位卸货！",
+                    math.floor(detail.qty), GameState.FormatMoney(detail.cost), GameState.FormatMoney(rebate))
+            end
+        end
+    end
+
     local pos = (self.player_ and self.player_:GetPosition()) or getPointVec3("supply_point", -24.5, -6.0)
     if self.player_ ~= nil then
         -- 未支摊前手端 3D 货箱走到摊位；已支摊后若在补给点也端箱走回摊位增强代入感
@@ -1150,14 +1199,20 @@ function StallGameplay3DInstance:PurchaseSupply(packId)
         self:_floatText(pos + Vector3(0.0, 2.35, 0.0), string.format("+%d份冷面料", math.floor(detail.qty)), "green", 1.1)
     end
 
-    if QuestManager.IsActive(st, "MQ_03") then
-        local out = QuestManager.Notify(st, "interact_prop", "LM_B2_supply", 1)
+    local wasMq03 = QuestManager.IsActive(st, "MQ_03")
+    local sq2020WasPending = isSq2020Step1Pending(st)
+    local out = QuestManager.Notify(st, "interact_prop", "LM_B2_supply", 1)
+    self:_handleQuestNotifyResults(out)
+    local sq2020Step1Advanced = sq2020WasPending and (not isSq2020Step1Pending(st))
+
+    if wasMq03 and QuestManager.IsCompleted(st, "MQ_03") then
         if self.vfx_ ~= nil then
             self.vfx_:PlayQuestComplete()
         end
         self:_notice("端着货箱走到夜市发光建造圈，踩圈支起烤冷面摊！", 3.5)
-        self:_handleQuestNotifyResults(out)
-    else
+    elseif sq2020Step1Advanced then
+        self:_notice("保供食材已备齐，回夜市出餐 5 份社区保供单！", 3.6)
+    elseif not (type(out) == "table" and type(out.completed) == "table" and #out.completed > 0) then
         self:_notice(msg, 2.6)
     end
 
@@ -1265,6 +1320,13 @@ function StallGameplay3DInstance:_onCookAutoTick(dt)
     end
 
     local cookDur = StallService.GetCookDuration(st)
+    if type(LifeDimensionService.HasTrait) == "function"
+        and LifeDimensionService.HasTrait(st, "night_owl") then
+        local hourNow = GameState.SafeNum(st.world and st.world.hour, 18.0)
+        if hourNow >= 17.5 or hourNow < 4.0 then
+            cookDur = math.max(0.45, cookDur / 1.20)
+        end
+    end
     self.cookElapsed_ = self.cookElapsed_ + dt
     local progress = math.min(1.0, self.cookElapsed_ / cookDur)
 
@@ -1707,6 +1769,17 @@ function StallGameplay3DInstance:UpgradeStallNow(targetLevel)
     local questTarget = (newLv >= 4) and "stall_pad_lv4" or ((newLv == 3) and "stall_pad_lv3" or "stall_pad_lv2")
     local out = QuestManager.Notify(st, "upgrade", questTarget, 1)
     self:_handleQuestNotifyResults(out)
+    if type(LifeDimensionService.SyncDistrictUnlocks) == "function" then
+        local newly = LifeDimensionService.SyncDistrictUnlocks(st)
+        if type(newly) == "table" and #newly > 0 then
+            if self.street_ ~= nil and type(self.street_.SyncDistrictUnlocks) == "function" then
+                self.street_:SyncDistrictUnlocks(st.world.unlocked_districts)
+            end
+            if self.player_ ~= nil and type(self.player_.SetUnlockedDistricts) == "function" then
+                self.player_:SetUnlockedDistricts(st.world.unlocked_districts)
+            end
+        end
+    end
     self:SyncFromState()
     self:_notifyChanged("upgrade_stall")
     return true, msg
@@ -1951,6 +2024,21 @@ function StallGameplay3DInstance:_handleQuestNotifyResults(out)
                     self.vfx_:PlayQuestComplete()
                 end
                 self:_notice("完成【阿柒30秒探店拍片】！奖金 +¥220，视频播放破百万！", 3.6)
+            elseif rec.quest_id == "SQ_2020_SUPPLY_DISPATCH" then
+                if self.vfx_ ~= nil then
+                    self.vfx_:PlayQuestComplete()
+                end
+                self:_notice("完成【社区保供团购派单】！奖金 +¥3,800，老陈与街坊纷纷点赞！", 3.8)
+            elseif rec.quest_id == "SQ_REL_MEIJIE_TRUST" then
+                if self.vfx_ ~= nil then
+                    self.vfx_:PlayQuestComplete()
+                end
+                self:_notice("完成【梅姐账本托付】！奖金 +¥1,000，梅姐信任度提升！", 3.4)
+            elseif type(rec.quest_id) == "string" and string.sub(rec.quest_id, 1, 6) == "DAILY_" then
+                if self.vfx_ ~= nil then
+                    self.vfx_:PlayQuestComplete()
+                end
+                self:_notice(string.format("完成今日日常【%s】！蓝图与声望已入账！", tostring(rec.title or rec.quest_id)), 3.2)
             elseif type(rec.quest_id) == "string" and string.sub(rec.quest_id, 1, 7) == "REGRET_" then
                 if self.vfx_ ~= nil then
                     self.vfx_:PlayQuestComplete()

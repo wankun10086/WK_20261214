@@ -9,6 +9,32 @@
 
 local GameConfig = require("config.GameConfig")
 local MaterialLibrary = require("world.MaterialLibrary")
+local okWL_, WorldLayout = pcall(require, "data.world_layout")
+if not okWL_ then
+    WorldLayout = nil
+end
+
+--- 将 Vector3 / 坐标表 / world_layout.POINTS 地标键统一解析为 Vector3
+---@param posOrKey Vector3|table|string|nil
+---@return Vector3|nil
+local function resolveTargetVector(posOrKey)
+    if posOrKey == nil then
+        return nil
+    end
+    if type(posOrKey) == "string" then
+        if WorldLayout ~= nil and type(WorldLayout.GetPoint) == "function" then
+            local pt = WorldLayout.GetPoint(posOrKey)
+            if pt ~= nil then
+                return GameConfig.ToVector3(pt, 0.0, 0.0, 0.0)
+            end
+        end
+        if GameConfig.DEFAULT_POINTS[posOrKey] ~= nil then
+            return GameConfig.ToVector3(GameConfig.DEFAULT_POINTS[posOrKey], 0.0, 0.0, 0.0)
+        end
+        return nil
+    end
+    return GameConfig.ToVector3(posOrKey, 0.0, 0.0, 0.0)
+end
 
 ---@class GuideRingEntry
 ---@field id string
@@ -70,6 +96,35 @@ local BOOTH_MAX_Z = -5.5
 local BOOTH_DETOUR_EAST = Vector3(-8.5, 0.0, -7.0)
 local BOOTH_DETOUR_NE = Vector3(-8.5, 0.0, -4.8)
 local BOOTH_DETOUR_SE = Vector3(-8.5, 0.0, -9.2)
+
+-- 外扩 3 区街口走廊与绕行关键包围盒常量（对齐 StreetBuilder 街口与建筑碰撞体）
+local OUTER_GATE_EDGE = 29.2
+local CAFE_MIN_X = 18.0
+local CAFE_MAX_X = 26.0
+local CAFE_MIN_Z = -7.8
+local CAFE_MAX_Z = -0.2
+local SUPPLY_MIN_X = -26.8
+local SUPPLY_MAX_X = -24.2
+local SUPPLY_MIN_Z = -8.0
+local SUPPLY_MAX_Z = -4.0
+local STALL_MIN_X = -21.8
+local STALL_MAX_X = -17.6
+local STALL_MIN_Z = -0.6
+local STALL_MAX_Z = 5.6
+
+---@param x number
+---@param z number
+---@return string "west"|"east"|"north"|"core"
+local function classifyGuideRegion(x, z)
+    if x < -OUTER_GATE_EDGE then
+        return "west"
+    elseif x > OUTER_GATE_EDGE then
+        return "east"
+    elseif z > OUTER_GATE_EDGE then
+        return "north"
+    end
+    return "core"
+end
 
 ---@param x number
 ---@param z number
@@ -313,11 +368,12 @@ function QuestVisualGuideInstance:SetRingPosition(id, pos)
     entry.root.position = Vector3(p.x, math.max(0.04, p.y), p.z)
 end
 
---- 移动并显隐主任务垂直光柱
----@param pos Vector3|table|nil
+--- 移动并显隐主任务垂直光柱（支持 Vector3、坐标表或 world_layout.POINTS 点位键）
+---@param pos Vector3|table|string|nil
 ---@param preset? string
 function QuestVisualGuideInstance:SetMainBeacon(pos, preset)
-    if pos == nil then
+    local p = resolveTargetVector(pos)
+    if p == nil then
         if self.mainBeaconVisible_ then
             self.mainBeaconVisible_ = false
             self.mainBeaconPillarShown_ = false
@@ -325,7 +381,6 @@ function QuestVisualGuideInstance:SetMainBeacon(pos, preset)
         end
         return
     end
-    local p = GameConfig.ToVector3(pos, 0.0, 0.0, 0.0)
     self.mainBeaconNode_.position = Vector3(p.x, math.max(0.0, p.y), p.z)
     local style = self.presetMats_[preset or "gold"] or self.presetMats_.gold
     self.mainBeaconModel_.material = style.pillar
@@ -348,18 +403,21 @@ function QuestVisualGuideInstance:SetMainBeacon(pos, preset)
     self.mainBeaconPillarNode_:SetDeepEnabled(showPillar)
 end
 
---- 设置当前追踪任务坐标（驱动脚底 3D 水平箭头）
----@param targetPos Vector3|table|nil
+--- 设置当前追踪任务坐标（驱动脚底 3D 水平箭头，支持外扩区坐标与 POINTS 键名）
+---@param targetPos Vector3|table|string|nil
 function QuestVisualGuideInstance:SetTrackedTarget(targetPos)
-    if targetPos == nil then
+    local resolved = resolveTargetVector(targetPos)
+    if resolved == nil then
         self.trackedTarget_ = nil
         self.arrowRoot_:SetDeepEnabled(false)
         return
     end
-    self.trackedTarget_ = GameConfig.ToVector3(targetPos, 0.0, 0.0, 0.0)
+    self.trackedTarget_ = resolved
 end
 
---- 计算当前脚底 3D 箭头实际应指向的导航中继目标（自动绕开孵化楼矮墙走西门洞、绕开老陈岗亭走东侧通道）
+--- 计算当前脚底 3D 箭头实际应指向的导航中继目标：
+---   - 核心区内 100% 保持既有孵化楼西门洞与老陈岗亭东侧绕行逻辑；
+---   - 涉及外扩西/东/北三区时，自动经对应开放街口走廊与建筑间隙（咖啡馆/孵化楼间、星云写字楼两侧）绕行引导。
 ---@param playerPos Vector3|nil
 ---@return Vector3|nil
 function QuestVisualGuideInstance:ResolveGuidedTarget(playerPos)
@@ -372,6 +430,81 @@ function QuestVisualGuideInstance:ResolveGuidedTarget(playerPos)
     local tx, tz = target.x, target.z
     local playerInOffice = isInsideOfficeXZ(px, pz)
     local targetInOffice = isInsideOfficeXZ(tx, tz)
+
+    -- 0. 跨外扩街区街口绕行引导（核心 <-> 西/东/北三区，以及外扩区互跨）
+    local pReg = classifyGuideRegion(px, pz)
+    local tReg = classifyGuideRegion(tx, tz)
+    if pReg ~= tReg then
+        -- 玩家尚在孵化楼 101 室内，先走西门洞出门
+        if playerInOffice then
+            return OFFICE_DOOR_EXIT
+        end
+
+        -- 玩家在外扩区、目标不在同一外扩区：先回对应街口返回核心主街
+        if pReg == "west" then
+            local exitZ = (pz >= 2.5) and 7.0 or -1.2
+            if pz < -8.5 and tz < -8.0 then
+                exitZ = -10.5
+            end
+            return Vector3(-27.2, 0.0, exitZ)
+        elseif pReg == "east" then
+            local exitZ = (pz < -5.5 and tz < -4.5) and -10.2 or 1.8
+            return Vector3(27.2, 0.0, exitZ)
+        elseif pReg == "north" then
+            local exitX = (px < 0.0) and -9.5 or 7.7
+            return Vector3(exitX, 0.0, 27.2)
+        end
+
+        -- 玩家在核心区、目标在外扩西区（老城社区）
+        if tReg == "west" then
+            local gateZ = (tz >= 3.0) and 7.0 or -1.2
+            if pz < -12.5 or pz > 12.5 then
+                return Vector3(-25.5, 0.0, gateZ)
+            end
+            if px > -25.5 then
+                if segmentIntersectsAABB(px, pz, -27.2, gateZ, BOOTH_MIN_X, BOOTH_MAX_X, BOOTH_MIN_Z, BOOTH_MAX_Z) then
+                    return BOOTH_DETOUR_EAST
+                end
+                if segmentIntersectsAABB(px, pz, -27.2, gateZ, STALL_MIN_X, STALL_MAX_X, STALL_MIN_Z, STALL_MAX_Z)
+                    or segmentIntersectsAABB(px, pz, -27.2, gateZ, SUPPLY_MIN_X, SUPPLY_MAX_X, SUPPLY_MIN_Z, SUPPLY_MAX_Z) then
+                    return Vector3(-23.0, 0.0, gateZ)
+                end
+                return Vector3(-27.2, 0.0, gateZ)
+            end
+            return Vector3(-31.8, 0.0, gateZ)
+        end
+
+        -- 玩家在核心区、目标在外扩东区（滨江创意园）
+        if tReg == "east" then
+            local gateZ = (tz < -3.0 and pz < -7.6) and -10.2 or 1.8
+            if px < 11.8 then
+                if segmentIntersectsAABB(px, pz, 27.5, gateZ, CAFE_MIN_X, CAFE_MAX_X, CAFE_MIN_Z, CAFE_MAX_Z)
+                    or segmentIntersectsAABB(px, pz, 27.5, gateZ, 12.7, 27.2, 3.7, 16.3)
+                    or pz < -12.5 or pz > 12.5 then
+                    return Vector3(11.8, 0.0, gateZ)
+                end
+            end
+            if px < 26.8 then
+                if math.abs(pz - gateZ) > 2.2 then
+                    return Vector3(math.max(px, 12.0), 0.0, gateZ)
+                end
+                return Vector3(27.5, 0.0, gateZ)
+            end
+            return Vector3(31.8, 0.0, gateZ)
+        end
+
+        -- 玩家在核心区、目标在外扩北区（星云金融广场，绕过星云写字楼走左右双大道）
+        if tReg == "north" then
+            local gateX = (tx < 0.0) and -9.5 or 7.7
+            if pz < 18.0 and math.abs(px - gateX) > 2.4 then
+                return Vector3(gateX, 0.0, 17.5)
+            end
+            if pz < 28.5 then
+                return Vector3(gateX, 0.0, 31.8)
+            end
+            return target
+        end
+    end
 
     -- 1. 孵化楼 101 进出门洞中继引导（避免直线顶死南/北/东三面矮墙）
     if (not playerInOffice) and targetInOffice then

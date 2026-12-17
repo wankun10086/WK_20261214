@@ -6,6 +6,194 @@ local Economy = require("core.Economy")
 
 local LifeDimensionService = {}
 
+local ORIGIN_BACKGROUNDS = {
+    {
+        id = "student_loan",
+        name = "小镇做题家",
+        tagline = "背 ¥6,000 助学贷 · 技能成长 +35% · 谈判抗压",
+        pros = "全技能成长 +35%、学识+4/勇气+3，商务谈判时心态更抗压",
+        cons = "开局背负 ¥6,000 助学贷（每日低息扣还），初期现金流容错收紧",
+        desc = "靠自己考进省会大学，背着 ¥6,000 助学贷起步，但学习悟性与谈判韧性远超同龄人。",
+        badge = "高成长/负贷",
+        tag = "[助学贷/成长+35%]",
+        tagTone = "blue",
+        student_loan = 6000.0,
+        skill_growth_mult = 1.35,
+        negotiation_composure = true,
+    },
+    {
+        id = "family_shop",
+        name = "城郊老铺家庭",
+        tagline = "进货 -15% · 退路金 +¥1,800 · 家人催稳拉扯",
+        pros = "熟悉批发行情进货 -15%，首夜退路金 +¥1,800，商业基础 +3",
+        cons = "家里常盼你早点求稳，每隔数日触发家人催稳消息拉扯亲情与心态",
+        desc = "父母在城郊经营小铺多年，给了你进货渠道与退路金，却也总催着你安稳考编或回家接班。",
+        badge = "低成本/催稳",
+        tag = "[进货-15%/催稳]",
+        tagTone = "amber",
+        stock_discount = 0.15,
+        savings_bonus = 1800.0,
+        family_pressure = true,
+    },
+    {
+        id = "tech_geek",
+        name = "极客斜杠",
+        tagline = "技术 +2 · 半成品 PMF +12 · 体力上限低易过劳",
+        pros = "自带技术 +2 与宿舍半成品开源代码（创业初始 PMF +12）",
+        cons = "常年熬夜写代码导致体力上限降至 84，且低体力更易触发过劳掉健康",
+        desc = "大三就泡在开源社区与外包接单，手头已攒下半成品代码，只是长期熬夜透支了体能上限。",
+        badge = "高PMF/脆体",
+        tag = "[PMF+12/低体力]",
+        tagTone = "purple",
+        tech_bonus = 2.0,
+        pmf_bonus = 12.0,
+        stamina_max = 84.0,
+        overwork_stamina_threshold = 20.0,
+    },
+    {
+        id = "drifter",
+        name = "跨城漂泊者",
+        tagline = "日房租压力 · 客单/机遇与估值天花板 +18%",
+        pros = "人脉 +6，经营机遇折算与公司估值天花板永久 +18%",
+        cons = "买房前每日需付 ¥45 跨城合租房租，前期现金压力更明显",
+        desc = "独自拎箱跨省打拼，每月交着合租房租，但也见识更广、更敢冲刺高客单与高估值。",
+        badge = "高天花板/房租",
+        tag = "[估值+18%/日租]",
+        tagTone = "orange",
+        daily_rent = 45.0,
+        valuation_mult_add = 0.18,
+        price_bonus_mult = 0.18,
+    },
+}
+
+local ORIGIN_CITIES = {
+    {
+        id = "tier1",
+        name = "一线大都市",
+        short = "一线",
+        tagline = "估值/机遇拉满 · 高房租高竞争",
+        pros = "人脉起点 +8，公司估值上限 +15%，高消费市场天花板更高",
+        cons = "买房前每日额外合租生活开销 +¥35，节奏更紧凑",
+        desc = "创投、流量与高薪机会最密集的一线都市，但高租金也会持续考验现金流。",
+        income_mult = 1.5,
+        cost_mult = 1.25,
+        daily_rent_add = 35.0,
+        valuation_mult_add = 0.15,
+        network_bonus = 8.0,
+    },
+    {
+        id = "tier2",
+        name = "新一线省会",
+        short = "新一线",
+        tagline = "均衡起盘 · 经典大学城节奏",
+        pros = "物价与机会最均衡，摆摊与孵化楼双线发展从容稳健",
+        cons = "无极端红利亦无额外租金压力",
+        desc = "充满大学城烟火气的新一线省会，生活成本适中，是经典起盘之选。",
+        income_mult = 1.0,
+        cost_mult = 1.0,
+        daily_rent_add = 0.0,
+        valuation_mult_add = 0.0,
+        network_bonus = 0.0,
+    },
+    {
+        id = "county",
+        name = "烟火县城",
+        short = "县城",
+        tagline = "低开销高亲情 · 熟人社会口碑快",
+        pros = "亲情 +10、心态 +5，进货成本再省 8%，无高额房租焦虑",
+        cons = "创投估值倍率相对温和（-10%），更依赖实体与私域复购",
+        desc = "熟人社会的烟火小城，物价亲民、离家更近，做实业与口碑生意格外扎实。",
+        income_mult = 0.65,
+        cost_mult = 0.85,
+        daily_rent_add = 0.0,
+        valuation_mult_add = -0.10,
+        stock_discount_add = 0.08,
+        parents_rel_bonus = 10.0,
+    },
+}
+
+local ORIGIN_TRAITS = {
+    {
+        id = "negotiator",
+        name = "嘴替谈判手",
+        tagline = "谈判解锁隐藏压价/拆穿选项",
+        desc = "口才 +4；在商务/房租/融资多轮谈判中直接解锁隐藏压价与拆穿破绽选项，筹码拉扯更具优势。",
+        badge = "谈判破局",
+        tag = "[谈判破局]",
+    },
+    {
+        id = "night_owl",
+        name = "铁胃夜猫",
+        tagline = "夜市黄金档效率 +20% · 过劳伤害减半",
+        desc = "17:30 后夜市黄金档客流与出餐效率 +20%，熬夜低体力导致的过劳健康损失减半（-8 → -4）。",
+        badge = "夜市爆肝",
+        tag = "[夜市爆肝]",
+    },
+    {
+        id = "hometown_net",
+        name = "老乡人脉",
+        tagline = "老陈 / 梅姐初始好感 +25",
+        desc = "老乡遍街区：老陈与梅姐初始好感各 +25，更快解锁黄金合规摊位与无息周转金扶持。",
+        badge = "街坊熟人",
+        tag = "[街坊熟人]",
+    },
+    {
+        id = "frugal_master",
+        name = "抠门账房",
+        tagline = "进货/运营开销 -12% · 识破合同隐藏条款",
+        desc = "食材进货、合租房租与公司日常消耗 -12%，合同谈判时自动高亮识破霸王隐藏条款。",
+        badge = "降本排雷",
+        tag = "[降本排雷]",
+    },
+}
+
+local DISTRICT_META = {
+    west = {
+        id = "west",
+        name = "老城居民社区",
+        req_text = "摊位达 Lv2 / 进入 2018 年 / 2008-2011 实业开局解锁",
+    },
+    east = {
+        id = "east",
+        name = "滨江创意园",
+        req_text = "租下孵化楼 101 或进入 2018 年解锁",
+    },
+    north = {
+        id = "north",
+        name = "星云金融算力广场",
+        req_text = "进入 2020 年 / 完成融资 / AI OPC 纪元解锁",
+    },
+}
+
+---@param list table[]
+---@param id string
+---@return table|nil
+local function findItemById(list, id)
+    if type(list) ~= "table" or type(id) ~= "string" then
+        return nil
+    end
+    for i = 1, #list do
+        if list[i].id == id then
+            return list[i]
+        end
+    end
+    return nil
+end
+
+---@param src table
+---@return table
+local function shallowCopyListOfTables(src)
+    local out = {}
+    for i = 1, #src do
+        local row = {}
+        for k, v in pairs(src[i]) do
+            row[k] = v
+        end
+        table.insert(out, row)
+    end
+    return out
+end
+
 local HOUSING_CATALOG = {
     {
         id = "house_old_town",
@@ -460,15 +648,17 @@ function LifeDimensionService.ApplyOriginModifiers(state)
         sk.stamina = GameState.Clamp(GameState.SafeNum(sk.stamina, 26.0) + 4.0, 0.0, 100.0)
     end
 
-    if p.city == "tier1" then
+    if p.city == "tier1" and ext.city_modifier_applied ~= "tier1" then
         res.network = GameState.Clamp(GameState.SafeNum(res.network, 22.0) + 5.0, 0.0, 100.0)
-    elseif p.city == "county" then
+        ext.city_modifier_applied = "tier1"
+    elseif p.city == "county" and ext.city_modifier_applied ~= "county" then
         if state.family_state then
             state.family_state.parents_rel = GameState.Clamp(GameState.SafeNum(state.family_state.parents_rel, 74.0) + 8.0, 0.0, 100.0)
         end
         if state.stats then
             state.stats.returned_hometown = true
         end
+        ext.city_modifier_applied = "county"
     end
 
     if p.life_view == "wealth" or p.life_view == "money" then
@@ -483,11 +673,440 @@ function LifeDimensionService.ApplyOriginModifiers(state)
     return true
 end
 
---- 日结结算月供与过劳健康判定（由 TimeCycleManager.FinishDay 调用）
+--- 获取 2008-2024 多元开局配置选项（毕业年份 / 4双刃剑出身 / 3城市能级 / 4玩法特质）
+---@return table { years: integer[], backgrounds: table[], cities: table[], traits: table[] }
+function LifeDimensionService.GetOriginOptions()
+    local years = {}
+    local era = GameState.GetEraData()
+    local minY = (era and tonumber(era.GRADUATION_YEAR_MIN)) or 2008
+    local maxY = (era and tonumber(era.GRADUATION_YEAR_MAX)) or 2024
+    for y = minY, maxY do
+        table.insert(years, y)
+    end
+    return {
+        years = years,
+        backgrounds = shallowCopyListOfTables(ORIGIN_BACKGROUNDS),
+        cities = shallowCopyListOfTables(ORIGIN_CITIES),
+        traits = shallowCopyListOfTables(ORIGIN_TRAITS),
+    }
+end
+
+--- 获取指定年份所属的时代基底（委托 era_2015_2035.getEraArchetype）
+---@param year integer|nil
+---@return table
+function LifeDimensionService.GetEraArchetype(year)
+    local era = GameState.GetEraData()
+    local y = math.floor(GameState.SafeNum(year, GameState.START_YEAR))
+    if era and type(era.getEraArchetype) == "function" then
+        return era.getEraArchetype(y)
+    end
+    if y <= 2011 then
+        return {
+            id = "era_cash_physical",
+            name = "实业与草根电商前夜",
+            social_skin = "qq_bbs_2008",
+            start_cash_mult = 0.85,
+            price_mult = 0.82,
+            traffic_mult = 1.05,
+        }
+    elseif y <= 2017 then
+        return {
+            id = "era_mobile_boom",
+            name = "移动互联网与双创热潮",
+            social_skin = "wechat_2015",
+            start_cash_mult = 1.00,
+            price_mult = 1.00,
+            traffic_mult = 1.00,
+        }
+    elseif y <= 2022 then
+        return {
+            id = "era_traffic_resilience",
+            name = "流量爆发与韧性洗牌",
+            social_skin = "groupbuy_2020",
+            start_cash_mult = 1.12,
+            price_mult = 1.15,
+            traffic_mult = 0.90,
+        }
+    end
+    return {
+        id = "era_ai_opc",
+        name = "AI 原生与超级个体",
+        social_skin = "ai_circle_2024",
+        start_cash_mult = 1.20,
+        price_mult = 1.28,
+        traffic_mult = 0.96,
+    }
+end
+
+--- 判断玩家是否拥有指定毕业底牌特质
+---@param state table|nil
+---@param traitId string
+---@return boolean
+function LifeDimensionService.HasTrait(state, traitId)
+    if type(state) ~= "table" or type(traitId) ~= "string" or traitId == "" then
+        return false
+    end
+    local op = state.origin_profile
+    local traits = type(op) == "table" and op.traits or nil
+    if type(traits) ~= "table" then
+        return false
+    end
+    if traits[traitId] == true then
+        return true
+    end
+    for i = 1, #traits do
+        if traits[i] == traitId then
+            return true
+        end
+    end
+    return false
+end
+
+--- 查询多元开局派生修正系数（未设置时返回 fallback，保障 2015 默认零偏移）
+---@param state table|nil
+---@param key string
+---@param fallback? any
+---@return any
+function LifeDimensionService.GetOriginModifier(state, key, fallback)
+    if type(state) ~= "table" or type(state.origin_profile) ~= "table" or type(state.origin_profile.modifiers) ~= "table" then
+        return fallback
+    end
+    local v = state.origin_profile.modifiers[key]
+    if v == nil then
+        return fallback
+    end
+    return v
+end
+
+--- 查询西/东/北 3 个有界外扩街区的当前解锁状态与解锁条件文案
+---@param state table|nil
+---@return table { west: table, east: table, north: table }
+function LifeDimensionService.GetDistrictUnlockStatus(state)
+    local unlocked = (type(state) == "table" and type(state.world) == "table" and type(state.world.unlocked_districts) == "table")
+        and state.world.unlocked_districts or {}
+    local curYear = math.floor(GameState.SafeNum(state and state.year, 2015))
+    local startYear = math.floor(GameState.SafeNum(state and state.start_year, 2015))
+    local stallLv = math.floor(GameState.SafeNum(state and state.buildings and state.buildings.stall_level, 0))
+    local officeRented = (type(state) == "table" and type(state.buildings) == "table" and state.buildings.office_rented == true)
+    local su = (type(state) == "table" and type(state.startup) == "table") and state.startup or {}
+    local hasVc = type(su.vc_round) == "string" and su.vc_round ~= "" and su.vc_round ~= "none"
+    local isOpc = (su.pivoted_to_opc == true) or (state ~= nil and state.era_archetype == "era_ai_opc")
+
+    local westOpen = (unlocked.west == true) or (stallLv >= 2) or (curYear >= 2018) or (startYear <= 2011)
+    local eastOpen = (unlocked.east == true) or officeRented or (curYear >= 2018)
+    local northOpen = (unlocked.north == true) or (curYear >= 2020) or hasVc or isOpc
+
+    return {
+        west = {
+            id = "west",
+            unlocked = westOpen,
+            name = DISTRICT_META.west.name,
+            req_text = DISTRICT_META.west.req_text,
+        },
+        east = {
+            id = "east",
+            unlocked = eastOpen,
+            name = DISTRICT_META.east.name,
+            req_text = DISTRICT_META.east.req_text,
+        },
+        north = {
+            id = "north",
+            unlocked = northOpen,
+            name = DISTRICT_META.north.name,
+            req_text = DISTRICT_META.north.req_text,
+        },
+    }
+end
+
+--- 同步并持久化外扩街区解锁态（单调只增不回退），返回本次新解锁的街区列表
+---@param state table|nil
+---@return table[] newlyUnlockedList { { id, name, req_text }, ... }
+function LifeDimensionService.SyncDistrictUnlocks(state)
+    local newly = {}
+    if type(state) ~= "table" or type(state.world) ~= "table" then
+        return newly
+    end
+    if type(state.world.unlocked_districts) ~= "table" then
+        state.world.unlocked_districts = { west = false, east = false, north = false }
+    end
+    local ud = state.world.unlocked_districts
+    local status = LifeDimensionService.GetDistrictUnlockStatus(state)
+    local order = { "west", "east", "north" }
+    for i = 1, #order do
+        local key = order[i]
+        local info = status[key]
+        if info and info.unlocked == true and ud[key] ~= true then
+            ud[key] = true
+            table.insert(newly, {
+                id = key,
+                name = info.name,
+                req_text = info.req_text,
+            })
+            GameState.AddMilestone(state, "district_unlock_" .. key, "外扩街区开放：" .. info.name)
+            GameState.AddTimeline(state, string.format("街区外扩解封：【%s】施工围挡已撤除，可自由前往探索！", info.name), "world")
+            state.phone_unread = math.floor(GameState.SafeNum(state.phone_unread, 0)) + 1
+        end
+    end
+    return newly
+end
+
+--- 应用 2008-2024 多元开局配置（年份/时代基底/双刃剑出身/城市能级/特质，幂等且 100% 兼容 2015 默认开局）
 ---@param state table
----@return table lifeTick { mortgage_paid: number, hospitalized: boolean, notes: string[] }
+---@param cfg? { start_year?: integer, background_id?: string, city_tier?: string, traits?: string[] }
+---@return table summary
+function LifeDimensionService.ApplyOriginConfig(state, cfg)
+    if type(state) ~= "table" then
+        return { ok = false, reason = "invalid_state" }
+    end
+    local ext = ensureLifeExt(state)
+    local existingOp = type(state.origin_profile) == "table" and state.origin_profile or {}
+    cfg = cfg or {}
+
+    local startYear = math.floor(GameState.Clamp(
+        GameState.SafeNum(cfg.start_year ~= nil and cfg.start_year or state.start_year, GameState.START_YEAR),
+        GameState.GRADUATION_YEAR_MIN,
+        GameState.GRADUATION_YEAR_MAX
+    ))
+    local backgroundId = (type(cfg.background_id) == "string" and cfg.background_id ~= "")
+        and cfg.background_id
+        or ((type(existingOp.background_id) == "string" and existingOp.background_id ~= "") and existingOp.background_id or "balanced")
+    local cityTier = (type(cfg.city_tier) == "string" and cfg.city_tier ~= "")
+        and cfg.city_tier
+        or ((type(existingOp.city_tier) == "string" and existingOp.city_tier ~= "") and existingOp.city_tier
+            or (state.profile and state.profile.city) or "tier2")
+
+    local rawTraits = type(cfg.traits) == "table" and cfg.traits or (type(existingOp.traits) == "table" and existingOp.traits or {})
+    local cleanTraits = {}
+    local seenTrait = {}
+    for i = 1, #rawTraits do
+        local tid = rawTraits[i]
+        if type(tid) == "string" and findItemById(ORIGIN_TRAITS, tid) ~= nil and not seenTrait[tid] then
+            seenTrait[tid] = true
+            table.insert(cleanTraits, tid)
+            if #cleanTraits >= 2 then
+                break
+            end
+        end
+    end
+
+    local era = GameState.GetEraData()
+    local arch = LifeDimensionService.GetEraArchetype(startYear)
+    local yp = (era and type(era.getYearProfile) == "function") and era.getYearProfile(startYear) or nil
+    local yd = GameState.GetYearInfo(startYear)
+
+    -- 同步基础年份、时代基底与档案元数据
+    state.start_year = startYear
+    state.year = startYear
+    state.era_archetype = arch.id
+    if type(state.world) == "table" then
+        state.world.era_year = startYear
+        state.world.era_group = (yd and yd.era_group) or GameState.GetEraGroup(startYear)
+    end
+    if type(state.events) == "table" and yd and type(yd.headline) == "string" and yd.headline ~= "" then
+        state.events.last_headline = yd.headline
+    end
+
+    local mods = {
+        skill_growth_mult = 1.0,
+        stock_discount = 0.0,
+        opex_discount = 0.0,
+        daily_rent = 0.0,
+        night_efficiency_mult = 1.0,
+        overwork_damage_mult = 1.0,
+        overwork_stamina_threshold = 15.0,
+        valuation_mult_add = 0.0,
+        price_bonus_mult = 0.0,
+        negotiation_composure = false,
+        family_pressure = false,
+        negotiator = false,
+        contract_insight = false,
+    }
+    state.origin_profile = {
+        background_id = backgroundId,
+        city_tier = cityTier,
+        traits = cleanTraits,
+        modifiers = mods,
+    }
+
+    if ext.origin_config_applied == true then
+        local newlyAlready = LifeDimensionService.SyncDistrictUnlocks(state)
+        return {
+            ok = true,
+            already_applied = true,
+            start_year = startYear,
+            archetype = arch,
+            background_id = backgroundId,
+            city_tier = cityTier,
+            traits = cleanTraits,
+            unlocked_districts = newlyAlready,
+        }
+    end
+    ext.origin_config_applied = true
+
+    local isDefault2015 = (startYear == 2015 and backgroundId == "balanced" and cityTier == "tier2" and #cleanTraits == 0)
+    if isDefault2015 then
+        local newlyDef = LifeDimensionService.SyncDistrictUnlocks(state)
+        return {
+            ok = true,
+            start_year = startYear,
+            archetype = arch,
+            background_id = backgroundId,
+            city_tier = cityTier,
+            traits = cleanTraits,
+            unlocked_districts = newlyDef,
+        }
+    end
+
+    -- 1. 时代基底机制差异（非 2015 时生效，绝不改动 2015 默认首夜 ¥14,800 基线）
+    if startYear ~= 2015 then
+        local cashMult = GameState.SafeNum(yp and yp.start_cash_mult or arch.start_cash_mult, 1.0)
+        if state.profile then
+            local baseSavings = GameState.SafeNum(state.profile.locked_graduation_savings, 14800.0)
+            state.profile.locked_graduation_savings = math.max(12500.0, math.floor(baseSavings * cashMult + 0.5)) + 0.0
+        end
+        if arch.id == "era_cash_physical" then
+            GameState.SetFlag(state, "era_cash_physical_open", true)
+            if state.stall then
+                state.stall.regulars = GameState.Clamp(GameState.SafeNum(state.stall.regulars, 6.0) + 4.0, 0.0, 100.0)
+            end
+        elseif arch.id == "era_traffic_resilience" then
+            GameState.SetFlag(state, "era_traffic_resilience_open", true)
+            if state.stall then
+                state.stall.online_order_mult = math.max(GameState.SafeNum(state.stall.online_order_mult, 1.0), 1.12)
+            end
+        elseif arch.id == "era_ai_opc" then
+            GameState.SetFlag(state, "era_ai_opc_open", true)
+            if state.skills then
+                state.skills.tech = GameState.Clamp(GameState.SafeNum(state.skills.tech, 18.0) + 3.0, 0.0, 100.0)
+            end
+            if state.startup then
+                state.startup.pmf = GameState.Clamp(math.max(GameState.SafeNum(state.startup.pmf, 0.0), 10.0), 0.0, 100.0)
+            end
+        end
+        GameState.AddTimeline(state, string.format("以 %d 年【%s】开局，踏入属于这个年代的毕业十字路口。", startYear, arch.name or arch.id), "start")
+    end
+
+    -- 2. 双刃剑出身机制落地
+    local bgDef = findItemById(ORIGIN_BACKGROUNDS, backgroundId)
+    if bgDef ~= nil then
+        if backgroundId == "student_loan" then
+            if type(state.finance) ~= "table" then
+                state.finance = { deposit = 0.0, stock_value = 0.0, stock_cost = 0.0, has_house = false, house_value = 0.0, house_loan = 0.0, student_loan = 0.0 }
+            end
+            state.finance.student_loan = GameState.SafeNum(bgDef.student_loan, 6000.0)
+            mods.skill_growth_mult = GameState.SafeNum(bgDef.skill_growth_mult, 1.35)
+            mods.negotiation_composure = true
+            state.skills.knowledge = GameState.Clamp(GameState.SafeNum(state.skills.knowledge, 22.0) + 4.0, 0.0, 100.0)
+            state.skills.courage = GameState.Clamp(GameState.SafeNum(state.skills.courage, 18.0) + 3.0, 0.0, 100.0)
+            GameState.AddTimeline(state, "出身【小镇做题家】：背 ¥6,000 助学贷出发，技能成长 +35%、谈判更具抗压底气。", "start")
+        elseif backgroundId == "family_shop" then
+            mods.stock_discount = mods.stock_discount + GameState.SafeNum(bgDef.stock_discount, 0.15)
+            mods.family_pressure = true
+            if state.profile then
+                state.profile.locked_graduation_savings = GameState.SafeNum(state.profile.locked_graduation_savings, 14800.0) + GameState.SafeNum(bgDef.savings_bonus, 1800.0)
+            end
+            state.skills.business = GameState.Clamp(GameState.SafeNum(state.skills.business, 16.0) + 3.0, 0.0, 100.0)
+            GameState.AddTimeline(state, "出身【城郊老铺家庭】：进货 -15%、退路金 +¥1,800，但家人盼稳的牵挂也会频频袭来。", "start")
+        elseif backgroundId == "tech_geek" then
+            state.skills.tech = GameState.Clamp(GameState.SafeNum(state.skills.tech, 18.0) + GameState.SafeNum(bgDef.tech_bonus, 2.0), 0.0, 100.0)
+            if state.startup then
+                state.startup.pmf = GameState.Clamp(GameState.SafeNum(state.startup.pmf, 0.0) + GameState.SafeNum(bgDef.pmf_bonus, 12.0), 0.0, 100.0)
+            end
+            local cap = GameState.SafeNum(bgDef.stamina_max, 84.0)
+            state.resources.stamina_max = cap
+            state.resources.stamina = math.min(GameState.SafeNum(state.resources.stamina, cap), cap)
+            mods.overwork_stamina_threshold = GameState.SafeNum(bgDef.overwork_stamina_threshold, 20.0)
+            GameState.AddTimeline(state, "出身【极客斜杠】：自带技术 +2 与半成品开源代码 (PMF+12)，但体力上限偏低需防过劳。", "start")
+        elseif backgroundId == "drifter" then
+            mods.daily_rent = mods.daily_rent + GameState.SafeNum(bgDef.daily_rent, 45.0)
+            mods.valuation_mult_add = mods.valuation_mult_add + GameState.SafeNum(bgDef.valuation_mult_add, 0.18)
+            mods.price_bonus_mult = mods.price_bonus_mult + GameState.SafeNum(bgDef.price_bonus_mult, 0.18)
+            if state.startup then
+                state.startup.valuation_mult = GameState.SafeNum(state.startup.valuation_mult, 1.0) + GameState.SafeNum(bgDef.valuation_mult_add, 0.18)
+            end
+            state.resources.network = GameState.Clamp(GameState.SafeNum(state.resources.network, 22.0) + 6.0, 0.0, 100.0)
+            GameState.AddTimeline(state, "出身【跨城漂泊者】：日租开销承压，换来更广人脉与 +18% 客单/估值天花板。", "start")
+        end
+    end
+
+    -- 3. 城市能级落地
+    local cityDef = findItemById(ORIGIN_CITIES, cityTier)
+    if cityDef ~= nil then
+        if state.profile then
+            state.profile.city = cityDef.id
+            state.profile.city_name = cityDef.name
+            state.profile.city_coef = cityDef.income_mult
+        end
+        if state.stats then
+            state.stats.returned_hometown = (cityDef.id == "county")
+        end
+        if cityDef.id == "tier1" then
+            if ext.city_modifier_applied ~= "tier1" then
+                state.resources.network = GameState.Clamp(GameState.SafeNum(state.resources.network, 22.0) + GameState.SafeNum(cityDef.network_bonus, 8.0), 0.0, 100.0)
+                ext.city_modifier_applied = "tier1"
+            end
+            mods.daily_rent = mods.daily_rent + GameState.SafeNum(cityDef.daily_rent_add, 35.0)
+            mods.valuation_mult_add = mods.valuation_mult_add + GameState.SafeNum(cityDef.valuation_mult_add, 0.15)
+            if state.startup then
+                state.startup.valuation_mult = GameState.SafeNum(state.startup.valuation_mult, 1.0) + GameState.SafeNum(cityDef.valuation_mult_add, 0.15)
+            end
+        elseif cityDef.id == "county" then
+            mods.stock_discount = mods.stock_discount + GameState.SafeNum(cityDef.stock_discount_add, 0.08)
+            mods.valuation_mult_add = mods.valuation_mult_add + GameState.SafeNum(cityDef.valuation_mult_add, -0.10)
+            if state.startup then
+                state.startup.valuation_mult = math.max(0.75, GameState.SafeNum(state.startup.valuation_mult, 1.0) + GameState.SafeNum(cityDef.valuation_mult_add, -0.10))
+            end
+            if ext.city_modifier_applied ~= "county" then
+                if state.family_state then
+                    state.family_state.parents_rel = GameState.Clamp(GameState.SafeNum(state.family_state.parents_rel, 74.0) + GameState.SafeNum(cityDef.parents_rel_bonus, 10.0), 0.0, 100.0)
+                end
+                ext.city_modifier_applied = "county"
+            end
+            state.resources.mood = GameState.Clamp(GameState.SafeNum(state.resources.mood, 74.0) + 5.0, 0.0, 100.0)
+        end
+    end
+
+    -- 4. 玩法特质落地（最多 2 个）
+    for i = 1, #cleanTraits do
+        local tid = cleanTraits[i]
+        if tid == "negotiator" then
+            state.skills.eloquence = GameState.Clamp(GameState.SafeNum(state.skills.eloquence, 16.0) + 4.0, 0.0, 100.0)
+            mods.negotiator = true
+        elseif tid == "night_owl" then
+            mods.night_efficiency_mult = 1.20
+            mods.overwork_damage_mult = 0.50
+        elseif tid == "hometown_net" then
+            GameState.AdjustNpcRelation(state, "lao_chen", 25.0)
+            GameState.AdjustNpcRelation(state, "mei_jie", 25.0)
+            LifeDimensionService.SyncPassivePerks(state)
+        elseif tid == "frugal_master" then
+            mods.stock_discount = mods.stock_discount + 0.12
+            mods.opex_discount = 0.12
+            mods.contract_insight = true
+        end
+    end
+
+    -- 非默认开局点亮首条年代手机消息提示
+    state.phone_unread = math.max(1, math.floor(GameState.SafeNum(state.phone_unread, 0)))
+
+    local newlyUnlocked = LifeDimensionService.SyncDistrictUnlocks(state)
+    return {
+        ok = true,
+        start_year = startYear,
+        archetype = arch,
+        background_id = backgroundId,
+        city_tier = cityTier,
+        traits = cleanTraits,
+        modifiers = mods,
+        unlocked_districts = newlyUnlocked,
+    }
+end
+
+--- 日结结算月供、助学贷、跨城房租与过劳健康判定（由 TimeCycleManager.FinishDay 调用）
+---@param state table
+---@return table lifeTick { mortgage_paid: number, student_loan_paid: number, rent_paid: number, hospitalized: boolean, notes: string[] }
 function LifeDimensionService.TickDailyLife(state)
-    local out = { mortgage_paid = 0.0, hospitalized = false, notes = {} }
+    local out = { mortgage_paid = 0.0, student_loan_paid = 0.0, rent_paid = 0.0, hospitalized = false, notes = {} }
     if type(state) ~= "table" or type(state.resources) ~= "table" then
         return out
     end
@@ -509,15 +1128,73 @@ function LifeDimensionService.TickDailyLife(state)
         end
     end
 
-    -- 2. 过劳健康判定（长期低体力硬撑扣健康，跌破 25 触发急诊住院）
+    -- 1b. 助学贷每日低息扣还（小镇做题家出身；保留安全底线防止进货死锁）
+    local studentLoan = GameState.SafeNum(state.finance and state.finance.student_loan, 0.0)
+    if studentLoan > 0.5 then
+        local installment = math.min(studentLoan, 150.0)
+        local safetyFloor = (state.buildings and (state.buildings.stall_stock or 0) <= 0) and 60.0 or 0.0
+        if state.resources.cash >= installment + safetyFloor then
+            state.resources.cash = state.resources.cash - installment
+            state.finance.student_loan = math.max(0.0, studentLoan - installment)
+            out.student_loan_paid = installment
+            if state.finance.student_loan <= 0.5 then
+                state.finance.student_loan = 0.0
+                state.resources.mood = GameState.Clamp(state.resources.mood + 12.0, 0.0, 100.0)
+                state.resources.reputation = GameState.Clamp(state.resources.reputation + 8.0, 0.0, 100.0)
+                GameState.AddMilestone(state, "student_loan_cleared", "还清全部助学贷款")
+                GameState.AddTimeline(state, "还清最后一笔助学贷，彻底轻装上阵！心态 +12、声望 +8。", "life")
+                table.insert(out.notes, string.format("【助学贷清零】扣还最后 %s，全部助学贷已还清！心态 +12、声望 +8！", GameState.FormatMoney(installment)))
+            else
+                table.insert(out.notes, string.format("助学贷日还：-%s（剩余 %s）", GameState.FormatMoney(installment), GameState.FormatMoney(state.finance.student_loan)))
+            end
+        else
+            table.insert(out.notes, "【助学贷宽限】今日流动资金紧张，助学贷免息顺延一日。")
+        end
+    end
+
+    -- 1c. 跨城漂泊者 / 一线城市无房期间的每日合租房租（买房后自动免除，抠门账房减免 12%）
+    local rawRent = GameState.SafeNum(LifeDimensionService.GetOriginModifier(state, "daily_rent", 0.0), 0.0)
+    local hasHouse = (type(state.finance) == "table" and state.finance.has_house == true)
+    if rawRent > 0.5 and not hasHouse then
+        local opexDisc = GameState.Clamp(GameState.SafeNum(LifeDimensionService.GetOriginModifier(state, "opex_discount", 0.0), 0.0), 0.0, 0.30)
+        local rent = math.max(1.0, math.floor(rawRent * (1.0 - opexDisc) + 0.5))
+        local safetyFloor = (state.buildings and (state.buildings.stall_stock or 0) <= 0) and 60.0 or 0.0
+        if state.resources.cash >= rent + safetyFloor then
+            state.resources.cash = state.resources.cash - rent
+            out.rent_paid = rent
+            table.insert(out.notes, string.format("跨城合租房租：-%s（置业买房后免缴）", GameState.FormatMoney(rent)))
+        else
+            state.resources.mood = GameState.Clamp(state.resources.mood - 3.0, 0.0, 100.0)
+            state.phone_unread = math.floor(GameState.SafeNum(state.phone_unread, 0)) + 1
+            table.insert(out.notes, string.format("【房租提醒】现金不足以支付今日合租房租 %s，房东发来催租消息。", GameState.FormatMoney(rent)))
+        end
+    end
+
+    -- 1d. 城郊老铺家庭：家人周期性催稳事件（每 3 天当声望 < 60 触发亲情拉扯并推送手机消息）
+    local hasFamilyPressure = (LifeDimensionService.GetOriginModifier(state, "family_pressure", false) == true)
+    local nextDayCount = math.floor(GameState.SafeNum(state.stats and state.stats.days_completed, 0)) + 1
+    if hasFamilyPressure and (nextDayCount % 3 == 0) and GameState.SafeNum(state.resources.reputation, 0.0) < 60.0 then
+        if state.family_state then
+            state.family_state.parents_rel = GameState.Clamp(GameState.SafeNum(state.family_state.parents_rel, 74.0) - 2.0, 0.0, 100.0)
+        end
+        state.resources.mood = GameState.Clamp(state.resources.mood - 2.0, 0.0, 100.0)
+        state.phone_unread = math.floor(GameState.SafeNum(state.phone_unread, 0)) + 1
+        table.insert(out.notes, "【家人催稳】家族群里又催你考编或回老铺帮忙（亲情-2、心态-2），可去[消息]回复沟通！")
+    end
+
+    -- 2. 过劳健康判定（长期低体力硬撑扣健康，跌破 25 触发急诊住院；铁胃夜猫减半、极客斜杠阈值略敏感）
     local stamina = GameState.SafeNum(state.resources.stamina, 100.0)
-    if stamina <= 15.0 then
+    local overworkThreshold = GameState.SafeNum(LifeDimensionService.GetOriginModifier(state, "overwork_stamina_threshold", 15.0), 15.0)
+    local overworkDmgMult = GameState.SafeNum(LifeDimensionService.GetOriginModifier(state, "overwork_damage_mult", 1.0), 1.0)
+    if stamina <= overworkThreshold then
         ext.low_stamina_streak = math.floor(GameState.SafeNum(ext.low_stamina_streak, 0)) + 1
         if state.stats then
             state.stats.overdraft_days = math.floor(GameState.SafeNum(state.stats.overdraft_days, 0)) + 1
         end
-        state.resources.health = GameState.Clamp(state.resources.health - 8.0, 0.0, 100.0)
-        table.insert(out.notes, "【过劳提醒】体力透支收摊，健康 -8，记得在[人生]面板休养回血。")
+        local dmg = math.max(1.0, math.floor(8.0 * overworkDmgMult + 0.5))
+        state.resources.health = GameState.Clamp(state.resources.health - dmg, 0.0, 100.0)
+        local owlTag = (overworkDmgMult < 0.99) and "（铁胃夜猫减半）" or ""
+        table.insert(out.notes, string.format("【过劳提醒】体力透支收摊，健康 -%d%s，记得在[人生]面板休养回血。", math.floor(dmg), owlTag))
     else
         ext.low_stamina_streak = math.max(0, math.floor(GameState.SafeNum(ext.low_stamina_streak, 0)) - 1)
     end

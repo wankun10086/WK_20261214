@@ -23,6 +23,8 @@ local FONT_SIZE = HUDTheme.FONT_SIZE
 ---@field onOpenStall? fun()
 ---@field onOpenStartup? fun()
 ---@field onOpenLife? fun()
+---@field onOpenPhoneFeed? fun()
+---@field onOpenTravel? fun()
 ---@field onOpenSettings? fun()
 ---@field onSave? fun()
 ---@field onCycleCamera? fun()
@@ -60,6 +62,8 @@ local FONT_SIZE = HUDTheme.FONT_SIZE
 ---@field trackedQuest? { title: string, hint: string, progressText: string, tag?: string, distance?: number|nil, readyEra?: boolean }|nil
 ---@field eraKpiText? string|nil
 ---@field hasBlueprintUnlock? boolean
+---@field phoneUnreadCount? integer
+---@field unlockedDistrictCount? integer
 ---@field timedCommission? { title: string, remaining: number, total: number }|nil
 
 ---@class MinimalHUDNoticeItem
@@ -134,6 +138,14 @@ local FONT_SIZE = HUDTheme.FONT_SIZE
 ---@field startupPillVisual_ Panel
 ---@field startupPillLabel_ Label
 ---@field lastStartupPillKey_ string
+---@field phonePill_ Panel
+---@field phonePillVisual_ Panel
+---@field phonePillLabel_ Label
+---@field lastPhonePillKey_ string
+---@field travelPill_ Panel
+---@field travelPillVisual_ Panel
+---@field travelPillLabel_ Label
+---@field lastTravelPillKey_ string
 local MinimalHUD = {}
 MinimalHUD.__index = MinimalHUD
 
@@ -214,7 +226,7 @@ local function buildBottomPill(id, text, onClick)
     })
     local visualPill = UI.Panel({
         height = 36,
-        paddingHorizontal = 12,
+        paddingHorizontal = 10,
         borderRadius = 18,
         backgroundColor = COLORS.glassBgStrong,
         borderColor = COLORS.glassBorderStrong,
@@ -283,6 +295,8 @@ function MinimalHUD:Init(callbacks)
     self.actionBaseBorder_ = COLORS.warmOrange
     self.lastStartupPillKey_ = ""
     self.lastLifePillKey_ = ""
+    self.lastPhonePillKey_ = ""
+    self.lastTravelPillKey_ = ""
 
     -- ========================================================================
     -- 1. 顶部信息分层：主行（现金优先 + 跳字 + 时钟 + 固定语义操作钮）+ 二级紧凑状态行
@@ -824,6 +838,22 @@ function MinimalHUD:Init(callbacks)
     self.lifePill_ = lifePill
     self.lifePillVisual_ = lifeVisual
     self.lifePillLabel_ = lifeLbl
+    local phonePill, phoneLbl, phoneVisual = buildBottomPill("hud_btn_phone_feed", "[消息]", function()
+        if type(self.callbacks_.onOpenPhoneFeed) == "function" then
+            self.callbacks_.onOpenPhoneFeed()
+        end
+    end)
+    self.phonePill_ = phonePill
+    self.phonePillVisual_ = phoneVisual
+    self.phonePillLabel_ = phoneLbl
+    local travelPill, travelLbl, travelVisual = buildBottomPill("hud_btn_travel", "[通勤]", function()
+        if type(self.callbacks_.onOpenTravel) == "function" then
+            self.callbacks_.onOpenTravel()
+        end
+    end)
+    self.travelPill_ = travelPill
+    self.travelPillVisual_ = travelVisual
+    self.travelPillLabel_ = travelLbl
     local settingsPill, _ = buildBottomPill("hud_btn_settings", "[设置]", function()
         if type(self.callbacks_.onOpenSettings) == "function" then
             self.callbacks_.onOpenSettings()
@@ -844,13 +874,13 @@ function MinimalHUD:Init(callbacks)
     self.bottomDock_ = UI.Panel({
         id = "hudBottomDock",
         position = "absolute",
-        right = 16,
+        right = 14,
         bottom = 12,
         flexDirection = "row",
         alignItems = "center",
-        gap = 6,
+        gap = 5,
         pointerEvents = "box-none",
-        children = { questPill, stallPill, startupPill, lifePill, settingsPill, savePill, camPill },
+        children = { questPill, stallPill, startupPill, lifePill, phonePill, travelPill, settingsPill, savePill, camPill },
     })
 
     -- ========================================================================
@@ -1313,6 +1343,42 @@ function MinimalHUD:Refresh(view)
                 self.lifePillLabel_:SetText("[人生]")
                 self.lifePillLabel_.props.fontColor = COLORS.text
                 self.lifePillVisual_.props.borderColor = COLORS.glassBorderStrong
+            end
+        end
+    end
+
+    -- 4d. 底部 [消息] 时代群聊/谈判未读高亮提示
+    if self.phonePill_ ~= nil then
+        local unread = math.floor(tonumber(view.phoneUnreadCount) or 0)
+        local phoneKey = (unread > 0) and "unread" or "normal"
+        if phoneKey ~= self.lastPhonePillKey_ then
+            self.lastPhonePillKey_ = phoneKey
+            if unread > 0 then
+                self.phonePillLabel_:SetText("[消息·新]")
+                self.phonePillLabel_.props.fontColor = COLORS.textGold
+                self.phonePillVisual_.props.borderColor = COLORS.warmOrange
+                self.phonePillVisual_.props.backgroundColor = { 54, 34, 16, 232 }
+            else
+                self.phonePillLabel_:SetText("[消息]")
+                self.phonePillLabel_.props.fontColor = COLORS.text
+                self.phonePillVisual_.props.borderColor = COLORS.glassBorderStrong
+                self.phonePillVisual_.props.backgroundColor = COLORS.glassBgStrong
+            end
+        end
+    end
+
+    -- 4e. 底部 [通勤] 外扩街区解锁状态提示
+    if self.travelPill_ ~= nil then
+        local uCnt = math.floor(tonumber(view.unlockedDistrictCount) or 0)
+        local travelKey = (uCnt > 0) and "unlocked" or "core"
+        if travelKey ~= self.lastTravelPillKey_ then
+            self.lastTravelPillKey_ = travelKey
+            if uCnt > 0 then
+                self.travelPillLabel_.props.fontColor = COLORS.techBlue
+                self.travelPillVisual_.props.borderColor = COLORS.techBlue
+            else
+                self.travelPillLabel_.props.fontColor = COLORS.text
+                self.travelPillVisual_.props.borderColor = COLORS.glassBorderStrong
             end
         end
     end

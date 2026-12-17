@@ -35,6 +35,8 @@ local MaterialLibrary = require("world.MaterialLibrary")
 ---@field stallBoost_ number
 ---@field officeAlert_ boolean
 ---@field eraLedColor_ Color
+---@field currentEraYear_ integer
+---@field eraGrade_ table
 ---@field elapsed_ number
 ---@field lightsDirty_ boolean
 ---@field lightsInitialized_ boolean
@@ -62,6 +64,73 @@ local GND_NIGHT = Color(0.16, 0.18, 0.25)
 local SUN_DAY = Color(1.0, 0.95, 0.86)
 local SUN_DUSK = Color(1.0, 0.58, 0.30)
 local MOON_COLOR = Color(0.58, 0.72, 1.0)
+
+-- 四大年代光照色温微调档（温和叠乘/插值，绝不破坏昼夜与阵雨平滑过渡）
+local ERA_COLOR_GRADES = {
+    retro_gold = {
+        id = "retro_gold",
+        label = "怀旧胶片暖金",
+        sunTint = Color(1.00, 0.88, 0.64),
+        sunStrength = 0.22,
+        moonTint = Color(0.76, 0.78, 0.88),
+        moonStrength = 0.18,
+        skyTint = Color(0.94, 0.80, 0.56),
+        skyStrength = 0.14,
+        horTint = Color(1.00, 0.76, 0.48),
+        horStrength = 0.18,
+    },
+    vibrant_orange = {
+        id = "vibrant_orange",
+        label = "鲜活夜市暖橙",
+        sunTint = Color(1.00, 0.86, 0.70),
+        sunStrength = 0.10,
+        moonTint = Color(0.62, 0.73, 0.96),
+        moonStrength = 0.08,
+        skyTint = Color(0.98, 0.74, 0.50),
+        skyStrength = 0.07,
+        horTint = Color(1.00, 0.66, 0.40),
+        horStrength = 0.12,
+    },
+    resilient_bluegrey = {
+        id = "resilient_bluegrey",
+        label = "清冷韧性蓝灰",
+        sunTint = Color(0.82, 0.89, 0.96),
+        sunStrength = 0.22,
+        moonTint = Color(0.52, 0.66, 0.84),
+        moonStrength = 0.22,
+        skyTint = Color(0.46, 0.58, 0.72),
+        skyStrength = 0.18,
+        horTint = Color(0.56, 0.66, 0.78),
+        horStrength = 0.20,
+    },
+    cyber_cyan = {
+        id = "cyber_cyan",
+        label = "赛博青蓝",
+        sunTint = Color(0.76, 0.94, 1.00),
+        sunStrength = 0.18,
+        moonTint = Color(0.38, 0.78, 1.00),
+        moonStrength = 0.24,
+        skyTint = Color(0.24, 0.66, 0.96),
+        skyStrength = 0.16,
+        horTint = Color(0.32, 0.76, 0.98),
+        horStrength = 0.18,
+    },
+}
+
+---@param year integer
+---@return table
+local function resolveEraGrade(year)
+    local y = math.floor(tonumber(year) or 2015)
+    if y <= 2011 then
+        return ERA_COLOR_GRADES.retro_gold
+    elseif y <= 2019 then
+        return ERA_COLOR_GRADES.vibrant_orange
+    elseif y <= 2022 then
+        return ERA_COLOR_GRADES.resilient_bluegrey
+    else
+        return ERA_COLOR_GRADES.cyber_cyan
+    end
+end
 
 ---@param e0 number
 ---@param e1 number
@@ -127,6 +196,8 @@ function AtmosphereController.Create(scene, layoutData)
     self.stallBoost_ = 1.0
     self.officeAlert_ = false
     self.eraLedColor_ = Color(0.96, 0.42, 0.34)
+    self.currentEraYear_ = 2015
+    self.eraGrade_ = resolveEraGrade(2015)
     self.elapsed_ = 0.0
     self.lightsDirty_ = true
     self.lightsInitialized_ = false
@@ -290,12 +361,15 @@ function AtmosphereControllerInstance:SetTimeOfDay(hour, forceLightRefresh)
     end
     self.nightFactor_ = nightFactor
 
-    -- 太阳/月亮方向光
+    -- 太阳/月亮方向光（叠合当前年代色温微调，不破坏昼夜平滑过渡）
+    local grade = self.eraGrade_ or ERA_COLOR_GRADES.vibrant_orange
+    local rainGradeAtten = isRain and 0.65 or 1.0
     if self.sunNode_ ~= nil and self.sunLight_ ~= nil then
         if sunElev > -0.04 then
             local dir = Vector3(-math.cos(angle), -math.max(0.18, sunElev), 0.42):Normalized()
             self.sunNode_.direction = dir
             local sunCol = SUN_DUSK:Lerp(SUN_DAY, smoothstep(0.0, 0.45, sunElev))
+            sunCol = sunCol:Lerp(grade.sunTint, grade.sunStrength * rainGradeAtten)
             if isRain then
                 sunCol = sunCol:Lerp(Color(0.65, 0.72, 0.85), 0.55)
             end
@@ -305,15 +379,17 @@ function AtmosphereControllerInstance:SetTimeOfDay(hour, forceLightRefresh)
         else
             -- 夜间柔月光（托亮建筑与角色暗面，杜绝死黑墙面）
             self.sunNode_.direction = Vector3(0.45, -0.68, -0.55):Normalized()
-            self.sunLight_.color = MOON_COLOR
+            self.sunLight_.color = MOON_COLOR:Lerp(grade.moonTint, grade.moonStrength * rainGradeAtten)
             self.sunLight_.brightness = isRain and 0.88 or 1.18
         end
     end
 
-    -- 天空与雾色（确保雾色与地平线一致，无色差接缝）
+    -- 天空与雾色（确保雾色与地平线一致，无色差接缝；按年代色温做温和润色）
     local topCol = TOP_NIGHT:Lerp(TOP_DAY, dayWeight):Lerp(TOP_DUSK, duskWeight * 0.55)
     local horCol = HOR_NIGHT:Lerp(HOR_DAY, dayWeight):Lerp(HOR_DUSK, duskWeight * 0.82)
     local gndCol = GND_NIGHT:Lerp(GND_DAY, dayWeight)
+    topCol = topCol:Lerp(grade.skyTint, grade.skyStrength * rainGradeAtten)
+    horCol = horCol:Lerp(grade.horTint, grade.horStrength * rainGradeAtten)
     if isRain then
         topCol = topCol:Lerp(TOP_RAIN, 0.65)
         horCol = horCol:Lerp(HOR_RAIN, 0.65)
@@ -410,23 +486,38 @@ function AtmosphereControllerInstance:SetWeather(weather)
     self:SetTimeOfDay(self.currentHour_, true)
 end
 
---- 根据年代切换十字路口大屏溢光主色
+--- 根据年代切换十字路口大屏溢光主色与全街区光照色温（2008-2011 暖金 / 2015-2019 暖橙 / 2020-2022 蓝灰 / 2023+ 赛博青蓝）
 ---@param year integer
 function AtmosphereControllerInstance:SetEraLightTint(year)
     local y = math.floor(tonumber(year) or 2015)
+    self.currentEraYear_ = y
+    self.eraGrade_ = resolveEraGrade(y)
     if y >= 2030 then
         self.eraLedColor_ = Color(0.24, 0.76, 1.0)
     elseif y >= 2023 then
-        self.eraLedColor_ = Color(0.52, 0.40, 1.0)
+        self.eraLedColor_ = Color(0.32, 0.78, 1.0)
     elseif y >= 2020 then
-        self.eraLedColor_ = Color(0.32, 0.70, 0.98)
+        self.eraLedColor_ = Color(0.42, 0.66, 0.88)
     elseif y >= 2018 then
         self.eraLedColor_ = Color(1.0, 0.62, 0.24)
-    else
+    elseif y >= 2012 then
         self.eraLedColor_ = Color(0.96, 0.40, 0.30)
+    else
+        self.eraLedColor_ = Color(1.00, 0.74, 0.32)
     end
-    self:_refreshStreetLights()
+    self:SetTimeOfDay(self.currentHour_, true)
     self.lightsDirty_ = false
+end
+
+--- 获取当前生效的年代色温档信息
+---@return { year: integer, id: string, label: string }
+function AtmosphereControllerInstance:GetEraColorGrade()
+    local g = self.eraGrade_ or ERA_COLOR_GRADES.vibrant_orange
+    return {
+        year = self.currentEraYear_ or 2015,
+        id = g.id,
+        label = g.label,
+    }
 end
 
 --- 摊位升级（Lv2 霓虹灯牌）增强主角摊位暖光焦点

@@ -3,9 +3,12 @@
 --- 纯 Lua 5.4，零 3D/UI 引擎依赖，金额统一半角 ¥/元，所有小数状态字段均以浮点初始化
 local GameState = {}
 
-GameState.SCHEMA_VERSION = 5
+GameState.SCHEMA_VERSION = 6
+GameState.MIN_YEAR = 2008
 GameState.START_YEAR = 2015
 GameState.END_YEAR = 2035
+GameState.GRADUATION_YEAR_MIN = 2008
+GameState.GRADUATION_YEAR_MAX = 2024
 
 GameState.SKILL_KEYS = {
     "knowledge",
@@ -179,7 +182,7 @@ end
 ---@return table
 function GameState.GetYearInfo(year)
     local era = GameState.GetEraData()
-    local y = math.floor(GameState.Clamp(year, GameState.START_YEAR, GameState.END_YEAR))
+    local y = math.floor(GameState.Clamp(year, GameState.MIN_YEAR, GameState.END_YEAR))
     if era then
         if type(era.getYear) == "function" then
             local d = era.getYear(y)
@@ -213,7 +216,7 @@ end
 ---@return string
 function GameState.GetEraGroup(year)
     local era = GameState.GetEraData()
-    local y = math.floor(GameState.Clamp(year, GameState.START_YEAR, GameState.END_YEAR))
+    local y = math.floor(GameState.Clamp(year, GameState.MIN_YEAR, GameState.END_YEAR))
     if era and type(era.getEraGroup) == "function" then
         return era.getEraGroup(y)
     end
@@ -229,10 +232,12 @@ end
 ---@return number
 function GameState.GetDaySettlementMult(year)
     local era = GameState.GetEraData()
-    local y = math.floor(GameState.Clamp(year, GameState.START_YEAR, GameState.END_YEAR))
+    local y = math.floor(GameState.Clamp(year, GameState.MIN_YEAR, GameState.END_YEAR))
     if era and type(era.getDaySettlementMult) == "function" then
         return GameState.SafeNum(era.getDaySettlementMult(y), 6.0)
     end
+    if y <= 2011 then return 4.5 end
+    if y <= 2014 then return 5.4 end
     if y <= 2017 then return 6.0 end
     if y <= 2019 then return 14.0 end
     if y <= 2022 then return 18.0 end
@@ -246,7 +251,7 @@ end
 ---@return number
 function GameState.GetEraMultiplier(year, industryTag)
     local era = GameState.GetEraData()
-    local y = math.floor(GameState.Clamp(year, GameState.START_YEAR, GameState.END_YEAR))
+    local y = math.floor(GameState.Clamp(year, GameState.MIN_YEAR, GameState.END_YEAR))
     local tag = industryTag or "餐饮"
     if era and type(era.getMEra) == "function" then
         return GameState.SafeNum(era.getMEra(tag, y), 1.0)
@@ -260,7 +265,7 @@ end
 ---@return number
 function GameState.GetVcMultiplier(year, industryTag)
     local era = GameState.GetEraData()
-    local y = math.floor(GameState.Clamp(year, GameState.START_YEAR, GameState.END_YEAR))
+    local y = math.floor(GameState.Clamp(year, GameState.MIN_YEAR, GameState.END_YEAR))
     if era and type(era.getMVc) == "function" then
         return GameState.SafeNum(era.getMVc(y, industryTag), 1.0)
     end
@@ -321,7 +326,8 @@ function GameState.GetNetWorth(state)
     end
     local bizVal = GameState.GetBusinessValuation(state)
     local debt = GameState.SafeNum(state.debt_and_buffs and state.debt_and_buffs.personal_debt, 0.0)
-    return cash + deposit + stock + houseNet + bizVal - debt
+    local studentLoan = GameState.SafeNum(state.finance and state.finance.student_loan, 0.0)
+    return cash + deposit + stock + houseNet + bizVal - debt - studentLoan
 end
 
 --- 查找配置表选项辅助
@@ -602,14 +608,26 @@ function GameState.ApplyEffects(state, effects)
     local skillMap = type(effects.skill) == "table" and effects.skill or (type(effects.skills) == "table" and effects.skills or nil)
     if skillMap then
         applied.skills = {}
+        local skillGrowthMult = GameState.SafeNum(
+            state.origin_profile and state.origin_profile.modifiers and state.origin_profile.modifiers.skill_growth_mult,
+            1.0
+        )
         for rawKey, delta in pairs(skillMap) do
             local key = SKILL_ALIASES[rawKey]
             if key and sk[key] ~= nil then
                 local d = GameState.SafeNum(delta, 0.0)
+                if d > 0.0 and skillGrowthMult > 1.001 then
+                    d = d * skillGrowthMult
+                end
                 sk[key] = GameState.Clamp(sk[key] + d, 0.0, 100.0)
                 applied.skills[key] = d
             end
         end
+    end
+    if effects.student_loan ~= nil and type(state.finance) == "table" then
+        local d = GameState.SafeNum(effects.student_loan, 0.0)
+        state.finance.student_loan = math.max(0.0, GameState.SafeNum(state.finance.student_loan, 0.0) + d)
+        applied.student_loan = d
     end
     if type(effects.npc_affinity) == "table" then
         applied.npc_affinity = {}
@@ -647,8 +665,8 @@ function GameState.GetLifeViewWeights(lifeViewId)
     return DEFAULT_LIFE_VIEWS[targetId] or DEFAULT_LIFE_VIEWS.balanced
 end
 
---- 创建全新一局 2015 3D 实时状态
----@param options? table { regret?, regret_id?, education?, family?, city?, life_view?, real_you?, initial_cash?, start_hour?, seed? }
+--- 创建全新一局 2008-2024（默认 2015）3D 实时状态
+---@param options? table { start_year?, background_id?, city_tier?, traits?, regret?, regret_id?, education?, family?, city?, life_view?, real_you?, initial_cash?, start_hour?, seed? }
 ---@return table state
 function GameState.New(options)
     options = options or {}
@@ -657,9 +675,28 @@ function GameState.New(options)
     local layout = GameState.GetWorldLayout()
     local spawn = (layout and layout.PLAYER_SPAWN) or { x = 0.0, y = 0.0, z = -17.5, yaw = 0.0, zone = "A" }
 
+    local startYear = math.floor(GameState.Clamp(
+        GameState.SafeNum(options.start_year, GameState.START_YEAR),
+        GameState.GRADUATION_YEAR_MIN,
+        GameState.GRADUATION_YEAR_MAX
+    ))
+    local backgroundId = type(options.background_id) == "string" and options.background_id ~= "" and options.background_id or "balanced"
+    local rawCityTier = options.city_tier or options.city or "tier2"
+    local traitsCopy = {}
+    if type(options.traits) == "table" then
+        local seenTrait = {}
+        for i = 1, #options.traits do
+            local tid = options.traits[i]
+            if type(tid) == "string" and tid ~= "" and not seenTrait[tid] then
+                seenTrait[tid] = true
+                table.insert(traitsCopy, tid)
+            end
+        end
+    end
+
     local eduOpt = findOptionById(setup.educations, options.education or "bachelor")
     local famOpt = findOptionById(setup.families, options.family or "normal")
-    local cityOpt = findOptionById(setup.cities, options.city or "tier2")
+    local cityOpt = findOptionById(setup.cities, rawCityTier)
     local lvQuery = (options.life_view == "money") and "wealth" or (options.life_view or "balanced")
     local viewOpt = findOptionById(setup.life_views, lvQuery)
     local realOpt = findOptionById(setup.real_life_choices, options.real_you or "real_private")
@@ -673,19 +710,30 @@ function GameState.New(options)
 
     local eduId = (eduOpt and eduOpt.id) or "bachelor"
     local famId = (famOpt and famOpt.id) or "normal"
-    local cityId = (cityOpt and cityOpt.id) or "tier2"
+    local cityId = (cityOpt and cityOpt.id) or rawCityTier or "tier2"
     local viewId = (viewOpt and viewOpt.id) or "balanced"
     local startAge = math.floor(GameState.SafeNum(eduOpt and eduOpt.start_age, 22))
     local cityCoef = GameState.SafeNum(cityOpt and cityOpt.income_mult, DEFAULT_CITY_COEFS[cityId] or 1.0)
     local initCash = GameState.SafeNum(options.initial_cash, 0.0)
     local startHour = GameState.SafeNum(options.start_hour, 17.5)
-    local seed = math.floor(GameState.SafeNum(options.seed, os.time() % 1000000 + 201506))
-    local era2015 = GameState.GetYearInfo(2015)
+    local seed = math.floor(GameState.SafeNum(options.seed, os.time() % 1000000 + startYear * 100 + 6))
+    local eraStart = GameState.GetYearInfo(startYear)
+    local eraMod = GameState.GetEraData()
+    local yearProfile = (eraMod and type(eraMod.getYearProfile) == "function") and eraMod.getYearProfile(startYear) or nil
+    local eraArchetype = (yearProfile and yearProfile.archetype_id) or eraStart.era_archetype or "era_mobile_boom"
 
     local state = {
         schema_version = GameState.SCHEMA_VERSION,
         rng_state = seed,
-        year = 2015,
+        year = startYear,
+        start_year = startYear,
+        era_archetype = eraArchetype,
+        origin_profile = {
+            background_id = backgroundId,
+            city_tier = cityId,
+            traits = traitsCopy,
+            modifiers = {},
+        },
         age = startAge,
         regret_id = regretId,
         finished = false,
@@ -693,6 +741,8 @@ function GameState.New(options)
         blueprints_unlocked = {},
         era_branches = {},
         annual_reports = {},
+        narrative_history = {},
+        phone_unread = 0,
         daily_quests_day = 0,
         daily_quest_ids = {},
         life_ext = {
@@ -703,6 +753,7 @@ function GameState.New(options)
             daily_mortgage = 0.0,
             low_stamina_streak = 0,
             origin_applied = false,
+            origin_config_applied = false,
         },
         npc_perks_claimed = {},
         meta_bonuses = {},
@@ -713,8 +764,9 @@ function GameState.New(options)
             pos = { x = spawn.x + 0.0, y = spawn.y + 0.0, z = spawn.z + 0.0 },
             yaw = spawn.yaw + 0.0,
             zone = spawn.zone or "A",
-            era_year = 2015,
-            era_group = era2015.era_group or "Era_2015_Graduation",
+            era_year = startYear,
+            era_group = eraStart.era_group or GameState.GetEraGroup(startYear),
+            unlocked_districts = { west = false, east = false, north = false },
             day = 1,
             hour = startHour,
             day_elapsed_sec = 0.0,
@@ -919,6 +971,7 @@ function GameState.New(options)
             has_house = false,
             house_value = 0.0,
             house_loan = 0.0,
+            student_loan = 0.0,
         },
 
         family_state = {
@@ -933,7 +986,7 @@ function GameState.New(options)
 
         events = {
             flags = {},
-            last_headline = era2015.headline or "2015年6月：夜市挂起二维码，咖啡馆里人人攥着计划书。",
+            last_headline = eraStart.headline or "2015年6月：夜市挂起二维码，咖啡馆里人人攥着计划书。",
         },
 
         stats = {
@@ -968,7 +1021,7 @@ function GameState.New(options)
         end
     end
 
-    GameState.AddTimeline(state, "2015年6月毕业第一晚，踏出大学南门重来一次。", "start")
+    GameState.AddTimeline(state, string.format("%d年6月毕业第一晚，踏出大学南门重来一次。", startYear), "start")
     return state
 end
 
@@ -1002,7 +1055,11 @@ function GameState.GetHudSummary(state)
     local netWorth = GameState.GetNetWorth(state)
     return {
         year = math.floor(GameState.SafeNum(state.year, 2015)),
+        start_year = math.floor(GameState.SafeNum(state.start_year, 2015)),
+        era_archetype = state.era_archetype or "era_mobile_boom",
         era_group = w.era_group,
+        unlocked_districts = (type(w.unlocked_districts) == "table") and w.unlocked_districts or { west = false, east = false, north = false },
+        phone_unread = math.floor(GameState.SafeNum(state.phone_unread, 0)),
         day = math.floor(GameState.SafeNum(w.day, 1)),
         hour = w.hour,
         time_text = string.format("%02d:%02d", h, m),

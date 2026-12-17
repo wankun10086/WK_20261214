@@ -6,12 +6,211 @@
 
 local GameState = require("core.GameState")
 local StartupService = require("core.StartupService")
+local LifeDimensionService = require("core.LifeDimensionService")
 
 ---@class EraChoiceService
 local EraChoiceService = {}
 
 ---@type table<string, table>
 local ERA_CHOICES = {
+    era_2011_ecommerce = {
+        era_key = "era_2011_ecommerce",
+        era_year = 2011,
+        tag = "[2011 实业与电商岔路]",
+        tag_tone = "orange",
+        title = "实业铺面还是草根电商？",
+        prompt = "2011 年快递三通一达铺开全国，团购网站打得火热，趁着租金尚在洼地，你决定把第一桶现金押在哪条路？",
+        options = {
+            {
+                id = "ecom_warehouse",
+                title = "租城郊民房发淘宝冷面酱包",
+                subtitle = "抢跑草根电商红利，用纸箱胶带把街头味道发往全国",
+                branch_id = "branch_2011_ecom",
+                branch_tag = "持久分支：早期电商直发",
+                permanent_effect_desc = "永久线上客流 +22%，食材进货成本 -6%",
+                branch_bonuses = { online_order_mult_add = 0.22, stock_discount_add = 0.06 },
+                synergies = {
+                    { trait = "frugal_master", label = "抠门账房：包材降本 +¥2,000", effects = { cash = 2000, skill = { biz = 3 } } },
+                    { background = "drifter", label = "跨城漂泊者：跨省渠道 +¥2,800", effects = { cash = 2800, network = 5 } },
+                },
+                tags = {
+                    { text = "+¥8,000", tone = "gold" },
+                    { text = "线上客流+22%", tone = "blue" },
+                    { text = "商业+5", tone = "green" },
+                },
+                effects = { cash = 8000, rep = 12, skill = { biz = 5 } },
+                milestone_id = "era_2011_ecom",
+                milestone_label = "2011 切入早期淘宝草根电商赛道",
+                timeline = "租下城郊民房打包冷面酱包发往全国，跑通早期电商现金流 (+¥8,000)！",
+                notice = "草根电商起盘！现金 +¥8,000，永久线上客流 +22%！",
+            },
+            {
+                id = "physical_corner_shop",
+                title = "趁洼地长租校门实体老铺",
+                subtitle = "用实打实的十年低租长约筑牢线下烟火护城河",
+                branch_id = "branch_2011_physical",
+                branch_tag = "持久分支：洼地实体老铺",
+                permanent_effect_desc = "永久堂食被动 +20%，摊位客单溢价 +8%",
+                branch_bonuses = { stall_passive_mult_add = 0.20, stall_price_mult_add = 0.08 },
+                synergies = {
+                    { background = "family_shop", label = "城郊老铺家庭：老主顾背书 +¥2,400/亲情+8", effects = { cash = 2400, rep = 8 } },
+                    { trait = "night_owl", label = "铁胃夜猫：夜宵翻台 +¥2,000", effects = { cash = 2000, mood = 6 } },
+                },
+                tags = {
+                    { text = "+¥5,000", tone = "gold" },
+                    { text = "堂食被动+20%", tone = "orange" },
+                    { text = "声望+16", tone = "blue" },
+                },
+                effects = { cash = 5000, rep = 16, mood = 8, regulars = 18 },
+                milestone_id = "era_2011_physical",
+                milestone_label = "2011 趁租金洼地签下实体老铺长约",
+                timeline = "趁实体租金洼地签下临街十年长约，街头熟客与堂食口碑大幅抬升！",
+                notice = "洼地老铺长约落定！现金 +¥5,000，堂食被动 +20%！",
+            },
+            {
+                id = "folk_partnership",
+                title = "民间老乡合伙统购供应链",
+                subtitle = "拉上老周、梅姐共建批发货源池，先把成本压到全街最低",
+                branch_id = "branch_2011_folk",
+                branch_tag = "持久分支：老乡供应链联盟",
+                permanent_effect_desc = "永久食材进货 -12%，声望与人脉双升",
+                branch_bonuses = { stock_discount_add = 0.12 },
+                synergies = {
+                    { trait = "hometown_net", label = "老乡人脉：联采分红 +¥2,600/老陈+10", effects = { cash = 2600, npc_affinity = { lao_chen = 10 } } },
+                    { trait = "negotiator", label = "嘴替谈判手：再压批发价 +¥2,500", effects = { cash = 2500, rep = 5 } },
+                },
+                tags = {
+                    { text = "+¥10,000", tone = "gold" },
+                    { text = "进货-12%", tone = "green" },
+                    { text = "老周/梅姐+15", tone = "orange" },
+                },
+                effects = { cash = 10000, rep = 10, npc_affinity = { lao_zhou = 15, mei_jie = 15 } },
+                milestone_id = "era_2011_folk",
+                milestone_label = "2011 组建民间老乡食材供应链联盟",
+                timeline = "联合老周与梅姐搭建老乡统购货源池，现金 +¥10,000 且进货永久 -12%！",
+                notice = "民间供应链联盟成立！现金 +¥10,000，永久进货 -12%！",
+            },
+        },
+        ng_plus_option = {
+            id = "ng_2011_prophet",
+            is_ng_plus = true,
+            title = "【先知】电商爆品 × 实体低租双锁",
+            subtitle = "凭先知记忆提前囤住实体低租铺，同时把冷面酱包做成早期淘宝类目第一",
+            branch_id = "branch_2011_ng_prophet",
+            branch_tag = "二周目先知",
+            permanent_effect_desc = "永久线上客流 +25%，进货 -12%，堂食被动 +20%",
+            branch_bonuses = { online_order_mult_add = 0.25, stock_discount_add = 0.12, stall_passive_mult_add = 0.20 },
+            tags = {
+                { text = "二周目先知", tone = "purple" },
+                { text = "+¥14,000", tone = "gold" },
+                { text = "蓝图+3", tone = "blue" },
+            },
+            effects = { cash = 14000, blueprint = 3, rep = 18, mood = 8 },
+            milestone_id = "era_2011_ng_prophet",
+            milestone_label = "2011 二周目先知电商与实业双丰收",
+            timeline = "凭二周目先知视野同步卡位早期电商与实体低租，现金 +¥14,000！",
+            notice = "【二周目先知】实业电商双锁完成！现金 +¥14,000，蓝图 +3！",
+        },
+    },
+    era_2015_mobile = {
+        era_key = "era_2015_mobile",
+        era_year = 2015,
+        tag = "[2015 移动支付浪潮]",
+        tag_tone = "blue",
+        title = "扫码革命 · 摊位与资本共振",
+        prompt = "2015 年扫码支付席卷大街小巷，极光咖啡馆天使投资人云集，从早年一路拼过来的你准备如何乘风跃迁？",
+        options = {
+            {
+                id = "qr_full_digital",
+                title = "全面接入扫码点单与外卖补贴",
+                subtitle = "抢吃第一波 O2O 平台补贴，把实业熟客沉淀进手机端",
+                branch_id = "branch_2015_qr",
+                branch_tag = "持久分支：扫码 O2O 先锋",
+                permanent_effect_desc = "永久线上客流 +25%，商业 +4",
+                branch_bonuses = { online_order_mult_add = 0.25 },
+                synergies = {
+                    { trait = "night_owl", label = "铁胃夜猫：夜宵外卖爆单 +¥2,400", effects = { cash = 2400, rep = 6 } },
+                    { background = "student_loan", label = "小镇做题家：补贴回款减负 ¥1,500", effects = { student_loan = -1500, skill = { biz = 3 } } },
+                },
+                tags = {
+                    { text = "+¥11,000", tone = "gold" },
+                    { text = "线上客流+25%", tone = "blue" },
+                    { text = "声望+15", tone = "green" },
+                },
+                effects = { cash = 11000, rep = 15, skill = { biz = 4 } },
+                milestone_id = "era_2015_qr",
+                milestone_label = "2015 全面接入移动扫码与 O2O 浪潮",
+                timeline = "第一时间接入扫码点单与外卖补贴，营收跃升 +¥11,000！",
+                notice = "扫码 O2O 升级完成！现金 +¥11,000，永久线上客流 +25%！",
+            },
+            {
+                id = "aurora_angel_seed",
+                title = "携实业数据赴极光咖啡馆路演",
+                subtitle = "用扎实的多年流水打动天使资本，助推孵化楼软件产品起飞",
+                branch_id = "branch_2015_angel",
+                branch_tag = "持久分支：极光双创快轨",
+                permanent_effect_desc = "永久 PMF 研发 +18%，办公室营收 +12%",
+                branch_bonuses = { pmf_mult_add = 0.18, office_income_mult_add = 0.12 },
+                synergies = {
+                    { background = "tech_geek", label = "极客斜杠：代码演示加分 PMF+10", effects = { pmf = 10, skill = { tech = 4 } } },
+                    { trait = "negotiator", label = "嘴替谈判手：估值抬高 +¥3,500", effects = { company_cash = 3500, rep = 6 } },
+                },
+                tags = {
+                    { text = "+¥6,000", tone = "gold" },
+                    { text = "公司+¥15,000", tone = "blue" },
+                    { text = "PMF+16%", tone = "green" },
+                },
+                effects = { cash = 6000, company_cash = 15000, pmf = 16, npc_affinity = { gu_mingchuan = 15 } },
+                milestone_id = "era_2015_angel",
+                milestone_label = "2015 携实业流水切入极光天使赛道",
+                timeline = "携多年真实流水登上极光路演桌，公司专户获 +¥15,000 且 PMF +16%！",
+                notice = "极光双创快轨开启！个人 +¥6,000，公司 +¥15,000，PMF +16%！",
+            },
+            {
+                id = "brand_chain_standard",
+                title = "沉淀标准配方打造街区金字招牌",
+                subtitle = "不被补贴战带偏节奏，稳步夯实客单溢价与多店标准",
+                branch_id = "branch_2015_brand",
+                branch_tag = "持久分支：标准连锁雏形",
+                permanent_effect_desc = "永久摊位客单 +12%，堂食被动 +12%",
+                branch_bonuses = { stall_price_mult_add = 0.12, stall_passive_mult_add = 0.12 },
+                synergies = {
+                    { background = "family_shop", label = "城郊老铺家庭：祖传工艺标准化 +¥2,500", effects = { cash = 2500, blueprint = 2 } },
+                    { trait = "frugal_master", label = "抠门账房：标准化降损耗 +¥2,200", effects = { cash = 2200, mood = 6 } },
+                },
+                tags = {
+                    { text = "+¥9,000", tone = "gold" },
+                    { text = "蓝图+3", tone = "blue" },
+                    { text = "声望+20", tone = "orange" },
+                },
+                effects = { cash = 9000, rep = 20, blueprint = 3, mood = 8 },
+                milestone_id = "era_2015_brand",
+                milestone_label = "2015 沉淀街头小吃标准化品牌体系",
+                timeline = "在补贴混战中守住品质标准，蓝图 +3、声望 +20 且获永久客单溢价！",
+                notice = "品牌标准化达成！现金 +¥9,000，蓝图 +3，永久客单 +12%！",
+            },
+        },
+        ng_plus_option = {
+            id = "ng_2015_prophet",
+            is_ng_plus = true,
+            title = "【先知】移动支付 × 天使双核收割",
+            subtitle = "吃满 O2O 补贴同时避开烧钱坑，同步充实个人现金与公司产品盘",
+            branch_id = "branch_2015_ng_prophet",
+            branch_tag = "二周目先知",
+            permanent_effect_desc = "永久线上客流 +25%，PMF +18%，客单溢价 +10%",
+            branch_bonuses = { online_order_mult_add = 0.25, pmf_mult_add = 0.18, stall_price_mult_add = 0.10 },
+            tags = {
+                { text = "二周目先知", tone = "purple" },
+                { text = "+¥16,000", tone = "gold" },
+                { text = "蓝图+3", tone = "blue" },
+            },
+            effects = { cash = 16000, company_cash = 12000, blueprint = 3, pmf = 15, rep = 18 },
+            milestone_id = "era_2015_ng_prophet",
+            milestone_label = "2015 二周目先知移动与创投双核共振",
+            timeline = "凭二周目先知视野吃透 2015 移动支付红利，个人与公司双线跃升！",
+            notice = "【二周目先知】2015 双核共振！个人 +¥16,000，蓝图 +3！",
+        },
+    },
     era_2018_viral = {
         era_key = "era_2018_viral",
         era_year = 2018,
@@ -34,6 +233,10 @@ local ERA_CHOICES = {
                     { text = "商业+5", tone = "green" },
                     { text = "心态-8", tone = "red" },
                 },
+                synergies = {
+                    { trait = "negotiator", label = "嘴替谈判手：砍掉苛刻对赌 +¥3,000/心态+6", effects = { cash = 3000, mood = 6 } },
+                    { background = "drifter", label = "跨城漂泊者：跨城流量放大 +¥3,200", effects = { cash = 3200, network = 5 } },
+                },
                 effects = { cash = 15000, rep = 15, mood = -8, skill = { biz = 5 } },
                 milestone_id = "era_2018_mcn",
                 milestone_label = "2018 签约 MCN 抢占短视频流量红利",
@@ -53,6 +256,10 @@ local ERA_CHOICES = {
                     { text = "永久客单+15%", tone = "orange" },
                     { text = "声望+22", tone = "blue" },
                     { text = "心态+10", tone = "green" },
+                },
+                synergies = {
+                    { background = "family_shop", label = "城郊老铺家庭：老味道共鸣 +¥2,400", effects = { cash = 2400, rep = 6 } },
+                    { trait = "night_owl", label = "铁胃夜猫：深夜回头客 +¥2,200", effects = { cash = 2200, regulars = 10 } },
                 },
                 effects = { cash = 8000, rep = 22, mood = 10, regulars = 25 },
                 special_flag = "viral_buff",
@@ -74,6 +281,10 @@ local ERA_CHOICES = {
                     { text = "PMF+20%", tone = "blue" },
                     { text = "公司+¥12,000", tone = "green" },
                     { text = "顾明川+15", tone = "orange" },
+                },
+                synergies = {
+                    { background = "tech_geek", label = "极客斜杠：技术壁垒加分 PMF+8", effects = { pmf = 8, skill = { tech = 4 } } },
+                    { background = "student_loan", label = "小镇做题家：抗压路演成功 勇气+6", effects = { skill = { courage = 6 }, student_loan = -1500 } },
                 },
                 effects = { cash = 10000, company_cash = 12000, pmf = 20, npc_affinity = { gu_mingchuan = 15 } },
                 milestone_id = "era_2018_pitch",
@@ -126,6 +337,9 @@ local ERA_CHOICES = {
                     { text = "心态+12", tone = "green" },
                     { text = "老陈+25", tone = "orange" },
                 },
+                synergies = {
+                    { trait = "hometown_net", label = "老乡人脉：社区热心接龙 声望+10", effects = { rep = 10, cash = 2000 } },
+                },
                 effects = { cash = 10000, rep = 25, mood = 12, npc_affinity = { lao_chen = 25 } },
                 milestone_id = "era_2020_guardian",
                 milestone_label = "2020 暖心平价保供守护南门社区",
@@ -164,6 +378,10 @@ local ERA_CHOICES = {
                     { text = "+¥18,000", tone = "gold" },
                     { text = "Lv3/Lv4半价", tone = "purple" },
                     { text = "声望+15", tone = "blue" },
+                },
+                synergies = {
+                    { trait = "frugal_master", label = "抠门账房：再省半年押金 +¥3,000", effects = { cash = 3000, skill = { biz = 4 } } },
+                    { trait = "negotiator", label = "嘴替谈判手：谈下免租期 +¥3,200", effects = { cash = 3200, rep = 5 } },
                 },
                 effects = { cash = 18000, rep = 15 },
                 special_flag = "shop_half_discount",
@@ -217,6 +435,9 @@ local ERA_CHOICES = {
                     { text = "公司+¥30,000", tone = "blue" },
                     { text = "技术+10", tone = "green" },
                     { text = "声望+20", tone = "purple" },
+                },
+                synergies = {
+                    { background = "tech_geek", label = "极客斜杠：开源底座起飞 PMF+10/技术+5", effects = { pmf = 10, skill = { tech = 5 } } },
                 },
                 effects = { cash = 18000, company_cash = 30000, skill = { tech = 10 }, rep = 20 },
                 milestone_id = "era_2023_opc_pure",
@@ -289,6 +510,105 @@ local ERA_CHOICES = {
             milestone_label = "2023 二周目先知跑通 AI 与实体双核共振",
             timeline = "凭二周目先知视野打造 AI 与实体双核共振，团队与现金流全面起飞！",
             notice = "【二周目先知】双核共振开启！个人 +¥32,000，公司 +¥30,000！",
+        },
+    },
+    era_2027_nearfuture = {
+        era_key = "era_2027_nearfuture",
+        era_year = 2027,
+        tag = "[2027 近未来前哨]",
+        tag_tone = "purple",
+        title = "智能体常态化 · 效率还是温度？",
+        prompt = "2027 年家用服务机器人与多语言 AI 智能体进入寻常街巷，作为站在新周期前沿的创业者，你准备如何定义下一个十年？",
+        options = {
+            {
+                id = "agent_global_saas",
+                title = "部署多语言智能体出海矩阵",
+                subtitle = "一人调动十路智能体收割海外订阅，把 AI 杠杆推至极致",
+                branch_id = "branch_2027_global_agent",
+                branch_tag = "持久分支：全球智能体矩阵",
+                permanent_effect_desc = "永久办公室营收 +25%，PMF 研发 +15%",
+                branch_bonuses = { office_income_mult_add = 0.25, pmf_mult_add = 0.15 },
+                synergies = {
+                    { background = "tech_geek", label = "极客斜杠：自研微调模型 +¥6,000/技术+5", effects = { company_cash = 6000, skill = { tech = 5 } } },
+                    { background = "drifter", label = "跨城漂泊者：跨境渠道爆发 +¥5,000", effects = { cash = 5000, network = 8 } },
+                },
+                tags = {
+                    { text = "+¥16,000", tone = "gold" },
+                    { text = "公司+¥28,000", tone = "blue" },
+                    { text = "技术+8", tone = "green" },
+                },
+                effects = { cash = 16000, company_cash = 28000, skill = { tech = 8 }, rep = 18 },
+                milestone_id = "era_2027_global_agent",
+                milestone_label = "2027 跑通多语言 AI 智能体跨境订阅",
+                timeline = "部署多语言 AI 智能体出海矩阵，个人 +¥16,000、公司 +¥28,000！",
+                notice = "全球智能体出海启航！个人 +¥16,000，公司 +¥28,000，技术 +8！",
+            },
+            {
+                id = "human_warmth_flagship",
+                title = "打造真人手作烟火体验馆",
+                subtitle = "自动化越泛滥，亲手翻面与面对面温度越成为稀缺溢价",
+                branch_id = "branch_2027_human_warmth",
+                branch_tag = "持久分支：真人烟火溢价",
+                permanent_effect_desc = "永久摊位客单 +15%，堂食被动 +20%",
+                branch_bonuses = { stall_price_mult_add = 0.15, stall_passive_mult_add = 0.20 },
+                synergies = {
+                    { trait = "night_owl", label = "铁胃夜猫：深夜主理人招牌 +¥4,000", effects = { cash = 4000, mood = 8 } },
+                    { background = "family_shop", label = "城郊老铺家庭：手艺传承故事 声望+10", effects = { rep = 10, cash = 3000 } },
+                },
+                tags = {
+                    { text = "+¥22,000", tone = "gold" },
+                    { text = "声望+24", tone = "blue" },
+                    { text = "心态+14", tone = "green" },
+                },
+                effects = { cash = 22000, rep = 24, mood = 14, regulars = 20 },
+                milestone_id = "era_2027_human_warmth",
+                milestone_label = "2027 在自动时代凭真人手作赢得稀缺溢价",
+                timeline = "逆势打造真人手作烟火体验馆，赢得全城打卡与永久客单 +15%！",
+                notice = "真人烟火馆爆红！现金 +¥22,000，永久客单 +15%！",
+            },
+            {
+                id = "community_care_network",
+                title = "布局老城社区银发与便民站",
+                subtitle = "把轻科技接入社区陪伴与便民餐饮，构筑穿越周期的刚需网",
+                branch_id = "branch_2027_community",
+                branch_tag = "持久分支：社区便民刚需网",
+                permanent_effect_desc = "永久进货 -10%，堂食被动 +18%",
+                branch_bonuses = { stock_discount_add = 0.10, stall_passive_mult_add = 0.18 },
+                synergies = {
+                    { trait = "hometown_net", label = "老乡人脉：社区口碑爆棚 +¥3,500/声望+10", effects = { cash = 3500, rep = 10 } },
+                    { trait = "frugal_master", label = "抠门账房：精益运营分红 +¥4,000", effects = { cash = 4000, skill = { biz = 4 } } },
+                },
+                tags = {
+                    { text = "+¥14,000", tone = "gold" },
+                    { text = "健康+10", tone = "green" },
+                    { text = "老陈/苏念+15", tone = "orange" },
+                },
+                effects = { cash = 14000, health = 10, mood = 12, rep = 20, npc_affinity = { lao_chen = 15, su_nian = 15 } },
+                milestone_id = "era_2027_community",
+                milestone_label = "2027 搭建老城社区智慧便民服务站",
+                timeline = "深耕老城社区银发与便民刚需网，健康、口碑与稳定现金流三丰收！",
+                notice = "社区便民网落成！现金 +¥14,000，健康 +10，老陈/苏念 +15！",
+            },
+        },
+        ng_plus_option = {
+            id = "ng_2027_prophet",
+            is_ng_plus = true,
+            title = "【先知】智能体出海 × 社区烟火双翼",
+            subtitle = "用 AI 自动化赚海外美元订阅，再把利润反哺为有温度的线下据点",
+            branch_id = "branch_2027_ng_prophet",
+            branch_tag = "二周目先知",
+            permanent_effect_desc = "永久办公室营收 +25%，摊位客单 +15%，进货 -10%",
+            branch_bonuses = { office_income_mult_add = 0.25, stall_price_mult_add = 0.15, stock_discount_add = 0.10 },
+            tags = {
+                { text = "二周目先知", tone = "purple" },
+                { text = "+¥28,000", tone = "gold" },
+                { text = "公司+¥28,000", tone = "blue" },
+            },
+            effects = { cash = 28000, company_cash = 28000, rep = 25, mood = 14, skill = { tech = 6, biz = 6 } },
+            milestone_id = "era_2027_ng_prophet",
+            milestone_label = "2027 二周目先知跑通出海与烟火双翼模式",
+            timeline = "凭二周目先知视野同步布局全球智能体与社区烟火，双翼齐飞！",
+            notice = "【二周目先知】双翼共振！个人 +¥28,000，公司 +¥28,000！",
         },
     },
     era_2030_letter = {
@@ -402,13 +722,42 @@ local function ensureEraChoicesMap(state)
 end
 
 local YEAR_TO_ERA_KEY = {
+    [2011] = "era_2011_ecommerce",
+    [2015] = "era_2015_mobile",
     [2018] = "era_2018_viral",
     [2020] = "era_2020_resilience",
     [2023] = "era_2023_ai_wave",
+    [2027] = "era_2027_nearfuture",
     [2030] = "era_2030_letter",
 }
 
---- 获取指定时代抉择配置（二周目 ng_plus=true 时自动追加第 4 个隐藏先知选项）
+--- 收集指定抉择选项对当前玩家出身/特质命中的额外联动加成（2015 默认 balanced + 无特质时返回空列表）
+---@param state table|nil
+---@param opt table|nil
+---@return table[] matchedSynergies
+local function collectMatchedSynergies(state, opt)
+    local matched = {}
+    if type(state) ~= "table" or type(opt) ~= "table" or type(opt.synergies) ~= "table" then
+        return matched
+    end
+    local op = type(state.origin_profile) == "table" and state.origin_profile or nil
+    local bgId = (op and type(op.background_id) == "string") and op.background_id or "balanced"
+    for i = 1, #opt.synergies do
+        local syn = opt.synergies[i]
+        if type(syn) == "table" then
+            local hitTrait = (type(syn.trait) == "string")
+                and (type(LifeDimensionService.HasTrait) == "function")
+                and LifeDimensionService.HasTrait(state, syn.trait)
+            local hitBg = (type(syn.background) == "string") and (bgId == syn.background)
+            if hitTrait or hitBg then
+                table.insert(matched, syn)
+            end
+        end
+    end
+    return matched
+end
+
+--- 获取指定时代抉择配置（二周目 ng_plus=true 时自动追加第 4 个隐藏先知选项；命中特质/出身时动态追加加成徽标）
 ---@param eraKey string
 ---@param state? table
 ---@return table|nil
@@ -421,13 +770,43 @@ function EraChoiceService.GetChoiceConfig(eraKey, state)
     if state ~= nil and state.stats and type(state.stats.era_choices) == "table" then
         chosen = state.stats.era_choices[eraKey]
     end
-    local options = cfg.options
+    local rawList = {}
+    for i = 1, #cfg.options do
+        table.insert(rawList, cfg.options[i])
+    end
     if state ~= nil and state.ng_plus == true and type(cfg.ng_plus_option) == "table" then
-        options = {}
-        for i = 1, #cfg.options do
-            table.insert(options, cfg.options[i])
+        table.insert(rawList, cfg.ng_plus_option)
+    end
+
+    -- 浅拷贝选项并动态注入命中的特质/出身联动标签（绝不污染静态配置表）
+    local options = {}
+    for i = 1, #rawList do
+        local srcOpt = rawList[i]
+        if type(srcOpt) == "table" then
+            local syns = collectMatchedSynergies(state, srcOpt)
+            if #syns > 0 then
+                local optCopy = {}
+                for k, v in pairs(srcOpt) do
+                    optCopy[k] = v
+                end
+                local tagsCopy = {}
+                if type(srcOpt.tags) == "table" then
+                    for j = 1, #srcOpt.tags do
+                        table.insert(tagsCopy, srcOpt.tags[j])
+                    end
+                end
+                local labels = {}
+                for j = 1, #syns do
+                    table.insert(labels, syns[j].label)
+                    table.insert(tagsCopy, { text = syns[j].label, tone = "purple" })
+                end
+                optCopy.tags = tagsCopy
+                optCopy.synergy_tag = table.concat(labels, "；")
+                table.insert(options, optCopy)
+            else
+                table.insert(options, srcOpt)
+            end
         end
-        table.insert(options, cfg.ng_plus_option)
     end
     return {
         era_key = cfg.era_key,
@@ -446,7 +825,15 @@ end
 ---@param yearOrKey integer|string
 ---@return table[]
 function EraChoiceService.GetChoices(state, yearOrKey)
-    local key = type(yearOrKey) == "number" and YEAR_TO_ERA_KEY[math.floor(yearOrKey)] or tostring(yearOrKey or "")
+    local key = nil
+    if type(yearOrKey) == "number" then
+        key = YEAR_TO_ERA_KEY[math.floor(yearOrKey)]
+    elseif type(yearOrKey) == "string" then
+        key = yearOrKey
+    end
+    if type(key) ~= "string" or key == "" then
+        return {}
+    end
     local cfg = EraChoiceService.GetChoiceConfig(key, state)
     return (cfg and cfg.options) or {}
 end
@@ -556,6 +943,22 @@ function EraChoiceService.ApplyChoice(state, eraKey, optionId)
     choicesMap[eraKey] = picked.id
     local convertedCompanyCash = applyEffectsWithCompanyCashGuard(state, picked.effects)
 
+    -- 兑现命中的特质/出身联动加成
+    local matchedSyns = collectMatchedSynergies(state, picked)
+    local synergyNotes = {}
+    for i = 1, #matchedSyns do
+        local syn = matchedSyns[i]
+        if type(syn.effects) == "table" then
+            local convSyn = applyEffectsWithCompanyCashGuard(state, syn.effects)
+            if convSyn then
+                convertedCompanyCash = true
+            end
+        end
+        if type(syn.label) == "string" and syn.label ~= "" then
+            table.insert(synergyNotes, syn.label)
+        end
+    end
+
     -- 记录持久分支并立即生效线上客流乘数等持久字段
     if type(state.era_branches) ~= "table" then
         state.era_branches = {}
@@ -597,6 +1000,9 @@ function EraChoiceService.ApplyChoice(state, eraKey, optionId)
     StartupService.RecalculateMetrics(state)
 
     local finalMsg = picked.notice or picked.title
+    if #synergyNotes > 0 then
+        finalMsg = finalMsg .. "【" .. table.concat(synergyNotes, "；") .. "】"
+    end
     if convertedCompanyCash then
         finalMsg = finalMsg .. "（当前无在营公司，公司专项资金已折算入个人现金）"
     end

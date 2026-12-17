@@ -17,6 +17,7 @@ local CommissionScheduler = require("core.CommissionScheduler")
 local StartupService = require("core.StartupService")
 local EraChoiceService = require("core.EraChoiceService")
 local TimeCycleManager = require("core.TimeCycleManager")
+local LifeDimensionService = require("core.LifeDimensionService")
 local WorldLayout = require("data.world_layout")
 local NpcsData = require("data.npcs_m0")
 
@@ -190,7 +191,29 @@ local function distSqXZ(a, b)
     return dx * dx + dz * dz
 end
 
---- 查询当前活跃主线对应的南门纪念碑跨年目标年份（2018/2020/2023/2030/2035）
+--- 检查当前是否有需要 office_bug_zhou 排障的活跃任务（防止 SQ_2023_AI_DRILL / DAILY_OFFICE_BUG / DQ_OFFICE_HOTFIX / DQ_ERA_2021_PIVOT 卡死）
+---@param st table|nil
+---@return boolean
+local function needsOfficeBugForActiveQuest(st)
+    if type(st) ~= "table" then
+        return false
+    end
+    if QuestManager.IsActive(st, "DAILY_OFFICE_BUG")
+        or QuestManager.IsActive(st, "DQ_OFFICE_HOTFIX")
+        or QuestManager.IsActive(st, "DQ_ERA_2021_PIVOT") then
+        return true
+    end
+    if QuestManager.IsActive(st, "SQ_2023_AI_DRILL") then
+        local prog = QuestManager.GetProgress(st, "SQ_2023_AI_DRILL")
+        local sub1 = prog and type(prog.sub_objectives) == "table" and prog.sub_objectives[1] or nil
+        if sub1 == nil or (tonumber(sub1.current) or 0) < (tonumber(sub1.target) or 1) then
+            return true
+        end
+    end
+    return false
+end
+
+--- 查询当前活跃主线对应的南门纪念碑跨年目标年份（兼容 2008-2024 任选毕业年份与 2015 默认主线）
 ---@param st table
 ---@return { year: integer, label: string, sub: string, headline: string, subtitle: string, milestone: string }|nil
 local function getMonumentEraTarget(st)
@@ -198,51 +221,136 @@ local function getMonumentEraTarget(st)
         return nil
     end
     local curYear = math.floor(GameState.SafeNum(st.year, 2015))
-    if QuestManager.IsActive(st, "MQ_10") and curYear < 2018 then
+    local startYear = math.floor(GameState.SafeNum(st.start_year, 2015))
+
+    local function buildTargetForYear(targetY)
+        local yd = GameState.GetYearInfo(targetY)
+        if targetY == 2011 then
+            return {
+                year = 2011,
+                label = "迈入2011电商前夜",
+                sub = "踩光柱迈入2011实业与电商岔路",
+                headline = "2011 · 实业深耕 · 草根电商起风",
+                subtitle = "快递网络铺开全国，团购补贴风起云涌 · 面临实业与电商第一次抉择！",
+                milestone = "早期实业起步站稳脚跟 · 迈入 2011 电商前夜",
+            }
+        elseif targetY == 2015 then
+            return {
+                year = 2015,
+                label = "迈入2015扫码浪潮",
+                sub = "踩光柱迈入2015移动支付与双创纪元",
+                headline = "2015 · 扫码出摊 · 极光双创热潮",
+                subtitle = "二维码贴满街头巷尾，天使投资人齐聚极光咖啡馆！",
+                milestone = "跨越草根实业周期 · 迎来 2015 移动支付浪潮",
+            }
+        elseif targetY == 2018 then
+            return {
+                year = 2018,
+                label = "迈入2018新纪元",
+                sub = "踩光柱迈入2018短视频纪元",
+                headline = "2018 · 30秒上热门 · 彩车满街",
+                subtitle = "2015 里程碑已刻入南门纪念碑 · 探店博主阿柒携补光灯登场！",
+                milestone = "烤冷面首夜爆单 + 孵化楼 101 原型跑通",
+            }
+        elseif targetY == 2020 then
+            return {
+                year = 2020,
+                label = "迈入2020韧性年",
+                sub = "踩光柱迈入2020韧性年代",
+                headline = "2020 · 韧性年代 · 烟火微光长明",
+                subtitle = "社区团购自提点与新能源充电桩落成 · 去找老陈对接暖心保供！",
+                milestone = "扛过短视频流量潮 · 守住街头实体基本盘",
+            }
+        elseif targetY == 2023 then
+            return {
+                year = 2023,
+                label = "迈入2023AI纪元",
+                sub = "踩光柱迈入2023AI重启纪元",
+                headline = "2023 · AI 纪元 · 一人公司开启",
+                subtitle = "灵犀 AI 智创港全息柱点亮 · 可去孵化楼踩槽 4 一键转型一人公司！",
+                milestone = "社区保供历练完成 · 迎来 AI 算力平权新风口",
+            }
+        elseif targetY == 2027 then
+            return {
+                year = 2027,
+                label = "迈入2027近未来前哨",
+                sub = "踩光柱迈入2027智能体协同新纪元",
+                headline = "2027 · 近未来前哨 · 智能体常态化",
+                subtitle = "服务机器人与多语言智能体走进社区，迎来 AI 效率与真人温度之择！",
+                milestone = "AI 原生开局站稳脚跟 · 步入 2027 近未来前哨",
+            }
+        elseif targetY == 2030 then
+            return {
+                year = 2030,
+                label = "迈入2030近未来",
+                sub = "踩光柱迈入2030智慧街区",
+                headline = "2030 · 近未来 · 还没发生的明天",
+                subtitle = "无人机配送坪与智慧光弧门廊落成 · 去南门找苏念共叙十五载青春！",
+                milestone = "灵犀 AI 一人公司步入正轨 · 跨入近未来十年",
+            }
+        elseif targetY >= 2035 then
+            return {
+                year = 2035,
+                label = "开启2035廿载盛典",
+                sub = "踩光柱开启2035毕业终局盛典",
+                headline = "2035 · 毕业终局 · 平行人生重逢盛典",
+                subtitle = "跨时代平行人生尘埃落定 · 南门纪念碑金环点亮，点击生成终局档案！",
+                milestone = string.format("%d→2035 全时代征程圆满达成", startYear),
+            }
+        end
         return {
-            year = 2018,
-            label = "迈入2018新纪元",
-            sub = "踩光柱迈入2018短视频纪元",
-            headline = "2018 · 30秒上热门 · 彩车满街",
-            subtitle = "2015 里程碑已刻入南门纪念碑 · 探店博主阿柒携补光灯登场！",
-            milestone = "烤冷面首夜爆单 + 孵化楼 101 原型跑通",
+            year = targetY,
+            label = string.format("迈入%d新纪元", targetY),
+            sub = string.format("踩光柱迈入%d年", targetY),
+            headline = (yd and yd.era_screen_title) or string.format("%d · 新纪元", targetY),
+            subtitle = (yd and yd.headline) or "街区迎来新的时代篇章！",
+            milestone = string.format("稳步跨越至 %d 年", targetY),
         }
-    elseif QuestManager.IsActive(st, "MQ_02_03") and curYear < 2020 then
-        return {
-            year = 2020,
-            label = "迈入2020韧性年",
-            sub = "踩光柱迈入2020韧性年代",
-            headline = "2020 · 韧性年代 · 烟火微光长明",
-            subtitle = "社区团购自提点与新能源充电桩落成 · 去找老陈对接暖心保供！",
-            milestone = "扛过短视频流量潮 · 守住街头实体基本盘",
-        }
-    elseif QuestManager.IsActive(st, "MQ_03_02") and curYear < 2023 then
-        return {
-            year = 2023,
-            label = "迈入2023AI纪元",
-            sub = "踩光柱迈入2023AI重启纪元",
-            headline = "2023 · AI 纪元 · 一人公司开启",
-            subtitle = "灵犀 AI 智创港全息柱点亮 · 可去孵化楼踩槽 4 一键转型一人公司！",
-            milestone = "社区保供历练完成 · 迎来 AI 算力平权新风口",
-        }
-    elseif QuestManager.IsActive(st, "MQ_04_02") and curYear < 2030 then
-        return {
-            year = 2030,
-            label = "迈入2030近未来",
-            sub = "踩光柱迈入2030智慧街区",
-            headline = "2030 · 近未来 · 还没发生的明天",
-            subtitle = "无人机配送坪与智慧光弧门廊落成 · 去南门找苏念共叙十五载青春！",
-            milestone = "灵犀 AI 一人公司步入正轨 · 跨入近未来十年",
-        }
+    end
+
+    if QuestManager.IsActive(st, "MQ_10") then
+        if curYear < 2015 then
+            local nextY = (type(TimeCycleManager.GetNextMilestoneYear) == "function")
+                and TimeCycleManager.GetNextMilestoneYear(st) or 2015
+            return buildTargetForYear(math.min(2018, nextY))
+        elseif curYear < 2018 then
+            return buildTargetForYear(2018)
+        elseif curYear < 2035 then
+            local nextY = (type(TimeCycleManager.GetNextMilestoneYear) == "function")
+                and TimeCycleManager.GetNextMilestoneYear(st) or math.min(2035, curYear + 3)
+            if nextY > curYear then
+                return buildTargetForYear(nextY)
+            end
+        end
+    elseif QuestManager.IsActive(st, "MQ_02_03") then
+        if curYear < 2020 then
+            return buildTargetForYear(2020)
+        elseif curYear < 2035 then
+            local nextY = (type(TimeCycleManager.GetNextMilestoneYear) == "function")
+                and TimeCycleManager.GetNextMilestoneYear(st) or math.min(2035, curYear + 3)
+            if nextY > curYear then
+                return buildTargetForYear(nextY)
+            end
+        end
+    elseif QuestManager.IsActive(st, "MQ_03_02") then
+        if curYear < 2023 then
+            return buildTargetForYear(2023)
+        elseif curYear < 2035 then
+            local nextY = (type(TimeCycleManager.GetNextMilestoneYear) == "function")
+                and TimeCycleManager.GetNextMilestoneYear(st) or math.min(2035, curYear + 3)
+            if nextY > curYear then
+                return buildTargetForYear(nextY)
+            end
+        end
+    elseif QuestManager.IsActive(st, "MQ_04_02") then
+        if curYear < 2030 then
+            local nextY = (startYear >= 2023 and curYear < 2027) and 2027 or 2030
+            return buildTargetForYear(nextY)
+        elseif curYear < 2035 then
+            return buildTargetForYear(2035)
+        end
     elseif QuestManager.IsActive(st, "MQ_05_02") and curYear < 2035 then
-        return {
-            year = 2035,
-            label = "开启2035廿载盛典",
-            sub = "踩光柱开启2035毕业20周年终局",
-            headline = "2035 · 毕业20周年 · 廿载重逢盛典",
-            subtitle = "二十年平行人生尘埃落定 · 南门纪念碑金环点亮，点击生成终局档案！",
-            milestone = "2015→2035 二十周年全时代征程圆满达成",
-        }
+        return buildTargetForYear(2035)
     end
     return nil
 end
@@ -999,7 +1107,13 @@ function StartupGameplay3DInstance:SyncFromState()
     local isSealed = (su.bankrupt_sealed == true)
     -- 严格要求 MQ_09 激活后才启用首工位租用圈，杜绝提前租房软锁 MQ_08/MQ_09
     local canShowSlot1 = (not officeRented) and (not isSealed) and mq09Active
+    if officeRented and (not isSealed) and needsOfficeBugForActiveQuest(st) then
+        b.office_bug_active = true
+    end
     local bugActive = officeRented and (not isSealed) and (b.office_bug_active == true)
+    if type(LifeDimensionService.SyncDistrictUnlocks) == "function" then
+        LifeDimensionService.SyncDistrictUnlocks(st)
+    end
     local eraTarget = getMonumentEraTarget(st)
     local eraReady = (eraTarget ~= nil) and (not self.flyoverActive_)
     local era2018 = (st.year or 2015) >= 2018
@@ -1044,7 +1158,14 @@ function StartupGameplay3DInstance:SyncFromState()
     end
 
     if self.street_ ~= nil then
-        self.street_:SetEra(st.world.era_year or st.year or 2015)
+        local eraYr = st.world.era_year or st.year or 2015
+        self.street_:SetEra(eraYr)
+        if type(self.street_.SyncEraVisuals) == "function" then
+            self.street_:SyncEraVisuals(eraYr, st.era_archetype)
+        end
+        if type(self.street_.SyncDistrictUnlocks) == "function" and st.world and type(st.world.unlocked_districts) == "table" then
+            self.street_:SyncDistrictUnlocks(st.world.unlocked_districts)
+        end
         self.street_:SetOfficeRented(officeRented)
         self.street_:SetOfficeBankruptSeal(isSealed)
         for slotIdx = 1, 4 do
@@ -1053,6 +1174,10 @@ function StartupGameplay3DInstance:SyncFromState()
         end
         self.street_:SetMonumentLit(era2018 or eraReady)
         syncHonorProps(self.street_, st)
+    end
+    if self.player_ ~= nil and type(self.player_.SetUnlockedDistricts) == "function"
+        and st.world and type(st.world.unlocked_districts) == "table" then
+        self.player_:SetUnlockedDistricts(st.world.unlocked_districts)
     end
 
     if self.npcs_ ~= nil then
@@ -1105,8 +1230,11 @@ function StartupGameplay3DInstance:_onTalkZhouZijie()
         return
     end
 
-    -- 若已在孵化楼且有活跃 Bug，直接走拍肩排障！
-    if st.buildings.office_rented and st.buildings.office_bug_active then
+    -- 若已在孵化楼且有活跃 Bug 或活跃排障任务（SQ_2023_AI_DRILL / DAILY_OFFICE_BUG / DQ_OFFICE_HOTFIX），兜底直接走拍肩排障！
+    if st.buildings.office_rented and (not st.startup.bankrupt_sealed) and needsOfficeBugForActiveQuest(st) then
+        st.buildings.office_bug_active = true
+    end
+    if st.buildings.office_rented and (not st.startup.bankrupt_sealed) and st.buildings.office_bug_active then
         self:ResolveOfficeBugNow()
         return
     end
@@ -1142,6 +1270,11 @@ function StartupGameplay3DInstance:_onTalkZhouZijie()
     elseif st.buildings.office_rented and not st.startup.bankrupt_sealed then
         local sideOut = QuestManager.Notify(st, "talk", "zhou_zijie", 1)
         self:_handleQuestNotifyResults(sideOut)
+        if type(sideOut) == "table" and ((type(sideOut.accepted_sides) == "table" and #sideOut.accepted_sides > 0)
+            or (type(sideOut.completed) == "table" and #sideOut.completed > 0)
+            or (type(sideOut.progressed) == "table" and #sideOut.progressed > 0)) then
+            self:SyncFromState()
+        end
         local yr = st.year or 2015
         local rel = self:_getNpcRelation("zhou_zijie")
         local line = getNpcBubble("zhou_zijie", "turnin", "第一版跑通！可以找顾总路演或扩建工位了。")
@@ -1701,7 +1834,17 @@ function StartupGameplay3DInstance:_executeEraWorldSwap()
 
     if self.street_ ~= nil then
         self.street_:SetEra(targetYear)
+        if type(self.street_.SyncEraVisuals) == "function" then
+            self.street_:SyncEraVisuals(targetYear, st.era_archetype)
+        end
+        if type(self.street_.SyncDistrictUnlocks) == "function" and st.world and type(st.world.unlocked_districts) == "table" then
+            self.street_:SyncDistrictUnlocks(st.world.unlocked_districts)
+        end
         self.street_:SetMonumentLit(true)
+    end
+    if self.player_ ~= nil and type(self.player_.SetUnlockedDistricts) == "function"
+        and st.world and type(st.world.unlocked_districts) == "table" then
+        self.player_:SetUnlockedDistricts(st.world.unlocked_districts)
     end
     if self.atmosphere_ ~= nil then
         self.atmosphere_:SetEraLightTint(targetYear)
@@ -1724,8 +1867,12 @@ function StartupGameplay3DInstance:_executeEraWorldSwap()
         self.vfx_:PlayBuildUpgrade(Vector3(0.0, 2.0, 0.0))
     end
 
-    local out = QuestManager.Notify(st, "move", "LM_A5_monument", 1)
-    self:_handleQuestNotifyResults(out)
+    -- 2008-2014 早期开局中段跨年（如 2008->2011->2015）先不提前完结 MQ_10，到达 2018 时再推进 MQ_10 解锁阿柒
+    local deferMq10 = QuestManager.IsActive(st, "MQ_10") and targetYear < 2018
+    if not deferMq10 then
+        local out = QuestManager.Notify(st, "move", "LM_A5_monument", 1)
+        self:_handleQuestNotifyResults(out)
+    end
     self:SyncFromState()
     self:_notifyChanged("era_swap")
 end
@@ -1745,6 +1892,16 @@ function StartupGameplay3DInstance:_finishEraFlyover()
     local trans = self.lastEraTrans_ or { to_year = targetYear }
 
     local eraCopy = {
+        [2011] = {
+            headline = trans.screen_title or "2011 · 实业深耕 · 草根电商起风",
+            subtitle = "快递三通一达铺开全国 · 实体铺租与草根网店迎来关键分岔口！",
+            milestone = "熬过早期实业摸索期 · 迎来 2011 电商前夜",
+        },
+        [2015] = {
+            headline = trans.screen_title or "2015 · 扫码出摊 · 极光双创热潮",
+            subtitle = "校门外小吃摊全面挂起收款码 · 极光咖啡馆双创热潮正当时！",
+            milestone = "实业积淀完成 · 步入 2015 移动互联网黄金年",
+        },
         [2018] = {
             headline = trans.screen_title or "2018 · 30秒上热门 · 彩车满街",
             subtitle = "2015 里程碑已刻入南门纪念碑 · 探店博主阿柒携补光灯登场！",
@@ -1760,6 +1917,11 @@ function StartupGameplay3DInstance:_finishEraFlyover()
             subtitle = "灵犀 AI 智创港全息柱点亮 · 可去孵化楼踩槽 4 一键转型一人公司！",
             milestone = "社区保供历练完成 · 迎来 AI 算力平权新风口",
         },
+        [2027] = {
+            headline = trans.screen_title or "2027 · 近未来前哨 · 智能体常态化",
+            subtitle = "家用机器人与智能体走进日常 · 在效率与温度之间写下你的路线！",
+            milestone = "AI 原生赛道稳步扩张 · 步入 2027 近未来前哨",
+        },
         [2030] = {
             headline = trans.screen_title or "2030 · 近未来 · 还没发生的明天",
             subtitle = "无人机配送坪与智慧光弧门廊落成 · 去南门找苏念共叙十五载青春！",
@@ -1773,6 +1935,17 @@ function StartupGameplay3DInstance:_finishEraFlyover()
     }
     local copy = eraCopy[targetYear] or eraCopy[2018]
 
+    local function triggerOptionalEarlyOrFutureChoice()
+        local stNow = self.state_
+        if targetYear == 2011 then
+            self:_promptEraChoice("era_2011_ecommerce")
+        elseif targetYear == 2015 and math.floor(GameState.SafeNum(stNow and stNow.start_year, 2015)) < 2015 then
+            self:_promptEraChoice("era_2015_mobile")
+        elseif targetYear == 2027 then
+            self:_promptEraChoice("era_2027_nearfuture")
+        end
+    end
+
     if self.ui_.showEraBanner ~= nil then
         self.ui_.showEraBanner({
             eraYear = trans.to_year or targetYear,
@@ -1783,12 +1956,15 @@ function StartupGameplay3DInstance:_finishEraFlyover()
         }, function()
             if targetYear >= 2035 and type(self.ui_.onFinale2035) == "function" then
                 pcall(self.ui_.onFinale2035, { eraYear = targetYear })
+            else
+                triggerOptionalEarlyOrFutureChoice()
             end
         end)
     elseif targetYear >= 2035 and type(self.ui_.onFinale2035) == "function" then
         pcall(self.ui_.onFinale2035, { eraYear = targetYear })
     else
         self:_notice(string.format("已迈入 %d 新纪元！继续探索全新 3D 街区！", targetYear), 4.0)
+        triggerOptionalEarlyOrFutureChoice()
     end
 
     self:SyncFromState()

@@ -8,6 +8,7 @@
 --   - 关键建筑打 InteractId 节点变量支持 Octree:RaycastSingle 拾取
 -- ============================================================================
 
+local PropBuilder = require("urhox-libs/Geometry/PropBuilder")
 local GameConfig = require("config.GameConfig")
 local MaterialLibrary = require("world.MaterialLibrary")
 local PropFactory = require("world.PropFactory")
@@ -18,21 +19,28 @@ local PropFactory = require("world.PropFactory")
 ---@field colliderRoot_ Node
 ---@field upgradesRoot_ Node
 ---@field eraRoot_ Node
+---@field barriersRoot_ Node
+---@field districtLightsRoot_ Node
 ---@field archBanner2015_ Node|nil
 ---@field archBanner2018_ Node|nil
+---@field archBanners_ table<integer, Node>
 ---@field ledScreen2015_ Node|nil
 ---@field ledScreen2018_ Node|nil
+---@field ledScreens_ table<integer, Node>
 ---@field laozhouCartNode_ Node|nil
 ---@field laozhouCartCollider_ Node|nil
 ---@field stallLv1Node_ Node|nil
 ---@field stallLv2Node_ Node|nil
 ---@field stallLv3Node_ Node|nil
+---@field stallLv4Node_ Node|nil
 ---@field stallCartCollider_ Node|nil
 ---@field stallLv2ExtCollider_ Node|nil
 ---@field stallLv3Collider_ Node|nil
+---@field stallLv4Collider_ Node|nil
 ---@field stallCartBox_ { center: Vector3, half: Vector3, eject: Vector3 }|nil
 ---@field stallLv2Box_ { center: Vector3, half: Vector3, eject: Vector3 }|nil
 ---@field stallLv3Box_ { center: Vector3, half: Vector3, eject: Vector3 }|nil
+---@field stallLv4Box_ { center: Vector3, half: Vector3, eject: Vector3 }|nil
 ---@field rainAwningNode_ Node|nil
 ---@field redFlagNode_ Node|nil
 ---@field cashTiers_ Node[]
@@ -44,14 +52,59 @@ local PropFactory = require("world.PropFactory")
 ---@field regretPlaqueNodes_ table<string, Node>
 ---@field trashNodes_ Node[]
 ---@field eraGroups_ table<string, Node>
+---@field eraVisualGroups_ table<string, Node>
+---@field barriers_ table<string, Node>
+---@field barrierColliders_ table<string, Node>
+---@field districtLights_ table<string, Node>
+---@field unlockedDistricts_ { west: boolean, east: boolean, north: boolean }
+---@field fastTravelHubNode_ Node|nil
 ---@field anchors_ table<string, Vector3>
 ---@field currentEra_ integer
+---@field currentArchetype_ string
 ---@field stallLevel_ integer
 local StreetBuilderInstance = {}
 StreetBuilderInstance.__index = StreetBuilderInstance
 
 ---@class StreetBuilder
 local StreetBuilder = {}
+
+---@type table<string, PropBuilderProp>
+local outerPropCache_ = {}
+
+--- 按 PropBuilder 所需材质名自动从 MaterialLibrary 绑定（保持合批与低 Draw Call）
+---@param prop PropBuilderProp
+---@return table<string, Material>
+local function resolvePropMaterials(prop)
+    local mats = {}
+    for _, entry in ipairs(prop.models) do
+        for _, name in ipairs(entry.materials) do
+            if mats[name] == nil then
+                mats[name] = MaterialLibrary.Get(name)
+            end
+        end
+    end
+    return mats
+end
+
+--- 构建并缓存外扩区/时代道具几何，复用 PropBuilder 合批能力
+---@param node Node
+---@param cacheKey string
+---@param buildFn fun(b: PropBuilder)
+---@param grimeSeed? integer
+local function buildOuterProp(node, cacheKey, buildFn, grimeSeed)
+    local prop = outerPropCache_[cacheKey]
+    if prop == nil then
+        local b = PropBuilder.new()
+        buildFn(b)
+        if grimeSeed ~= nil then
+            prop = b:Build({ grime = { seed = grimeSeed, strength = 0.45 } })
+        else
+            prop = b:Build()
+        end
+        outerPropCache_[cacheKey] = prop
+    end
+    PropBuilder.Attach(node, prop, resolvePropMaterials(prop))
+end
 
 --- 标记节点可被 Octree:RaycastSingle 沿父链拾取
 ---@param node Node|nil
@@ -138,9 +191,21 @@ local function ejectPlayerIfInsideBox(scene, box)
     if math.abs(p.x - box.center.x) < (box.half.x + pad) and math.abs(p.z - box.center.z) < (box.half.z + pad) then
         local safePos = Vector3(box.eject.x, math.max(0.12, p.y), box.eject.z)
         pNode.position = safePos
+        local body = pNode:GetComponent("RigidBody") --[[@as RigidBody|nil]]
+        if body ~= nil then
+            pcall(function()
+                body:SetLinearVelocity(Vector3.ZERO)
+                body:SetAngularVelocity(Vector3.ZERO)
+                body:ResetForces()
+                body:SetPosition(safePos)
+                body:ReAddBodyToWorld()
+            end)
+        end
         local kcc = pNode:GetComponent("KinematicCharacterController") --[[@as KinematicCharacterController|nil]]
         if kcc ~= nil then
             pcall(function()
+                kcc:SetWalkDirection(Vector3.ZERO)
+                kcc:SetLinearVelocity(Vector3.ZERO)
                 kcc:Warp(safePos)
             end)
         end
@@ -162,6 +227,10 @@ function StreetBuilder.Build(scene, layoutData)
     self.upgradesRoot_:AddTag(GameConfig.NO_STATIC_MERGE_TAG)
     self.eraRoot_ = scene:CreateChild("EraProps")
     self.eraRoot_:AddTag(GameConfig.NO_STATIC_MERGE_TAG)
+    self.barriersRoot_ = scene:CreateChild("OuterDistrictBarriers")
+    self.barriersRoot_:AddTag(GameConfig.NO_STATIC_MERGE_TAG)
+    self.districtLightsRoot_ = scene:CreateChild("OuterDistrictLights")
+    self.districtLightsRoot_:AddTag(GameConfig.NO_STATIC_MERGE_TAG)
 
     self.cashTiers_ = {}
     self.officeSlotNodes_ = {}
@@ -170,8 +239,15 @@ function StreetBuilder.Build(scene, layoutData)
     self.regretPlaqueNodes_ = {}
     self.trashNodes_ = {}
     self.eraGroups_ = {}
+    self.eraVisualGroups_ = {}
+    self.barriers_ = {}
+    self.barrierColliders_ = {}
+    self.districtLights_ = {}
+    self.unlockedDistricts_ = { west = false, east = false, north = false }
+    self.fastTravelHubNode_ = nil
     self.anchors_ = {}
     self.currentEra_ = 2015
+    self.currentArchetype_ = "era_mobile_boom"
     self.stallLevel_ = 0
 
     -- 记录全部地标锚点（先并入 layoutData.POINTS 全部键，再补全默认兜底）
@@ -187,17 +263,37 @@ function StreetBuilder.Build(scene, layoutData)
     end
 
     -- ========================================================================
-    -- 1. 地面分区 PBR 材质区隔 + 主地板碰撞
+    -- 1. 地面分区 PBR 材质区隔 + 主地板碰撞（覆盖有界 ±48m 外扩三区与外围剪影）
     -- ========================================================================
-    -- 底层柏油基础大面（覆盖 ±44m 含外围剪影底面）
-    addGroundSlab(self.staticRoot_, "Ground_BaseAsphalt", 0.0, 0.0, 88.0, 88.0, 0.0, "asphalt", 4.0)
+    -- 底层柏油基础大面（覆盖 ±58m 含外扩三区与外围城市剪影底面）
+    addGroundSlab(self.staticRoot_, "Ground_BaseAsphalt", 0.0, 0.0, 116.0, 116.0, 0.0, "asphalt", 4.0)
 
-    -- 物理主地面 + 四周边界墙（高 9m 同时阻挡高角度相机穿出地图边界）
-    addBoxCollider(self.colliderRoot_, "MainFloor", Vector3(0.0, -0.5, 0.0), Vector3(76.0, 1.0, 76.0), true)
-    addBoxCollider(self.colliderRoot_, "Bound_West", Vector3(-29.8, 4.5, 0.0), Vector3(1.2, 9.0, 62.0), false)
-    addBoxCollider(self.colliderRoot_, "Bound_East", Vector3(29.8, 4.5, 0.0), Vector3(1.2, 9.0, 62.0), false)
+    -- 物理主地面（108m x 108m 托底 ±54m）+ 核心分段边界墙（留出西/东/北三处街口给可开关施工围挡）
+    addBoxCollider(self.colliderRoot_, "MainFloor", Vector3(0.0, -0.5, 0.0), Vector3(108.0, 1.0, 108.0), true)
+    -- 南边界固定封闭（无南侧外扩区）
     addBoxCollider(self.colliderRoot_, "Bound_South", Vector3(0.0, 4.5, -29.8), Vector3(62.0, 9.0, 1.2), false)
-    addBoxCollider(self.colliderRoot_, "Bound_North", Vector3(0.0, 4.5, 29.8), Vector3(62.0, 9.0, 1.2), false)
+    -- 西边界：在 z ∈ [-14, 14] 留出西口给 Col_Barrier_West
+    addBoxCollider(self.colliderRoot_, "Bound_West_South", Vector3(-29.8, 4.5, -22.2), Vector3(1.2, 9.0, 16.4), false)
+    addBoxCollider(self.colliderRoot_, "Bound_West_North", Vector3(-29.8, 4.5, 22.2), Vector3(1.2, 9.0, 16.4), false)
+    -- 东边界：在 z ∈ [-14, 14] 留出东口给 Col_Barrier_East
+    addBoxCollider(self.colliderRoot_, "Bound_East_South", Vector3(29.8, 4.5, -22.2), Vector3(1.2, 9.0, 16.4), false)
+    addBoxCollider(self.colliderRoot_, "Bound_East_North", Vector3(29.8, 4.5, 22.2), Vector3(1.2, 9.0, 16.4), false)
+    -- 北边界：在 x ∈ [-18, 18] 留出北口给 Col_Barrier_North
+    addBoxCollider(self.colliderRoot_, "Bound_North_West", Vector3(-24.2, 4.5, 29.8), Vector3(12.4, 9.0, 1.2), false)
+    addBoxCollider(self.colliderRoot_, "Bound_North_East", Vector3(24.2, 4.5, 29.8), Vector3(12.4, 9.0, 1.2), false)
+
+    -- 外扩三区固定外围边界墙（内侧面位于 ±48.2m，相对 ±47.5m 留出 0.35m 胶囊净空，严格有界封口）
+    addBoxCollider(self.colliderRoot_, "Bound_OuterW_Far", Vector3(-48.8, 4.5, 0.0), Vector3(1.2, 9.0, 30.0), false)
+    addBoxCollider(self.colliderRoot_, "Bound_OuterW_South", Vector3(-39.3, 4.5, -14.6), Vector3(19.8, 9.0, 1.2), false)
+    addBoxCollider(self.colliderRoot_, "Bound_OuterW_North", Vector3(-39.3, 4.5, 14.6), Vector3(19.8, 9.0, 1.2), false)
+
+    addBoxCollider(self.colliderRoot_, "Bound_OuterE_Far", Vector3(48.8, 4.5, 0.0), Vector3(1.2, 9.0, 30.0), false)
+    addBoxCollider(self.colliderRoot_, "Bound_OuterE_South", Vector3(39.3, 4.5, -14.6), Vector3(19.8, 9.0, 1.2), false)
+    addBoxCollider(self.colliderRoot_, "Bound_OuterE_North", Vector3(39.3, 4.5, 14.6), Vector3(19.8, 9.0, 1.2), false)
+
+    addBoxCollider(self.colliderRoot_, "Bound_OuterN_Far", Vector3(0.0, 4.5, 48.8), Vector3(38.0, 9.0, 1.2), false)
+    addBoxCollider(self.colliderRoot_, "Bound_OuterN_West", Vector3(-18.6, 4.5, 39.3), Vector3(1.2, 9.0, 19.8), false)
+    addBoxCollider(self.colliderRoot_, "Bound_OuterN_East", Vector3(18.6, 4.5, 39.3), Vector3(1.2, 9.0, 19.8), false)
 
     -- A 区·大学南门毕业广场：石板主轴 + 东西草坪
     addGroundSlab(self.staticRoot_, "ZoneA_StonePlaza", 0.0, -19.5, 24.0, 19.0, 0.015, "stone_paving", 2.2)
@@ -368,15 +464,26 @@ function StreetBuilder.Build(scene, layoutData)
     PropFactory.CreateStreetLamp(self.staticRoot_, Vector3(-7.5, 0.0, -16.0), 90.0)
     PropFactory.CreateStreetLamp(self.staticRoot_, Vector3(7.5, 0.0, -16.0), -90.0)
 
-    -- 外围防穿帮城市剪影楼（±35..41m，无碰撞，远雾融合）
-    PropFactory.CreateBackdropBuilding(self.staticRoot_, Vector3(-36.5, 0.0, -14.0), Vector3(7.5, 11.0, 12.0), "w1", true)
-    PropFactory.CreateBackdropBuilding(self.staticRoot_, Vector3(-36.5, 0.0, 4.0), Vector3(7.5, 14.5, 13.0), "w2", false)
-    PropFactory.CreateBackdropBuilding(self.staticRoot_, Vector3(-36.5, 0.0, 21.0), Vector3(7.5, 12.5, 11.0), "w3", true)
-    PropFactory.CreateBackdropBuilding(self.staticRoot_, Vector3(36.5, 0.0, -12.0), Vector3(7.5, 13.0, 12.0), "e1", true)
-    PropFactory.CreateBackdropBuilding(self.staticRoot_, Vector3(36.5, 0.0, 8.0), Vector3(7.5, 16.0, 14.0), "e2", false)
-    PropFactory.CreateBackdropBuilding(self.staticRoot_, Vector3(36.5, 0.0, 24.0), Vector3(7.5, 12.0, 10.0), "e3", true)
-    PropFactory.CreateBackdropBuilding(self.staticRoot_, Vector3(-24.0, 0.0, 36.5), Vector3(13.0, 15.0, 7.5), "n1", false)
-    PropFactory.CreateBackdropBuilding(self.staticRoot_, Vector3(24.0, 0.0, 36.5), Vector3(13.0, 17.5, 7.5), "n2", false)
+    -- 外围防穿帮城市剪影楼（全部退至 ±48m 有界外扩三区之外，无碰撞，远雾融合）
+    PropFactory.CreateBackdropBuilding(self.staticRoot_, Vector3(-54.5, 0.0, -10.0), Vector3(7.5, 12.0, 13.0), "w1", true)
+    PropFactory.CreateBackdropBuilding(self.staticRoot_, Vector3(-54.5, 0.0, 8.0), Vector3(7.5, 14.5, 13.0), "w2", true)
+    PropFactory.CreateBackdropBuilding(self.staticRoot_, Vector3(-38.0, 0.0, 23.0), Vector3(10.0, 13.0, 10.0), "w3", true)
+    PropFactory.CreateBackdropBuilding(self.staticRoot_, Vector3(-38.0, 0.0, -23.0), Vector3(10.0, 11.5, 10.0), "w4", true)
+    PropFactory.CreateBackdropBuilding(self.staticRoot_, Vector3(54.5, 0.0, -10.0), Vector3(7.5, 13.5, 13.0), "e1", false)
+    PropFactory.CreateBackdropBuilding(self.staticRoot_, Vector3(54.5, 0.0, 8.0), Vector3(7.5, 16.0, 13.0), "e2", false)
+    PropFactory.CreateBackdropBuilding(self.staticRoot_, Vector3(38.0, 0.0, 24.0), Vector3(10.0, 14.0, 10.0), "e3", false)
+    PropFactory.CreateBackdropBuilding(self.staticRoot_, Vector3(38.0, 0.0, -23.0), Vector3(10.0, 12.5, 10.0), "e4", true)
+    PropFactory.CreateBackdropBuilding(self.staticRoot_, Vector3(-26.5, 0.0, 38.5), Vector3(11.0, 15.0, 10.0), "n1", false)
+    PropFactory.CreateBackdropBuilding(self.staticRoot_, Vector3(26.5, 0.0, 38.5), Vector3(11.0, 17.5, 10.0), "n2", false)
+    PropFactory.CreateBackdropBuilding(self.staticRoot_, Vector3(-14.0, 0.0, 54.5), Vector3(12.0, 20.0, 7.5), "n_far1", false)
+    PropFactory.CreateBackdropBuilding(self.staticRoot_, Vector3(14.0, 0.0, 54.5), Vector3(12.0, 22.0, 7.5), "n_far2", false)
+
+    -- ========================================================================
+    -- 2.5 有界外扩 3 大差异化街区 + 街口 3D 施工围挡 + 中心快捷通勤站牌
+    -- ========================================================================
+    self:_buildOuterDistricts()
+    self:_buildFastTravelHub()
+    self:_buildDistrictBarriersAndLights()
 
     -- ========================================================================
     -- 3. PlayerUpgrades：玩家可建造/可升级持久化动态节点（NoStaticMerge）
@@ -526,7 +633,432 @@ function StreetBuilder.Build(scene, layoutData)
     end)
 
     self:SetEra(2015)
+    self:SyncDistrictUnlocks({ west = false, east = false, north = false })
     return self
+end
+
+--- 搭建西/东/北三大风格完全差异化的有界外扩街区（全部静态件归入 StaticWorld 参与 StaticModelMerger 合批）
+function StreetBuilderInstance:_buildOuterDistricts()
+    -- ------------------------------------------------------------------------
+    -- 西区（x -48..-30, z -14..14）：老城居民社区 & 售楼中心
+    -- 暖黄砖墙居民楼、红底社区便民棚、售楼处玻璃展厅与社区绿地
+    -- ------------------------------------------------------------------------
+    addGroundSlab(self.staticRoot_, "OuterW_MainLane", -39.0, 0.0, 18.6, 5.4, 0.015, "stone_paving", 2.0)
+    addGroundSlab(self.staticRoot_, "OuterW_SouthCourt", -39.0, -8.3, 18.2, 11.2, 0.014, "terracotta", 1.8)
+    addGroundSlab(self.staticRoot_, "OuterW_NorthPlaza", -39.0, 8.3, 18.2, 11.2, 0.015, "tile_floor", 2.0)
+    addGroundSlab(self.staticRoot_, "OuterW_GrassE", -32.8, 10.8, 5.2, 5.6, 0.022, "grass", 2.5)
+    addGroundSlab(self.staticRoot_, "OuterW_GrassW", -45.4, 10.8, 4.8, 5.6, 0.022, "grass", 2.5)
+
+    -- 西区地标 1：社区团购保供驿站（交互点 (-37, 0, -4)，建筑主体在 (-37, 0, -6.5) 留出完整前坪）
+    local commNode = self.staticRoot_:CreateChild("OuterW_CommunityShed")
+    commNode:AddTag(GameConfig.NO_STATIC_MERGE_TAG)
+    commNode.position = Vector3(-37.0, 0.0, -6.5)
+    buildOuterProp(commNode, "outer_w_community_shed_v1", function(b)
+        b:Add("concrete", ChamferBoxGeometry(5.0, 0.16, 2.6, 0.03):Translate(0.0, 0.08, 0.0))
+        for _, sx in ipairs({ -2.2, 2.2 }) do
+            for _, sz in ipairs({ -0.95, 0.95 }) do
+                b:Add("metal_steel", CylinderGeometry(0.055, 0.06, 2.55, 8):Translate(sx, 1.35, sz))
+            end
+        end
+        -- 醒目红底社区便民斜顶棚 + 暖白招牌额枋
+        b:Add("vcol_gloss", ChamferBoxGeometry(5.4, 0.18, 3.1, 0.03):ApplyQuaternion(Quaternion(-8.0, Vector3.RIGHT)):Translate(0.0, 2.72, 0.05), { color = Color(0.84, 0.20, 0.18) })
+        b:Add("vcol_matte", ChamferBoxGeometry(4.8, 0.42, 0.14, 0.02):Translate(0.0, 2.48, 1.38), { color = Color(0.96, 0.88, 0.72) })
+        b:Add("emissive_warm", ChamferBoxGeometry(4.2, 0.07, 0.08, 0.01):Translate(0.0, 2.24, 1.35), { castShadows = false })
+        -- 货架、生鲜菜筐与纸箱
+        b:Add("wood", ChamferBoxGeometry(4.2, 0.92, 0.95, 0.02):Translate(0.0, 0.56, -0.35))
+        b:Add("cardboard", ChamferBoxGeometry(0.66, 0.46, 0.54, 0.02):Translate(-1.25, 1.24, -0.35))
+        b:Add("vcol_gloss", ChamferBoxGeometry(0.62, 0.40, 0.52, 0.02):Translate(-0.35, 1.21, -0.35), { color = Color(0.24, 0.68, 0.36) })
+        b:Add("vcol_gloss", ChamferBoxGeometry(0.64, 0.42, 0.52, 0.02):Translate(0.55, 1.22, -0.35), { color = Color(0.94, 0.58, 0.18) })
+        b:Add("cardboard", ChamferBoxGeometry(0.64, 0.44, 0.52, 0.02):Translate(1.42, 1.23, -0.35))
+    end, 301)
+    tagInteractable(commNode, "outer_w_community", "outer_district")
+    addBoxCollider(self.colliderRoot_, "OuterW_Community", Vector3(-37.0, 1.1, -6.6), Vector3(4.6, 2.2, 1.6), false)
+
+    -- 西区地标 2：城市售楼中心玻璃展厅（交互点 (-39, 0, 7.5)，展厅主体在 (-39, 0, 11.2) 朝南）
+    local salesNode = self.staticRoot_:CreateChild("OuterW_SalesCenter")
+    salesNode:AddTag(GameConfig.NO_STATIC_MERGE_TAG)
+    salesNode.position = Vector3(-39.0, 0.0, 11.2)
+    buildOuterProp(salesNode, "outer_w_sales_center_v1", function(b)
+        b:Add("marble", ChamferBoxGeometry(8.6, 0.28, 4.6, 0.04):Translate(0.0, 0.14, 0.0))
+        b:Add("plaster", ChamferBoxGeometry(7.8, 4.1, 3.8, 0.05):Translate(0.0, 2.25, 0.15))
+        b:Add("brick_warm", ChamferBoxGeometry(2.1, 4.2, 4.0, 0.04):Translate(-3.1, 2.30, 0.10))
+        -- 大面积售楼展厅透明玻璃幕墙 + 内部暖光沙盘氛围 + 顶部金色檐口
+        b:Add("emissive_window_warm", ChamferBoxGeometry(5.2, 2.85, 0.14, 0.02):Translate(0.95, 1.85, -1.78), { castShadows = false })
+        b:Add("glass_window", ChamferBoxGeometry(5.4, 2.95, 0.10, 0.02):Translate(0.95, 1.85, -1.86), { castShadows = false })
+        for _, mx in ipairs({ -1.70, 0.05, 1.85, 3.60 }) do
+            b:Add("metal_brushed", ChamferBoxGeometry(0.14, 3.10, 0.22, 0.02):Translate(mx, 1.88, -1.84))
+        end
+        b:Add("marble", ChamferBoxGeometry(8.8, 0.34, 5.2, 0.04):Translate(0.0, 4.46, -0.15))
+        b:Add("emissive_neon_gold", ChamferBoxGeometry(8.2, 0.12, 0.12, 0.01):Translate(0.0, 4.28, -2.55), { castShadows = false })
+        -- 售楼处入口双柱雨棚
+        b:Add("metal_steel", CylinderGeometry(0.10, 0.10, 3.4, 10):Translate(-1.4, 1.84, -2.35))
+        b:Add("metal_steel", CylinderGeometry(0.10, 0.10, 3.4, 10):Translate(1.4, 1.84, -2.35))
+        b:Add("vcol_gloss", ChamferBoxGeometry(3.8, 0.22, 1.4, 0.03):Translate(0.0, 3.52, -2.25), { color = Color(0.76, 0.62, 0.34) })
+    end, 307)
+    tagInteractable(salesNode, "outer_w_sales", "outer_district")
+    addBoxCollider(self.colliderRoot_, "OuterW_SalesCenter", Vector3(-39.0, 2.1, 11.4), Vector3(7.8, 4.2, 3.8), true)
+
+    -- 西区社区绿地行道树
+    PropFactory.CreateStreetTree(self.staticRoot_, Vector3(-32.8, 0.0, 11.0), 1.05)
+    PropFactory.CreateStreetTree(self.staticRoot_, Vector3(-45.2, 0.0, 11.0), 0.98)
+    PropFactory.CreateStreetTree(self.staticRoot_, Vector3(-31.8, 0.0, -10.8), 0.95)
+
+    -- 西区地标 3：老城安居落脚处（暖黄砖墙居民楼，交互点 (-44, 0, -8.5)，楼体在 (-46.0, 0, -11.5)）
+    local homeNode = self.staticRoot_:CreateChild("OuterW_OldTownHome")
+    homeNode:AddTag(GameConfig.NO_STATIC_MERGE_TAG)
+    homeNode.position = Vector3(-46.0, 0.0, -11.5)
+    buildOuterProp(homeNode, "outer_w_oldtown_home_v1", function(b)
+        b:Add("granite", ChamferBoxGeometry(3.8, 0.35, 4.6, 0.03):Translate(0.0, 0.175, 0.0))
+        b:Add("brick_warm", ChamferBoxGeometry(3.6, 7.6, 4.2, 0.05):Translate(0.0, 4.05, 0.0))
+        b:Add("vcol_matte", ChamferBoxGeometry(3.85, 0.28, 4.45, 0.03):Translate(0.0, 7.98, 0.0), { color = Color(0.84, 0.66, 0.42) })
+        -- 3 层复古阳台与暖黄家居窗格
+        for floorIdx = 1, 3 do
+            local fy = 2.0 + (floorIdx - 1) * 2.15
+            b:Add("plaster", ChamferBoxGeometry(0.46, 0.85, 2.6, 0.02):Translate(1.92, fy - 0.15, 0.0))
+            b:Add("emissive_window_warm", ChamferBoxGeometry(0.12, 0.92, 1.85, 0.01):Translate(1.82, fy + 0.18, 0.0), { castShadows = false })
+            b:Add("emissive_window_warm", ChamferBoxGeometry(1.75, 0.92, 0.12, 0.01):Translate(0.0, fy + 0.18, 2.12), { castShadows = false })
+        end
+        -- 居民楼单元门小雨棚
+        b:Add("vcol_gloss", ChamferBoxGeometry(1.6, 0.14, 1.35, 0.02):Translate(1.25, 2.35, 2.45), { color = Color(0.76, 0.36, 0.22) })
+    end, 311)
+    tagInteractable(homeNode, "outer_w_home", "outer_district")
+    addBoxCollider(self.colliderRoot_, "OuterW_HomeBuilding", Vector3(-46.0, 3.8, -11.6), Vector3(3.6, 7.6, 4.2), true)
+
+    -- 西端北侧陪衬暖黄居民楼（完整让出西区主路 OuterW_MainLane z∈[-2.7,+2.7] 与西边界 (-47.5,0) 通行净空）
+    local westApt2 = self.staticRoot_:CreateChild("OuterW_ApartmentWest")
+    westApt2.position = Vector3(-46.3, 0.0, 6.2)
+    buildOuterProp(westApt2, "outer_w_apartment_west_v2", function(b)
+        b:Add("brick_warm", ChamferBoxGeometry(3.0, 8.4, 5.0, 0.05):Translate(0.0, 4.2, 0.0))
+        b:Add("plaster", ChamferBoxGeometry(3.18, 0.26, 5.2, 0.03):Translate(0.0, 8.5, 0.0))
+        for floorIdx = 1, 3 do
+            local fy = 2.2 + (floorIdx - 1) * 2.25
+            b:Add("plaster", ChamferBoxGeometry(0.42, 0.78, 3.6, 0.02):Translate(1.60, fy - 0.20, 0.0))
+            b:Add("emissive_window_warm", ChamferBoxGeometry(0.12, 0.95, 3.0, 0.01):Translate(1.52, fy + 0.15, 0.0), { castShadows = false })
+        end
+    end, 313)
+    addBoxCollider(self.colliderRoot_, "OuterW_ApartmentWest", Vector3(-46.3, 4.2, 6.2), Vector3(3.0, 8.4, 5.0), true)
+
+    -- ------------------------------------------------------------------------
+    -- 东区（x 30..48, z -14..14）：滨江创意园 & 跨境直播港
+    -- 工业风厂房/直播环形灯架、滨江蓝灯带与集装箱出海港
+    -- ------------------------------------------------------------------------
+    addGroundSlab(self.staticRoot_, "OuterE_ParkDeck", 39.0, 0.0, 18.6, 28.0, 0.014, "concrete_dark", 2.4)
+    addGroundSlab(self.staticRoot_, "OuterE_MainWalk", 39.0, 1.5, 18.6, 5.2, 0.018, "sidewalk", 2.0)
+    -- 东界外的滨江水景氛围带（位于 ±48m 可走边界之外，纯视觉无碰撞）
+    local riverNode = self.staticRoot_:CreateChild("OuterE_RiversideWater")
+    riverNode.position = Vector3(51.2, -0.05, 0.0)
+    buildOuterProp(riverNode, "outer_e_riverside_water_v1", function(b)
+        b:Add("vcol_gloss", BoxGeometry(5.6, 0.12, 46.0), { color = Color(0.08, 0.24, 0.42), castShadows = false })
+        -- 滨江护栏沿 x=47.75（相对 51.2 为 -3.45）
+        for rz = -12.0, 12.0, 4.0 do
+            b:Add("metal_brushed", CylinderGeometry(0.045, 0.05, 1.05, 8):Translate(-3.45, 0.58, rz))
+        end
+        b:Add("metal_steel", ChamferBoxGeometry(0.08, 0.08, 25.0, 0.01):Translate(-3.45, 1.08, 0.0))
+        b:Add("emissive_neon_cyan", ChamferBoxGeometry(0.08, 0.07, 24.8, 0.01):Translate(-3.48, 0.20, 0.0), { castShadows = false })
+    end)
+
+    -- 东区地标 1：直播电商与实体发货仓（交互点 (37.5, 0, 5.5)，厂房主体在 (37.5, 0, 10.6)）
+    local studioNode = self.staticRoot_:CreateChild("OuterE_LiveStudioLoft")
+    studioNode:AddTag(GameConfig.NO_STATIC_MERGE_TAG)
+    studioNode.position = Vector3(37.5, 0.0, 10.6)
+    buildOuterProp(studioNode, "outer_e_live_studio_v1", function(b)
+        b:Add("concrete", ChamferBoxGeometry(8.6, 0.24, 5.0, 0.03):Translate(0.0, 0.12, 0.0))
+        -- 工业风红砖+钢构厂房主体 + 波纹锯齿钢屋顶
+        b:Add("brick_red", ChamferBoxGeometry(8.2, 4.5, 4.6, 0.05):Translate(0.0, 2.45, 0.0))
+        b:Add("corrugated", ChamferBoxGeometry(8.5, 0.48, 4.9, 0.04):ApplyQuaternion(Quaternion(7.0, Vector3.RIGHT)):Translate(0.0, 4.92, 0.0))
+        for _, sx in ipairs({ -4.15, -1.4, 1.4, 4.15 }) do
+            b:Add("metal_worn", ChamferBoxGeometry(0.22, 4.8, 4.8, 0.02):Translate(sx, 2.50, 0.0))
+        end
+        -- 工业高窗 + 实体发货卷帘门 + 门前纸箱托盘
+        b:Add("emissive_window_cool", ChamferBoxGeometry(6.8, 1.05, 0.12, 0.01):Translate(0.0, 3.65, -2.32), { castShadows = false })
+        b:Add("metal_brushed", ChamferBoxGeometry(3.2, 2.55, 0.14, 0.02):Translate(-1.6, 1.45, -2.32))
+        b:Add("glass_window", ChamferBoxGeometry(3.0, 2.35, 0.12, 0.02):Translate(2.0, 1.50, -2.32), { castShadows = false })
+        b:Add("cardboard", ChamferBoxGeometry(0.85, 0.65, 0.72, 0.02):Translate(-3.3, 0.52, -2.75))
+        b:Add("cardboard", ChamferBoxGeometry(0.68, 0.56, 0.64, 0.02):Translate(-3.3, 1.10, -2.75))
+        -- 醒目直播环形灯桁架（高悬厂房入口上方）
+        b:Add("metal_steel", ChamferBoxGeometry(5.6, 0.14, 0.14, 0.01):Translate(0.0, 4.55, -2.85))
+        b:Add("emissive_white", TorusGeometry(0.62, 0.065, 10, 24):Translate(1.8, 3.82, -2.85), { castShadows = false })
+        b:Add("emissive_neon_orange", ChamferBoxGeometry(5.4, 0.09, 0.10, 0.01):Translate(0.0, 4.72, -2.85), { castShadows = false })
+    end, 317)
+    tagInteractable(studioNode, "outer_e_studio", "outer_district")
+    addBoxCollider(self.colliderRoot_, "OuterE_LiveStudio", Vector3(37.5, 2.4, 10.8), Vector3(8.4, 4.8, 4.6), true)
+    -- 直播间门前专业补光灯架
+    PropFactory.CreateRingLightTripod(self.staticRoot_, Vector3(34.8, 0.0, 7.6), 145.0)
+
+    -- 东区地标 2：陆志远跨境出海路演港（交互点 (43.5, 0, -6.0)，集装箱港群在 (43.8, 0, -10.8)）
+    local harborNode = self.staticRoot_:CreateChild("OuterE_CrossBorderHarbor")
+    harborNode:AddTag(GameConfig.NO_STATIC_MERGE_TAG)
+    harborNode.position = Vector3(43.8, 0.0, -10.8)
+    buildOuterProp(harborNode, "outer_e_crossborder_harbor_v1", function(b)
+        b:Add("concrete", ChamferBoxGeometry(7.2, 0.24, 4.6, 0.03):Translate(0.0, 0.12, 0.0))
+        -- 下层深蓝跨境集装箱 + 上层橙红出海货柜 + 港口龙门钢架
+        b:Add("vcol_gloss", ChamferBoxGeometry(6.2, 2.55, 2.55, 0.04):Translate(0.0, 1.50, -0.55), { color = Color(0.14, 0.36, 0.66) })
+        b:Add("vcol_gloss", ChamferBoxGeometry(4.4, 2.25, 2.40, 0.04):Translate(0.6, 3.88, -0.55), { color = Color(0.86, 0.36, 0.16) })
+        b:Add("corrugated", ChamferBoxGeometry(6.3, 0.12, 2.65, 0.02):Translate(0.0, 2.80, -0.55))
+        -- 龙门架立柱与顶部横梁 + 滨江青蓝霓虹灯带
+        for _, gx in ipairs({ -3.3, 3.3 }) do
+            b:Add("metal_steel", ChamferBoxGeometry(0.28, 5.4, 0.28, 0.02):Translate(gx, 2.85, 1.15))
+        end
+        b:Add("metal_steel", ChamferBoxGeometry(7.1, 0.32, 0.38, 0.02):Translate(0.0, 5.45, 1.15))
+        b:Add("emissive_neon_cyan", ChamferBoxGeometry(6.8, 0.10, 0.10, 0.01):Translate(0.0, 5.18, 1.35), { castShadows = false })
+        b:Add("emissive_window_cool", ChamferBoxGeometry(3.4, 1.25, 0.10, 0.01):Translate(0.0, 1.55, 0.78), { castShadows = false })
+        -- 路演前伸甲板台阶
+        b:Add("wood", ChamferBoxGeometry(5.8, 0.22, 1.65, 0.02):Translate(0.0, 0.22, 1.45))
+    end, 331)
+    tagInteractable(harborNode, "outer_e_harbor", "outer_district")
+    addBoxCollider(self.colliderRoot_, "OuterE_Harbor", Vector3(43.8, 2.1, -11.0), Vector3(6.6, 4.2, 4.2), true)
+
+    -- 东区西侧陪衬集装箱咖啡工坊（强化创意园工业层次）
+    local containerBox = self.staticRoot_:CreateChild("OuterE_AccentContainer")
+    containerBox.position = Vector3(34.5, 0.0, -10.8)
+    buildOuterProp(containerBox, "outer_e_accent_container_v1", function(b)
+        b:Add("vcol_gloss", ChamferBoxGeometry(4.8, 2.65, 2.4, 0.04):Translate(0.0, 1.325, 0.0), { color = Color(0.18, 0.56, 0.62) })
+        b:Add("emissive_neon_orange", ChamferBoxGeometry(4.4, 0.08, 0.08, 0.01):Translate(0.0, 2.52, 1.24), { castShadows = false })
+        b:Add("emissive_window_warm", ChamferBoxGeometry(2.6, 1.10, 0.10, 0.01):Translate(0.0, 1.38, 1.22), { castShadows = false })
+    end, 337)
+    addBoxCollider(self.colliderRoot_, "OuterE_AccentContainer", Vector3(34.5, 1.35, -10.8), Vector3(4.8, 2.7, 2.4), false)
+
+    -- ------------------------------------------------------------------------
+    -- 北区（x -18..18, z 30..48）：星云金融广场 & 未来算力地标
+    -- 深蓝镜面金融大厦群、创投圆桌平台与青金未来算力塔
+    -- ------------------------------------------------------------------------
+    addGroundSlab(self.staticRoot_, "OuterN_GranitePlaza", 0.0, 39.0, 36.2, 18.6, 0.015, "granite", 2.2)
+    addGroundSlab(self.staticRoot_, "OuterN_MarbleAxis", 0.0, 39.0, 14.0, 18.0, 0.019, "marble", 2.0)
+    addGroundSlab(self.staticRoot_, "OuterN_LinkWest", -9.5, 31.2, 5.2, 5.0, 0.017, "stone_paving_2", 2.0)
+    addGroundSlab(self.staticRoot_, "OuterN_LinkEast", 8.0, 31.2, 5.2, 5.0, 0.017, "stone_paving_2", 2.0)
+
+    -- 北区地标 1：创投沙龙谈判桌（交互点 (-7.5, 0, 38.5)，高台圆桌在 (-7.5, 0, 41.2)）
+    local salonNode = self.staticRoot_:CreateChild("OuterN_VcSalonTable")
+    salonNode:AddTag(GameConfig.NO_STATIC_MERGE_TAG)
+    salonNode.position = Vector3(-7.5, 0.0, 41.2)
+    buildOuterProp(salonNode, "outer_n_vc_salon_v1", function(b)
+        b:Add("marble", CylinderGeometry(3.0, 3.2, 0.16, 24):Translate(0.0, 0.08, 0.0))
+        b:Add("emissive_neon_gold", TorusGeometry(3.05, 0.045, 8, 28):Translate(0.0, 0.18, 0.0), { castShadows = false })
+        -- 创投大理石圆桌 + 4 张高背真皮谈判椅 + 顶部光环廊架
+        b:Add("metal_brushed", CylinderGeometry(0.45, 0.60, 0.78, 12):Translate(0.0, 0.48, 0.0))
+        b:Add("granite", CylinderGeometry(1.28, 1.24, 0.12, 20):Translate(0.0, 0.90, 0.0))
+        b:Add("emissive_neon_cyan", TorusGeometry(0.55, 0.03, 8, 18):Translate(0.0, 0.98, 0.0), { castShadows = false })
+        for deg = 0, 270, 90 do
+            b:Push(Vector3.ZERO, Quaternion(0.0, deg, 0.0))
+            b:Add("leather", ChamferBoxGeometry(0.62, 0.12, 0.56, 0.02):Translate(0.0, 0.52, 1.72))
+            b:Add("leather", ChamferBoxGeometry(0.60, 0.68, 0.12, 0.02):Translate(0.0, 0.88, 1.98))
+            b:Add("metal_steel", CylinderGeometry(0.05, 0.05, 0.44, 8):Translate(0.0, 0.28, 1.72))
+            b:Pop()
+        end
+        for _, px in ipairs({ -2.5, 2.5 }) do
+            b:Add("metal_brushed", CylinderGeometry(0.08, 0.09, 3.45, 10):Translate(px, 1.80, 0.0))
+        end
+        b:Add("emissive_neon_gold", TorusGeometry(2.50, 0.07, 10, 28):Translate(0.0, 3.55, 0.0), { castShadows = false })
+    end, 347)
+    tagInteractable(salonNode, "outer_n_salon", "outer_district")
+    addBoxCollider(self.colliderRoot_, "OuterN_VcSalon", Vector3(-7.5, 0.55, 41.2), Vector3(2.2, 1.1, 2.2), false)
+
+    -- 北区地标 2：未来算力与发布广场（交互点 (8.0, 0, 41.0)，青金算力塔在 (8.0, 0, 44.8)）
+    local aiPlazaNode = self.staticRoot_:CreateChild("OuterN_FutureComputeTower")
+    aiPlazaNode:AddTag(GameConfig.NO_STATIC_MERGE_TAG)
+    aiPlazaNode.position = Vector3(8.0, 0.0, 44.8)
+    buildOuterProp(aiPlazaNode, "outer_n_compute_tower_v1", function(b)
+        b:Add("granite", CylinderGeometry(2.55, 2.85, 0.34, 8):Translate(0.0, 0.17, 0.0))
+        b:Add("metal_brushed", CylinderGeometry(1.45, 1.85, 3.4, 8):Translate(0.0, 2.0, 0.0))
+        b:Add("vcol_metal", CylinderGeometry(1.10, 1.40, 4.2, 8):Translate(0.0, 5.7, 0.0), { color = Color(0.14, 0.26, 0.46) })
+        b:Add("glass_monument", CylinderGeometry(0.72, 1.02, 2.6, 8):Translate(0.0, 9.0, 0.0), { castShadows = false })
+        -- 青金交错算力光环与塔尖全息晶核
+        b:Add("emissive_neon_cyan", TorusGeometry(1.95, 0.08, 10, 28):Translate(0.0, 2.2, 0.0), { castShadows = false })
+        b:Add("emissive_neon_gold", TorusGeometry(1.65, 0.07, 10, 24):Translate(0.0, 4.8, 0.0), { castShadows = false })
+        b:Add("emissive_neon_cyan", TorusGeometry(1.38, 0.07, 10, 24):Translate(0.0, 7.2, 0.0), { castShadows = false })
+        b:Add("emissive_neon_gold", OctahedronGeometry(0.58, 0):Translate(0.0, 10.9, 0.0), { castShadows = false })
+        -- 4 道竖向算力光纤筋条
+        for deg = 0, 270, 90 do
+            b:Push(Vector3.ZERO, Quaternion(0.0, deg, 0.0))
+            b:Add("emissive_neon_cyan", ChamferBoxGeometry(0.12, 8.2, 0.14, 0.01):Translate(0.0, 4.6, -1.48), { castShadows = false })
+            b:Pop()
+        end
+    end, 353)
+    tagInteractable(aiPlazaNode, "outer_n_ai_plaza", "outer_district")
+    addBoxCollider(self.colliderRoot_, "OuterN_ComputeTower", Vector3(8.0, 3.2, 44.8), Vector3(3.4, 6.4, 3.4), true)
+
+    -- 北区深蓝镜面金融大厦群（西塔 / 中轴北界外主塔（让出中轴至 z=47.5 畅通）/ 东塔）
+    local towers = {
+        { name = "OuterN_FinTowerW", key = "fin_tower_w", pos = Vector3(-14.8, 0.0, 44.4), w = 5.2, h = 15.0, d = 5.2 },
+        { name = "OuterN_FinTowerC", key = "fin_tower_c", pos = Vector3(0.0, 0.0, 50.6), w = 7.6, h = 14.0, d = 3.6 },
+        { name = "OuterN_FinTowerE", key = "fin_tower_e", pos = Vector3(14.8, 0.0, 44.2), w = 5.2, h = 16.4, d = 5.4 },
+    }
+    for idx, t in ipairs(towers) do
+        local tn = self.staticRoot_:CreateChild(t.name)
+        tn.position = t.pos
+        buildOuterProp(tn, "outer_n_" .. t.key .. "_v1", function(b)
+            b:Add("vcol_gloss", ChamferBoxGeometry(t.w, t.h, t.d, 0.08):Translate(0.0, t.h * 0.5, 0.0), { color = Color(0.12, 0.22, 0.40) })
+            b:Add("metal_steel", ChamferBoxGeometry(t.w + 0.24, 0.36, t.d + 0.24, 0.04):Translate(0.0, t.h + 0.18, 0.0))
+            b:Add("emissive_neon_cyan", ChamferBoxGeometry(t.w + 0.12, 0.14, 0.14, 0.01):Translate(0.0, t.h - 0.35, -t.d * 0.5 - 0.06), { castShadows = false })
+            b:Add("emissive_neon_gold", ChamferBoxGeometry(t.w * 0.62, 0.12, 0.14, 0.01):Translate(0.0, t.h + 0.42, -t.d * 0.5 - 0.02), { castShadows = false })
+            local floors = math.floor(t.h / 2.8)
+            for f = 1, floors do
+                local fy = 2.2 + (f - 1) * 2.55
+                if fy < t.h - 1.2 then
+                    b:Add("emissive_window_cool", ChamferBoxGeometry(t.w * 0.82, 0.95, 0.10, 0.01):Translate(0.0, fy, -t.d * 0.5 - 0.04), { castShadows = false })
+                end
+            end
+        end, 360 + idx * 7)
+        addBoxCollider(self.colliderRoot_, t.name, t.pos + Vector3(0.0, t.h * 0.5, 0.0), Vector3(t.w, t.h, t.d), true)
+    end
+end
+
+--- 在中心十字路口 (4.5, 0, -4.5) 建立快捷通勤站牌（无阻塞碰撞盒，绝不影响既有寻路与 Bot）
+function StreetBuilderInstance:_buildFastTravelHub()
+    local pos = self.anchors_.fast_travel_hub or Vector3(4.5, 0.0, -4.5)
+    local hub = self.upgradesRoot_:CreateChild("FastTravelHub")
+    hub:AddTag(GameConfig.NO_STATIC_MERGE_TAG)
+    hub.position = pos
+    hub.rotation = Quaternion(0.0, -45.0, 0.0)
+    buildOuterProp(hub, "fast_travel_hub_v1", function(b)
+        b:Add("granite", CylinderGeometry(0.36, 0.42, 0.18, 12):Translate(0.0, 0.09, 0.0))
+        b:Add("metal_brushed", CylinderGeometry(0.075, 0.085, 2.55, 10):Translate(0.0, 1.42, 0.0))
+        -- 三向街区指引翼板（西老城暖橙 / 东滨江亮青 / 北金融鎏金）
+        b:Add("vcol_gloss", ChamferBoxGeometry(1.10, 0.24, 0.08, 0.02):Translate(-0.46, 2.28, 0.0), { color = Color(0.92, 0.54, 0.22) })
+        b:Add("vcol_gloss", ChamferBoxGeometry(1.10, 0.24, 0.08, 0.02):Translate(0.46, 1.94, 0.0), { color = Color(0.20, 0.72, 0.92) })
+        b:Add("vcol_gloss", ChamferBoxGeometry(0.96, 0.24, 0.08, 0.02):ApplyQuaternion(Quaternion(0.0, 90.0, 0.0)):Translate(0.0, 1.60, 0.40), { color = Color(0.92, 0.76, 0.28) })
+        -- 顶部青金通勤信标环
+        b:Add("emissive_neon_cyan", TorusGeometry(0.26, 0.045, 8, 20):Translate(0.0, 2.74, 0.0), { castShadows = false })
+        b:Add("emissive_neon_gold", SphereGeometry(0.13, 10, 8):Translate(0.0, 2.86, 0.0), { castShadows = false })
+    end, 379)
+    tagInteractable(hub, "fast_travel_hub", "fast_travel")
+    self.fastTravelHubNode_ = hub
+end
+
+--- 创建单组可动态开关的 3D 施工围挡（黄黑警示板 + 橙色锥筒 + 施工警示灯 + 路牌支架）
+---@param parent Node
+---@param name string
+---@param pos Vector3
+---@param yawDeg number
+---@param spanCount integer
+---@return Node
+local function createBarrierVisualGroup(parent, name, pos, yawDeg, spanCount)
+    local root = parent:CreateChild(name)
+    root:AddTag(GameConfig.NO_STATIC_MERGE_TAG)
+    root.position = pos
+    root.rotation = Quaternion(0.0, yawDeg, 0.0)
+    local count = math.max(1, math.floor(spanCount or 3))
+    local cacheKey = "construction_barrier_span_" .. tostring(count)
+    buildOuterProp(root, cacheKey, function(b)
+        local step = 2.6
+        local startX = -((count - 1) * step) * 0.5
+        for i = 0, count - 1 do
+            local bx = startX + i * step
+            -- A 字钢支架
+            b:Add("metal_worn", ChamferBoxGeometry(0.10, 1.18, 0.68, 0.01):Translate(bx - 1.05, 0.59, 0.0))
+            b:Add("metal_worn", ChamferBoxGeometry(0.10, 1.18, 0.68, 0.01):Translate(bx + 1.05, 0.59, 0.0))
+            -- 黄黑交替施工横栏板
+            b:Add("vcol_gloss", ChamferBoxGeometry(2.38, 0.34, 0.12, 0.02):Translate(bx, 0.94, 0.0), { color = Color(0.96, 0.76, 0.12) })
+            b:Add("vcol_matte", ChamferBoxGeometry(2.38, 0.24, 0.12, 0.02):Translate(bx, 0.54, 0.0), { color = Color(0.16, 0.18, 0.22) })
+            for _, sx in ipairs({ -0.82, 0.0, 0.82 }) do
+                b:Add("vcol_matte", ChamferBoxGeometry(0.32, 0.36, 0.15, 0.01):Translate(bx + sx, 0.94, 0.0), { color = Color(0.14, 0.15, 0.18) })
+            end
+            -- 顶部警示黄灯与路锥
+            b:Add("emissive_neon_orange", SphereGeometry(0.10, 8, 6):Translate(bx, 1.24, 0.0), { castShadows = false })
+            b:Add("vcol_gloss", ConeGeometry(0.20, 0.54, 10):Translate(bx - 0.95, 0.27, 0.40), { color = Color(0.98, 0.42, 0.12) })
+        end
+        -- 中央立式解锁提示路牌框架
+        b:Add("metal_steel", CylinderGeometry(0.05, 0.055, 2.35, 8):Translate(0.0, 1.18, -0.18))
+        b:Add("vcol_gloss", ChamferBoxGeometry(1.75, 0.76, 0.12, 0.02):Translate(0.0, 2.08, -0.18), { color = Color(0.18, 0.32, 0.52) })
+        b:Add("emissive_neon_gold", ChamferBoxGeometry(1.62, 0.08, 0.15, 0.01):Translate(0.0, 2.48, -0.18), { castShadows = false })
+    end, 389)
+    return root
+end
+
+--- 建立西/东/北三处街口 3D 施工围挡（barriers_）与解锁后点亮的路灯导视组（districtLights_）
+function StreetBuilderInstance:_buildDistrictBarriersAndLights()
+    -- 1. 西口（x = -29.5）：视觉围挡 + 动态碰撞封口
+    local westBarrier = createBarrierVisualGroup(self.barriersRoot_, "Barrier_West", Vector3(-29.5, 0.0, 0.0), 90.0, 4)
+    tagInteractable(westBarrier, "barrier_west", "barrier")
+    self.barriers_.west = westBarrier
+    self.barrierColliders_.west = addBoxCollider(self.colliderRoot_, "Barrier_West", Vector3(-29.8, 4.5, 0.0), Vector3(1.2, 9.0, 28.0), false)
+
+    -- 2. 东口（x = 29.5）：视觉围挡 + 动态碰撞封口
+    local eastBarrier = createBarrierVisualGroup(self.barriersRoot_, "Barrier_East", Vector3(29.5, 0.0, 1.5), -90.0, 4)
+    tagInteractable(eastBarrier, "barrier_east", "barrier")
+    self.barriers_.east = eastBarrier
+    self.barrierColliders_.east = addBoxCollider(self.colliderRoot_, "Barrier_East", Vector3(29.8, 4.5, 0.0), Vector3(1.2, 9.0, 28.0), false)
+
+    -- 3. 北口（z = 29.5）：星云写字楼左右双通道围挡 + 动态碰撞封口
+    local northBarrier = self.barriersRoot_:CreateChild("Barrier_North")
+    northBarrier:AddTag(GameConfig.NO_STATIC_MERGE_TAG)
+    createBarrierVisualGroup(northBarrier, "Barrier_North_Left", Vector3(-9.5, 0.0, 29.5), 180.0, 3)
+    createBarrierVisualGroup(northBarrier, "Barrier_North_Right", Vector3(10.5, 0.0, 29.5), 180.0, 3)
+    tagInteractable(northBarrier, "barrier_north", "barrier")
+    self.barriers_.north = northBarrier
+    self.barrierColliders_.north = addBoxCollider(self.colliderRoot_, "Barrier_North", Vector3(0.0, 4.5, 29.8), Vector3(36.0, 9.0, 1.2), false)
+
+    -- 4. 解锁后点亮的外扩三区路灯与导视牌组（使用 HDR 自发光保持 7 盏点光硬预算不超标）
+    local function buildDistrictLightPack(districtKey, gatePos, gateYaw, lampPositions, accentMat, secondaryMat)
+        local root = self.districtLightsRoot_:CreateChild("DistrictLights_" .. districtKey)
+        root:AddTag(GameConfig.NO_STATIC_MERGE_TAG)
+        -- 街口发光导视拱门（跨度 5.4m，高 3.9m 畅通走人，无碰撞）
+        local arch = root:CreateChild("GuideArch_" .. districtKey)
+        arch:AddTag(GameConfig.NO_STATIC_MERGE_TAG)
+        arch.position = gatePos
+        arch.rotation = Quaternion(0.0, gateYaw, 0.0)
+        buildOuterProp(arch, "outer_guide_arch_" .. districtKey .. "_v1", function(b)
+            for _, sx in ipairs({ -2.7, 2.7 }) do
+                b:Add("metal_brushed", CylinderGeometry(0.11, 0.13, 3.9, 10):Translate(sx, 1.95, 0.0))
+                b:Add(accentMat, SphereGeometry(0.18, 10, 8):Translate(sx, 4.02, 0.0), { castShadows = false })
+            end
+            b:Add("metal_brushed", ChamferBoxGeometry(5.8, 0.42, 0.28, 0.03):Translate(0.0, 3.78, 0.0))
+            b:Add(accentMat, ChamferBoxGeometry(5.5, 0.10, 0.34, 0.01):Translate(0.0, 4.02, 0.0), { castShadows = false })
+            b:Add(secondaryMat, ChamferBoxGeometry(4.6, 0.16, 0.32, 0.01):Translate(0.0, 3.68, 0.0), { castShadows = false })
+        end)
+        -- 区内成排点亮路灯柱
+        for idx, lp in ipairs(lampPositions) do
+            local lamp = root:CreateChild("OuterLamp_" .. districtKey .. "_" .. tostring(idx))
+            lamp:AddTag(GameConfig.NO_STATIC_MERGE_TAG)
+            lamp.position = lp
+            buildOuterProp(lamp, "outer_lamp_" .. districtKey .. "_v1", function(b)
+                b:Add("granite", CylinderGeometry(0.20, 0.24, 0.22, 10):Translate(0.0, 0.11, 0.0))
+                b:Add("metal_brushed", CylinderGeometry(0.055, 0.065, 3.65, 8):Translate(0.0, 2.02, 0.0))
+                b:Add("metal_steel", ChamferBoxGeometry(0.68, 0.10, 0.18, 0.02):Translate(0.25, 3.84, 0.0))
+                b:Add(accentMat, SphereGeometry(0.20, 10, 8):Translate(0.50, 3.70, 0.0), { castShadows = false })
+            end)
+        end
+        root:SetDeepEnabled(false)
+        self.districtLights_[districtKey] = root
+    end
+
+    buildDistrictLightPack("west", Vector3(-30.6, 0.0, 0.0), 90.0, {
+        Vector3(-33.5, 0.0, -3.2),
+        Vector3(-33.5, 0.0, 3.4),
+        Vector3(-41.5, 0.0, -3.2),
+        Vector3(-41.5, 0.0, 3.4),
+    }, "emissive_warm", "emissive_neon_gold")
+
+    buildDistrictLightPack("east", Vector3(30.6, 0.0, 1.5), -90.0, {
+        Vector3(33.5, 0.0, 4.4),
+        Vector3(33.5, 0.0, -2.6),
+        Vector3(42.5, 0.0, 4.4),
+        Vector3(42.5, 0.0, -2.6),
+    }, "emissive_neon_cyan", "emissive_neon_orange")
+
+    buildDistrictLightPack("north", Vector3(-9.5, 0.0, 30.8), 180.0, {
+        Vector3(-12.2, 0.0, 34.0),
+        Vector3(-2.6, 0.0, 34.0),
+        Vector3(4.2, 0.0, 34.0),
+        Vector3(12.2, 0.0, 34.0),
+    }, "emissive_neon_cyan", "emissive_neon_gold")
+    -- 北口东侧通道（星云写字楼东侧）补建对称青金导视拱门
+    if self.districtLights_.north ~= nil then
+        local northArchE = self.districtLights_.north:CreateChild("GuideArch_north_east")
+        northArchE:AddTag(GameConfig.NO_STATIC_MERGE_TAG)
+        northArchE.position = Vector3(8.0, 0.0, 30.8)
+        northArchE.rotation = Quaternion(0.0, 180.0, 0.0)
+        buildOuterProp(northArchE, "outer_guide_arch_north_v1", function(b)
+            for _, sx in ipairs({ -2.7, 2.7 }) do
+                b:Add("metal_brushed", CylinderGeometry(0.11, 0.13, 3.9, 10):Translate(sx, 1.95, 0.0))
+                b:Add("emissive_neon_cyan", SphereGeometry(0.18, 10, 8):Translate(sx, 4.02, 0.0), { castShadows = false })
+            end
+            b:Add("metal_brushed", ChamferBoxGeometry(5.8, 0.42, 0.28, 0.03):Translate(0.0, 3.78, 0.0))
+            b:Add("emissive_neon_cyan", ChamferBoxGeometry(5.5, 0.10, 0.34, 0.01):Translate(0.0, 4.02, 0.0), { castShadows = false })
+            b:Add("emissive_neon_gold", ChamferBoxGeometry(4.6, 0.16, 0.32, 0.01):Translate(0.0, 3.68, 0.0), { castShadows = false })
+        end)
+        northArchE:SetDeepEnabled(false)
+    end
 end
 
 --- 构建 2015 与 2018 年代分组道具（以及 Phase 3 扩展分组占位）
@@ -600,9 +1132,215 @@ function StreetBuilderInstance:_buildEraProps()
     PropFactory.CreateAnniversaryCelebration(g2035, self.anchors_.monument)
     g2035:SetDeepEnabled(false)
     self.eraGroups_.Era_2035_Anniversary = g2035
+
+    -- 时代视觉氛围物件组（SyncEraVisuals 按年份与时代基底切换：2008-2011 复古暖金 / 2015-2019 扫码灯牌 / 2020-2022 蓝白保供棚 / 2023+ AI 青蓝算力光柱）
+    self:_buildEraVisualAtmosphereGroups()
 end
 
---- 一帧切换街区年代实景（2015 / 2018 / 2020 / 2023 / 2030 / 2035）
+--- 构建 4 组非同质化时代视觉氛围物件（零碰撞体，确保绝不阻挡既有路径与 Bot）
+function StreetBuilderInstance:_buildEraVisualAtmosphereGroups()
+    -- 1. 2008-2011 实业与草根电商前夜：偏暖复古灯箱 + 红金实业横幅立杆
+    local vRetro = self.eraRoot_:CreateChild("EraVisual_2008_Retro")
+    vRetro:AddTag(GameConfig.NO_STATIC_MERGE_TAG)
+    local retroSpots = {
+        { pos = Vector3(-8.2, 0.0, -4.4), yaw = 35.0 },
+        { pos = Vector3(8.6, 0.0, -4.4), yaw = -35.0 },
+        { pos = Vector3(-6.2, 0.0, -24.4), yaw = 0.0 },
+        { pos = Vector3(6.2, 0.0, -24.4), yaw = 0.0 },
+        { pos = Vector3(-34.2, 0.0, -2.6), yaw = 90.0 },
+    }
+    for idx, sp in ipairs(retroSpots) do
+        local box = vRetro:CreateChild("RetroLightbox_" .. tostring(idx))
+        box:AddTag(GameConfig.NO_STATIC_MERGE_TAG)
+        box.position = sp.pos
+        box.rotation = Quaternion(0.0, sp.yaw, 0.0)
+        buildOuterProp(box, "era_visual_retro_lightbox_v1", function(b)
+            b:Add("granite", ChamferBoxGeometry(0.56, 0.18, 0.44, 0.02):Translate(0.0, 0.09, 0.0))
+            b:Add("metal_worn", CylinderGeometry(0.045, 0.05, 2.35, 8):Translate(0.0, 1.32, 0.0))
+            -- 复古暖金灯箱 + 红底金边实业竖幅
+            b:Add("vcol_gloss", ChamferBoxGeometry(0.96, 1.18, 0.22, 0.03):Translate(0.0, 2.02, 0.0), { color = Color(0.76, 0.18, 0.16) })
+            b:Add("emissive_warm", ChamferBoxGeometry(0.80, 0.96, 0.25, 0.01):Translate(0.0, 2.02, 0.0), { castShadows = false })
+            b:Add("emissive_neon_gold", ChamferBoxGeometry(1.04, 0.08, 0.26, 0.01):Translate(0.0, 2.64, 0.0), { castShadows = false })
+        end)
+    end
+    vRetro:SetDeepEnabled(false)
+    self.eraVisualGroups_.retro_2008 = vRetro
+
+    -- 2. 2015-2019 移动支付与双创浪潮：街角发光扫码支付灯牌立柱
+    local vQr = self.eraRoot_:CreateChild("EraVisual_2015_Qr")
+    vQr:AddTag(GameConfig.NO_STATIC_MERGE_TAG)
+    local qrSpots = {
+        { pos = Vector3(-8.2, 0.0, -4.4), yaw = 40.0 },
+        { pos = Vector3(8.6, 0.0, -4.4), yaw = -40.0 },
+        { pos = Vector3(11.6, 0.0, -1.2), yaw = -75.0 },
+    }
+    for idx, sp in ipairs(qrSpots) do
+        local qr = vQr:CreateChild("QrLightTotem_" .. tostring(idx))
+        qr:AddTag(GameConfig.NO_STATIC_MERGE_TAG)
+        qr.position = sp.pos
+        qr.rotation = Quaternion(0.0, sp.yaw, 0.0)
+        buildOuterProp(qr, "era_visual_qr_totem_v1", function(b)
+            b:Add("metal_brushed", CylinderGeometry(0.24, 0.28, 0.14, 12):Translate(0.0, 0.07, 0.0))
+            b:Add("metal_steel", CylinderGeometry(0.04, 0.045, 1.48, 8):Translate(0.0, 0.86, 0.0))
+            b:Add("vcol_gloss", ChamferBoxGeometry(0.74, 0.96, 0.12, 0.02):Translate(0.0, 1.92, 0.0), { color = Color(0.14, 0.62, 0.42) })
+            b:Add("emissive_green", ChamferBoxGeometry(0.78, 0.06, 0.15, 0.01):Translate(0.0, 2.42, 0.0), { castShadows = false })
+            b:Add("emissive_neon_orange", ChamferBoxGeometry(0.78, 0.06, 0.15, 0.01):Translate(0.0, 1.42, 0.0), { castShadows = false })
+        end)
+        PropFactory.AttachSignBoard(qr, "QrFaceF", "qr_stand", 0.78, Vector3(0.0, 1.92, -0.075), "-Z")
+        PropFactory.AttachSignBoard(qr, "QrFaceB", "qr_stand", 0.78, Vector3(0.0, 1.92, 0.075), "+Z")
+    end
+    vQr:SetDeepEnabled(false)
+    self.eraVisualGroups_.qr_2015 = vQr
+
+    -- 3. 2020-2022 韧性年代：便民保供蓝白棚（位于广场草坪外沿与西区，不占主干道）
+    local vRes = self.eraRoot_:CreateChild("EraVisual_2020_Resilience")
+    vRes:AddTag(GameConfig.NO_STATIC_MERGE_TAG)
+    local tentSpots = {
+        { pos = Vector3(15.2, 0.0, -15.8), yaw = -20.0 },
+        { pos = Vector3(-22.2, 0.0, -14.2), yaw = 25.0 },
+        { pos = Vector3(-34.6, 0.0, 2.8), yaw = 0.0 },
+    }
+    for idx, sp in ipairs(tentSpots) do
+        local tent = vRes:CreateChild("SupplyTent2020_" .. tostring(idx))
+        tent:AddTag(GameConfig.NO_STATIC_MERGE_TAG)
+        tent.position = sp.pos
+        tent.rotation = Quaternion(0.0, sp.yaw, 0.0)
+        buildOuterProp(tent, "era_visual_supply_tent_2020_v1", function(b)
+            for _, sx in ipairs({ -1.35, 1.35 }) do
+                for _, sz in ipairs({ -1.15, 1.15 }) do
+                    b:Add("metal_steel", CylinderGeometry(0.032, 0.035, 2.25, 8):Translate(sx, 1.125, sz))
+                end
+            end
+            -- 标志性蓝白相间便民保供尖顶棚
+            b:Add("tarp_blue", ChamferBoxGeometry(3.05, 0.20, 2.65, 0.03):Translate(0.0, 2.30, 0.0))
+            b:Add("plaster", ChamferBoxGeometry(2.85, 0.14, 2.45, 0.02):Translate(0.0, 2.48, 0.0))
+            b:Add("tarp_blue", ConeGeometry(1.45, 0.58, 4):ApplyQuaternion(Quaternion(0.0, 45.0, 0.0)):Translate(0.0, 2.82, 0.0))
+            b:Add("emissive_window_cool", ChamferBoxGeometry(2.60, 0.06, 0.06, 0.01):Translate(0.0, 2.16, 1.24), { castShadows = false })
+            b:Add("wood", ChamferBoxGeometry(1.85, 0.78, 0.72, 0.02):Translate(0.0, 0.39, -0.35))
+        end)
+    end
+    vRes:SetDeepEnabled(false)
+    self.eraVisualGroups_.resilience_2020 = vRes
+
+    -- 4. 2023+ AI 纪元：霓虹青蓝 AI 算力光柱阵
+    local vAi = self.eraRoot_:CreateChild("EraVisual_2023_Ai")
+    vAi:AddTag(GameConfig.NO_STATIC_MERGE_TAG)
+    local pillarSpots = {
+        Vector3(-8.4, 0.0, 8.8),
+        Vector3(8.6, 0.0, 8.8),
+        Vector3(-10.8, 0.0, 19.6),
+        Vector3(10.5, 0.0, 34.5),
+        Vector3(33.5, 0.0, 3.2),
+    }
+    for idx, p in ipairs(pillarSpots) do
+        local col = vAi:CreateChild("AiComputeBeam_" .. tostring(idx))
+        col:AddTag(GameConfig.NO_STATIC_MERGE_TAG)
+        col.position = p
+        buildOuterProp(col, "era_visual_ai_beam_2023_v1", function(b)
+            b:Add("granite", CylinderGeometry(0.46, 0.54, 0.18, 12):Translate(0.0, 0.09, 0.0))
+            b:Add("metal_brushed", CylinderGeometry(0.24, 0.30, 0.55, 12):Translate(0.0, 0.44, 0.0))
+            b:Add("emissive_neon_cyan", CylinderGeometry(0.14, 0.16, 4.10, 14):Translate(0.0, 2.75, 0.0), { castShadows = false })
+            b:Add("emissive_window_cool", TorusGeometry(0.42, 0.045, 8, 20):Translate(0.0, 2.40, 0.0), { castShadows = false })
+            b:Add("emissive_neon_cyan", TorusGeometry(0.52, 0.05, 8, 20):Translate(0.0, 4.65, 0.0), { castShadows = false })
+            b:Add("emissive_neon_gold", OctahedronGeometry(0.22, 0):Translate(0.0, 5.15, 0.0), { castShadows = false })
+        end)
+    end
+    vAi:SetDeepEnabled(false)
+    self.eraVisualGroups_.ai_2023 = vAi
+end
+
+--- 动态开关外扩 3 区施工围挡与对应街区路灯导视牌
+---@param unlockedTable table|nil { west?: boolean, east?: boolean, north?: boolean }
+function StreetBuilderInstance:SyncDistrictUnlocks(unlockedTable)
+    local src = type(unlockedTable) == "table" and unlockedTable or {}
+    if type(src.world) == "table" and type(src.world.unlocked_districts) == "table" then
+        src = src.world.unlocked_districts
+    end
+    for _, key in ipairs({ "west", "east", "north" }) do
+        local isOpen = (src[key] == true)
+        self.unlockedDistricts_[key] = isOpen
+        local barrier = self.barriers_[key]
+        if barrier ~= nil then
+            barrier:SetDeepEnabled(not isOpen)
+        end
+        local col = self.barrierColliders_[key]
+        if col ~= nil then
+            col:SetDeepEnabled(not isOpen)
+        end
+        local lightPack = self.districtLights_[key]
+        if lightPack ~= nil then
+            lightPack:SetDeepEnabled(isOpen)
+        end
+    end
+end
+
+--- 获取当前外扩三区解锁状态副本
+---@return { west: boolean, east: boolean, north: boolean }
+function StreetBuilderInstance:GetUnlockedDistricts()
+    return {
+        west = self.unlockedDistricts_.west == true,
+        east = self.unlockedDistricts_.east == true,
+        north = self.unlockedDistricts_.north == true,
+    }
+end
+
+--- 内部：根据年份与可选时代基底切换 4 组时代视觉氛围物件
+---@param y integer|nil
+---@param arch string
+function StreetBuilderInstance:_applyEraVisuals(y, arch)
+    local activeKey = "qr_2015"
+    if y ~= nil then
+        if y <= 2011 then
+            activeKey = "retro_2008"
+        elseif y <= 2019 then
+            activeKey = "qr_2015"
+        elseif y <= 2022 then
+            activeKey = "resilience_2020"
+        else
+            activeKey = "ai_2023"
+        end
+    elseif arch == "era_cash_physical" then
+        activeKey = "retro_2008"
+    elseif arch == "era_traffic_resilience" then
+        activeKey = "resilience_2020"
+    elseif arch == "era_ai_opc" then
+        activeKey = "ai_2023"
+    else
+        activeKey = "qr_2015"
+    end
+
+    for key, grp in pairs(self.eraVisualGroups_) do
+        grp:SetDeepEnabled(key == activeKey)
+    end
+
+    -- 2008–2011 实业与草根电商前夜不显示 2015 外卖补贴旗
+    if self.eraGroups_.Era_2015_Graduation ~= nil then
+        local effY = y or self.currentEra_ or 2015
+        local show2015Flags = (effY >= 2012 and effY < 2018) and (activeKey ~= "retro_2008")
+        self.eraGroups_.Era_2015_Graduation:SetDeepEnabled(show2015Flags)
+    end
+end
+
+--- 按当前年代与时代基底动态切换街区时代氛围物件（2008-2011 暖金复古 / 2015-2019 扫码灯牌 / 2020-2022 蓝白保供棚 / 2023+ AI 算力光柱）
+---@param year integer|nil
+---@param archetype? string|nil
+function StreetBuilderInstance:SyncEraVisuals(year, archetype)
+    local arch = type(archetype) == "string" and archetype or self.currentArchetype_ or ""
+    self.currentArchetype_ = arch
+    local yNum = tonumber(year)
+    if yNum ~= nil then
+        local y = math.floor(yNum)
+        if y ~= self.currentEra_ then
+            self:SetEra(y)
+            return
+        end
+        self:_applyEraVisuals(y, arch)
+    else
+        self:_applyEraVisuals(nil, arch)
+    end
+end
+
+--- 一帧切换街区年代实景（2008..2035）
 ---@param year integer
 function StreetBuilderInstance:SetEra(year)
     local y = math.floor(tonumber(year) or 2015)
@@ -622,7 +1360,7 @@ function StreetBuilderInstance:SetEra(year)
     end
 
     if self.eraGroups_.Era_2015_Graduation ~= nil then
-        self.eraGroups_.Era_2015_Graduation:SetDeepEnabled(eraBucket == 2015)
+        self.eraGroups_.Era_2015_Graduation:SetDeepEnabled(eraBucket == 2015 and y >= 2012)
     end
     if self.eraGroups_.Era_2018_ShortVideo ~= nil then
         self.eraGroups_.Era_2018_ShortVideo:SetDeepEnabled(eraBucket == 2018)
@@ -650,6 +1388,8 @@ function StreetBuilderInstance:SetEra(year)
             sc:SetDeepEnabled(yr == eraBucket)
         end
     end
+
+    self:_applyEraVisuals(y, self.currentArchetype_ or "")
 end
 
 --- 显示/隐藏广场老周寄存的二手推车（MQ_02 借走后隐藏并同步开关碰撞盒）
@@ -832,7 +1572,11 @@ function StreetBuilderInstance:SyncFromState(state)
     end
     local world = state.world or {}
     local bld = state.buildings or {}
-    self:SetEra(world.era_year or 2015)
+    local eraYear = world.era_year or state.year or 2015
+    self.currentArchetype_ = type(state.era_archetype) == "string" and state.era_archetype or ""
+    self:SetEra(eraYear)
+    self:SyncEraVisuals(eraYear, state.era_archetype)
+    self:SyncDistrictUnlocks(world.unlocked_districts)
 
     local stallLv = math.floor(tonumber(bld.stall_level) or 0)
     self:SetStallLevel(stallLv)

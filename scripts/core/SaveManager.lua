@@ -3,7 +3,7 @@
 --- 遵循 UrhoX 沙箱约束：不依赖标准 io 或文件删除库，无 File 环境自动降级为内存存储
 local SaveManager = {}
 
-local SCHEMA_VERSION = 5
+local SCHEMA_VERSION = 6
 SaveManager.SCHEMA_VERSION = SCHEMA_VERSION
 local MAX_HISTORY_COUNT = 20
 local MAX_INT32 = 2147483647
@@ -272,6 +272,67 @@ local function migrateRunState(payload, fromVersion)
                 end
             end
         end
+    end
+
+    -- 3. v6 多元开局与外扩街区旧档无缝迁移（绝不丢档，补齐 start_year / era_archetype / origin_profile / unlocked_districts / student_loan / narrative_history / phone_unread）
+    if type(payload.start_year) ~= "number" or payload.start_year < 2008 or payload.start_year > 2024 then
+        local curY = math.floor(tonumber(payload.year) or 2015)
+        payload.start_year = (curY < 2015 and curY >= 2008) and curY or 2015
+        normalized = true
+    end
+    if type(payload.era_archetype) ~= "string" or payload.era_archetype == "" then
+        local okEra, EraData = pcall(require, "data.era_2015_2035")
+        if okEra and type(EraData) == "table" and type(EraData.getEraArchetype) == "function" then
+            local arch = EraData.getEraArchetype(payload.year or payload.start_year or 2015)
+            payload.era_archetype = (type(arch) == "table" and arch.id) or "era_mobile_boom"
+        else
+            payload.era_archetype = "era_mobile_boom"
+        end
+        normalized = true
+    end
+    if type(payload.origin_profile) ~= "table" then
+        payload.origin_profile = {
+            background_id = "balanced",
+            city_tier = (type(payload.profile) == "table" and payload.profile.city) or "tier2",
+            traits = {},
+            modifiers = {},
+        }
+        normalized = true
+    else
+        if type(payload.origin_profile.background_id) ~= "string" or payload.origin_profile.background_id == "" then
+            payload.origin_profile.background_id = "balanced"
+        end
+        if type(payload.origin_profile.city_tier) ~= "string" or payload.origin_profile.city_tier == "" then
+            payload.origin_profile.city_tier = (type(payload.profile) == "table" and payload.profile.city) or "tier2"
+        end
+        if type(payload.origin_profile.traits) ~= "table" then
+            payload.origin_profile.traits = {}
+        end
+        if type(payload.origin_profile.modifiers) ~= "table" then
+            payload.origin_profile.modifiers = {}
+        end
+    end
+    if type(payload.world) == "table" then
+        if type(payload.world.unlocked_districts) ~= "table" then
+            payload.world.unlocked_districts = { west = false, east = false, north = false }
+            normalized = true
+        else
+            payload.world.unlocked_districts.west = (payload.world.unlocked_districts.west == true)
+            payload.world.unlocked_districts.east = (payload.world.unlocked_districts.east == true)
+            payload.world.unlocked_districts.north = (payload.world.unlocked_districts.north == true)
+        end
+    end
+    if type(payload.finance) == "table" and type(payload.finance.student_loan) ~= "number" then
+        payload.finance.student_loan = 0.0
+        normalized = true
+    end
+    if type(payload.narrative_history) ~= "table" then
+        payload.narrative_history = {}
+        normalized = true
+    end
+    if type(payload.phone_unread) ~= "number" then
+        payload.phone_unread = 0
+        normalized = true
     end
 
     payload.schema_version = SCHEMA_VERSION

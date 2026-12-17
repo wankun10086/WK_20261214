@@ -17,6 +17,85 @@ M.WORLD_BOUNDS = {
     sleep_distance = 28.0,
 }
 
+-- 有界外扩最大地图边界（严格固定 100m x 100m，绝不无限扩展）
+M.OUTER_BOUNDS = {
+    min_x = -48.0,
+    max_x = 48.0,
+    min_z = -48.0,
+    max_z = 48.0,
+    playable_min_x = -47.5,
+    playable_max_x = 47.5,
+    playable_min_z = -28.4,
+    playable_max_z = 47.5,
+}
+
+-- 3 个风格与功能完全差异化的有界外扩街区（未解锁时街口竖立 3D 施工围挡）
+M.OUTER_DISTRICTS = {
+    west = {
+        id = "west",
+        zone_id = "west",
+        name = "老城居民社区与售楼中心",
+        short_name = "老城社区",
+        subtitle = "暖黄砖墙居民楼 · 社区团购驿站 · 城市售楼中心",
+        min_x = -48.0,
+        max_x = -30.0,
+        min_z = -14.0,
+        max_z = 14.0,
+        playable_min_x = -47.5,
+        playable_max_x = -29.0,
+        corridor_min_z = -13.5,
+        corridor_max_z = 13.5,
+        gate_pos = { x = -29.5, y = 0.0, z = 0.0 },
+        entry_pos = { x = -32.5, y = 0.0, z = 0.0, yaw = -90.0 },
+        spawn_pos = { x = -33.0, y = 0.0, z = 0.0, yaw = -90.0 },
+        center = { x = -39.0, y = 0.0, z = 0.0 },
+        points = { "outer_w_community", "outer_w_sales", "outer_w_home" },
+        unlock_hint = "摊位升至Lv2、进入2018年，或2008–2011实业开局自动解锁",
+    },
+    east = {
+        id = "east",
+        zone_id = "east",
+        name = "滨江创意园与跨境直播港",
+        short_name = "滨江创意园",
+        subtitle = "工业风厂房 · 直播发货仓 · 跨境出海路演港",
+        min_x = 30.0,
+        max_x = 48.0,
+        min_z = -14.0,
+        max_z = 14.0,
+        playable_min_x = 29.0,
+        playable_max_x = 47.5,
+        corridor_min_z = -13.5,
+        corridor_max_z = 13.5,
+        gate_pos = { x = 29.5, y = 0.0, z = 1.5 },
+        entry_pos = { x = 32.5, y = 0.0, z = 1.5, yaw = 90.0 },
+        spawn_pos = { x = 33.0, y = 0.0, z = 1.5, yaw = 90.0 },
+        center = { x = 39.0, y = 0.0, z = 0.0 },
+        points = { "outer_e_studio", "outer_e_harbor" },
+        unlock_hint = "租下创业孵化楼101，或进入2018年后自动解锁",
+    },
+    north = {
+        id = "north",
+        zone_id = "north",
+        name = "星云金融广场与未来算力地标",
+        short_name = "星云金融广场",
+        subtitle = "深蓝金融大厦群 · 创投沙龙桌 · 青金未来算力塔",
+        min_x = -18.0,
+        max_x = 18.0,
+        min_z = 30.0,
+        max_z = 48.0,
+        playable_min_z = 29.0,
+        playable_max_z = 47.5,
+        corridor_min_x = -17.5,
+        corridor_max_x = 17.5,
+        gate_pos = { x = 0.0, y = 0.0, z = 29.5 },
+        entry_pos = { x = -9.5, y = 0.0, z = 32.5, yaw = 0.0 },
+        spawn_pos = { x = 0.0, y = 0.0, z = 33.5, yaw = 0.0 },
+        center = { x = 0.0, y = 0.0, z = 39.0 },
+        points = { "outer_n_salon", "outer_n_ai_plaza" },
+        unlock_hint = "进入2020年后，或完成融资/开启AI一人公司自动解锁",
+    },
+}
+
 -- 五大功能分区定义（A 南门广场 / B 烟火夜市 / C 极光咖啡馆与孵化楼 / D 星云写字楼北轴 / E 中心十字路口）
 M.ZONES = {
     A = {
@@ -529,6 +608,123 @@ M.POINTS = {
         size = { w = 5.0, d = 5.0, h = 0.2 },
         zone = "E",
     },
+    fast_travel_hub = {
+        id = "fast_travel_hub",
+        landmark_id = "LM_E5",
+        interact_id = "fast_travel_hub",
+        name = "中心十字路口快捷通勤站牌",
+        x = 4.5,
+        y = 0.0,
+        z = -4.5,
+        yaw = -45.0,
+        radius = 2.0,
+        size = { w = 1.2, d = 0.6, h = 2.8 },
+        zone = "E",
+    },
+
+    -- 外扩西区（x -48..-30, z -14..14）：老城居民社区 & 售楼中心
+    outer_w_community = {
+        id = "outer_w_community",
+        landmark_id = "LM_W1",
+        interact_id = "outer_w_community",
+        name = "社区团购保供驿站",
+        district = "west",
+        x = -37.0,
+        y = 0.0,
+        z = -4.0,
+        yaw = 90.0,
+        radius = 2.4,
+        size = { w = 4.6, d = 3.2, h = 2.8 },
+        zone = "west",
+    },
+    outer_w_sales = {
+        id = "outer_w_sales",
+        landmark_id = "LM_W2",
+        interact_id = "outer_w_sales",
+        name = "城市售楼中心",
+        district = "west",
+        x = -39.0,
+        y = 0.0,
+        z = 7.5,
+        yaw = 180.0,
+        radius = 2.6,
+        size = { w = 8.0, d = 5.6, h = 4.4 },
+        zone = "west",
+    },
+    outer_w_home = {
+        id = "outer_w_home",
+        landmark_id = "LM_W3",
+        interact_id = "outer_w_home",
+        name = "老城安居落脚处",
+        district = "west",
+        x = -44.0,
+        y = 0.0,
+        z = -8.5,
+        yaw = 90.0,
+        radius = 2.4,
+        size = { w = 5.6, d = 5.0, h = 7.8 },
+        zone = "west",
+    },
+
+    -- 外扩东区（x 30..48, z -14..14）：滨江创意园 & 跨境直播港
+    outer_e_studio = {
+        id = "outer_e_studio",
+        landmark_id = "LM_E_OUT1",
+        interact_id = "outer_e_studio",
+        name = "直播电商与实体发货仓",
+        district = "east",
+        x = 37.5,
+        y = 0.0,
+        z = 5.5,
+        yaw = -90.0,
+        radius = 2.6,
+        size = { w = 8.2, d = 5.6, h = 4.8 },
+        zone = "east",
+    },
+    outer_e_harbor = {
+        id = "outer_e_harbor",
+        landmark_id = "LM_E_OUT2",
+        interact_id = "outer_e_harbor",
+        name = "陆志远跨境出海路演港",
+        district = "east",
+        x = 43.5,
+        y = 0.0,
+        z = -6.0,
+        yaw = -90.0,
+        radius = 2.6,
+        size = { w = 7.0, d = 5.0, h = 3.8 },
+        zone = "east",
+    },
+
+    -- 外扩北区（x -18..18, z 30..48）：星云金融广场 & 未来算力地标
+    outer_n_salon = {
+        id = "outer_n_salon",
+        landmark_id = "LM_N1",
+        interact_id = "outer_n_salon",
+        name = "创投沙龙谈判桌",
+        district = "north",
+        x = -7.5,
+        y = 0.0,
+        z = 38.5,
+        yaw = 180.0,
+        radius = 2.5,
+        size = { w = 5.0, d = 5.0, h = 2.4 },
+        zone = "north",
+    },
+    outer_n_ai_plaza = {
+        id = "outer_n_ai_plaza",
+        landmark_id = "LM_N2",
+        interact_id = "outer_n_ai_plaza",
+        name = "未来算力与发布广场",
+        district = "north",
+        x = 8.0,
+        y = 0.0,
+        z = 41.0,
+        yaw = 180.0,
+        radius = 2.8,
+        size = { w = 6.5, d = 6.5, h = 10.5 },
+        zone = "north",
+    },
 }
 
 -- 孵化楼 101 四个室内建造槽位
@@ -708,13 +904,21 @@ M.REGRET_MONUMENTS = {
     REGRET_05 = { x = -12.0, y = 0.0, z = 12.0, prop_name = "Monument_Regret_NightLantern" },
 }
 
----根据水平坐标 (x, z) 判定当前所属分区 ID ("A"|"B"|"C"|"D"|"E")
+---根据水平坐标 (x, z) 判定当前所属分区 ID ("A"|"B"|"C"|"D"|"E"|"west"|"east"|"north")
+---核心内环 [-30..30] 判定逻辑与原版 100% 保持一致
 ---@param x number
 ---@param z number
 ---@return string zoneId
 function M.GetZoneAt(x, z)
     local px = tonumber(x) or 0.0
     local pz = tonumber(z) or 0.0
+    if px < -30.0 then
+        return "west"
+    elseif px > 30.0 then
+        return "east"
+    elseif pz > 30.0 then
+        return "north"
+    end
     if pz < -10.0 then
         return "A"
     elseif pz > 16.0 then
@@ -728,7 +932,7 @@ function M.GetZoneAt(x, z)
     end
 end
 
----获取分区中文名
+---获取分区中文名（兼容核心 5 区与 3 个外扩街区）
 ---@param zoneId string
 ---@return string
 function M.GetZoneName(zoneId)
@@ -736,7 +940,46 @@ function M.GetZoneName(zoneId)
     if z then
         return z.name
     end
+    local outer = M.GetOuterDistrictInfo(zoneId)
+    if outer then
+        return outer.name
+    end
     return "毕业街区"
+end
+
+---获取指定外扩街区配置 ("west"|"east"|"north")
+---@param key string|nil
+---@return table|nil
+function M.GetOuterDistrictInfo(key)
+    if type(key) ~= "string" then
+        return nil
+    end
+    local k = string.lower(key)
+    if k == "w" or k == "west" then
+        return M.OUTER_DISTRICTS.west
+    elseif k == "e_outer" or k == "east" then
+        return M.OUTER_DISTRICTS.east
+    elseif k == "n" or k == "north" then
+        return M.OUTER_DISTRICTS.north
+    end
+    return M.OUTER_DISTRICTS[key]
+end
+
+---判定坐标是否位于某个外扩街区，若在核心区返回 nil
+---@param x number
+---@param z number
+---@return string|nil districtKey
+function M.GetOuterDistrictAt(x, z)
+    local px = tonumber(x) or 0.0
+    local pz = tonumber(z) or 0.0
+    if px < -30.0 then
+        return "west"
+    elseif px > 30.0 then
+        return "east"
+    elseif pz > 30.0 then
+        return "north"
+    end
+    return nil
 end
 
 ---按 ID 获取精确地标点

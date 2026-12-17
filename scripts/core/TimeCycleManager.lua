@@ -15,7 +15,64 @@ TimeCycleManager.SECONDS_PER_DAY = 160.0
 TimeCycleManager.HOURS_PER_SECOND = (TimeCycleManager.DAY_END_HOUR - TimeCycleManager.DAY_START_HOUR) / TimeCycleManager.SECONDS_PER_DAY
 TimeCycleManager.MIN_MANUAL_DAY_ELAPSED_SEC = 30.0
 
-local ERA_MILESTONE_YEARS = { 2015, 2018, 2020, 2023, 2030, 2035 }
+local DEFAULT_2015_MILESTONES = { 2015, 2018, 2020, 2023, 2030, 2035 }
+
+--- 按开局毕业年份动态生成跨年里程碑列表（2015 开局保持完全一致的 {2015,2018,2020,2023,2030,2035}）
+---@param startYear? integer
+---@return integer[]
+function TimeCycleManager.GetMilestonesForStartYear(startYear)
+    local sy = math.floor(GameState.Clamp(
+        GameState.SafeNum(startYear, GameState.START_YEAR),
+        GameState.GRADUATION_YEAR_MIN or 2008,
+        GameState.GRADUATION_YEAR_MAX or 2024
+    ))
+    if sy == 2015 then
+        local copy = {}
+        for i = 1, #DEFAULT_2015_MILESTONES do
+            copy[i] = DEFAULT_2015_MILESTONES[i]
+        end
+        return copy
+    end
+    local out = { sy }
+    if sy < 2015 then
+        if sy < 2011 then
+            table.insert(out, 2011)
+        end
+        local post = { 2015, 2018, 2020, 2023, 2030, 2035 }
+        for i = 1, #post do
+            table.insert(out, post[i])
+        end
+        return out
+    end
+    -- 2016..2024 开局：保留 startYear 之后的有效里程碑直至 2035（2023-2024 开局插入 2027 近未来节点）
+    local anchors = (sy >= 2023)
+        and { 2027, 2030, 2035 }
+        or { 2018, 2020, 2023, 2030, 2035 }
+    for i = 1, #anchors do
+        if anchors[i] > sy then
+            table.insert(out, anchors[i])
+        end
+    end
+    if out[#out] ~= GameState.END_YEAR then
+        table.insert(out, GameState.END_YEAR)
+    end
+    return out
+end
+
+--- 查询当前状态的下一个跨年里程碑年份
+---@param state table|nil
+---@return integer
+function TimeCycleManager.GetNextMilestoneYear(state)
+    local curYear = math.floor(GameState.SafeNum(state and state.year, GameState.START_YEAR))
+    local startYear = math.floor(GameState.SafeNum(state and state.start_year, GameState.START_YEAR))
+    local list = TimeCycleManager.GetMilestonesForStartYear(startYear)
+    for i = 1, #list do
+        if list[i] > curYear then
+            return list[i]
+        end
+    end
+    return GameState.END_YEAR
+end
 
 --- 根据小时数返回时段 ID 与中文标签
 ---@param hour number
@@ -187,7 +244,12 @@ function TimeCycleManager.FinishDay(state, opts)
         onsiteCogs = math.min(onsiteRevenue, onsiteCost > 0.0 and onsiteCost or (onsiteSales * 3.0))
     end
     local onsiteNet = math.max(0.0, onsiteRevenue - onsiteCogs)
-    local eraBonus = math.floor(onsiteNet * math.max(0.0, eraMult - 1.0) + 0.5)
+    local drifterBonusMult = 1.0 + GameState.SafeNum(
+        type(LifeDimensionService.GetOriginModifier) == "function"
+            and LifeDimensionService.GetOriginModifier(state, "price_bonus_mult", 0.0) or 0.0,
+        0.0
+    )
+    local eraBonus = math.floor(onsiteNet * math.max(0.0, eraMult - 1.0) * drifterBonusMult + 0.5)
 
     -- 2. 自动帮工与高阶摊位日结稳定收益（支持多帮工，按当日真实经过时长比例折算，杜绝 30s 跳天 5 倍刷钱）
     local helperBonus = 0.0
@@ -227,6 +289,9 @@ function TimeCycleManager.FinishDay(state, opts)
             passiveRev = passiveRev * StartupService.GetOfficeIncomeMult(state)
         end
         local dailyBurn = GameState.SafeNum(su.daily_burn, 300.0)
+        if type(LifeDimensionService.HasTrait) == "function" and LifeDimensionService.HasTrait(state, "frugal_master") then
+            dailyBurn = dailyBurn * 0.88
+        end
         officeNet = math.floor((passiveRev - dailyBurn) * dayRatio + 0.5)
         local nextCompanyCash = GameState.SafeNum(su.company_cash, 0.0) + officeNet
         if nextCompanyCash <= 0.0 and officeNet < 0.0 then
@@ -302,8 +367,10 @@ function TimeCycleManager.FinishDay(state, opts)
         )
     end
 
-    -- 6. L2 人生维度日结（房贷日供 + 过劳健康与住院判定）
+    -- 6. L2 人生维度日结（房贷日供 + 助学贷 + 跨城房租 + 过劳健康与住院判定）+ 外扩街区解锁同步
     local lifeTick = LifeDimensionService.TickDailyLife(state)
+    local newlyUnlockedDistricts = (type(LifeDimensionService.SyncDistrictUnlocks) == "function")
+        and LifeDimensionService.SyncDistrictUnlocks(state) or {}
 
     -- 7. 统计采样、回满体力、推进至次日
     state.stats.days_completed = state.stats.days_completed + 1
@@ -384,6 +451,13 @@ function TimeCycleManager.FinishDay(state, opts)
             table.insert(summaryLines, lifeTick.notes[i])
         end
     end
+    if type(newlyUnlockedDistricts) == "table" and #newlyUnlockedDistricts > 0 then
+        local names = {}
+        for i = 1, #newlyUnlockedDistricts do
+            table.insert(names, newlyUnlockedDistricts[i].name or newlyUnlockedDistricts[i].id)
+        end
+        table.insert(summaryLines, "【街区外扩】解封新片区：" .. table.concat(names, "、") .. "！")
+    end
     if demotionExpired then
         table.insert(summaryLines, "【降维打击】3天限时红利已到期失效。")
     end
@@ -395,6 +469,9 @@ function TimeCycleManager.FinishDay(state, opts)
         day_ratio = dayRatio,
         vc_kpi_result = vcKpiResult,
         life_tick = lifeTick,
+        student_loan_paid = lifeTick and lifeTick.student_loan_paid or 0.0,
+        rent_paid = lifeTick and lifeTick.rent_paid or 0.0,
+        newly_unlocked_districts = newlyUnlockedDistricts,
         life_note = (lifeTick and type(lifeTick.notes) == "table" and #lifeTick.notes > 0) and table.concat(lifeTick.notes, "；") or nil,
         onsite_sales = onsiteSales,
         onsite_revenue = math.floor(onsiteRevenue + 0.5),
@@ -427,19 +504,21 @@ function TimeCycleManager.FinishDay(state, opts)
     }
 end
 
---- 跨年年代状态推进（默认 2015->2018->2020->2023->2030->2035，支持指定 targetYear）
+--- 跨年年代状态推进（按 start_year 动态里程碑推进，2015 默认为 2015->2018->2020->2023->2030->2035，支持指定 targetYear）
 ---@param state table
 ---@param targetYear? integer
 ---@return table transitionResult
 function TimeCycleManager.AdvanceEra(state, targetYear)
     local fromYear = math.floor(GameState.SafeNum(state.year, 2015))
+    local startYear = math.floor(GameState.SafeNum(state.start_year, GameState.START_YEAR))
     local nextYear = GameState.END_YEAR
     if targetYear ~= nil then
-        nextYear = math.floor(GameState.Clamp(targetYear, GameState.START_YEAR, GameState.END_YEAR))
+        nextYear = math.floor(GameState.Clamp(targetYear, GameState.MIN_YEAR or 2008, GameState.END_YEAR))
     else
-        for i = 1, #ERA_MILESTONE_YEARS do
-            if ERA_MILESTONE_YEARS[i] > fromYear then
-                nextYear = ERA_MILESTONE_YEARS[i]
+        local milestones = TimeCycleManager.GetMilestonesForStartYear(startYear)
+        for i = 1, #milestones do
+            if milestones[i] > fromYear then
+                nextYear = milestones[i]
                 break
             end
         end
@@ -448,8 +527,18 @@ function TimeCycleManager.AdvanceEra(state, targetYear)
     state.year = nextYear
     state.world.era_year = nextYear
     state.world.era_group = GameState.GetEraGroup(nextYear)
-    state.age = state.profile.start_age + (nextYear - GameState.START_YEAR)
+    if type(LifeDimensionService.GetEraArchetype) == "function" then
+        local arch = LifeDimensionService.GetEraArchetype(nextYear)
+        if type(arch) == "table" and type(arch.id) == "string" then
+            state.era_archetype = arch.id
+        end
+    end
+    state.age = state.profile.start_age + math.max(0, nextYear - startYear)
     state.world.weather = "clear"
+    state.phone_unread = math.floor(GameState.SafeNum(state.phone_unread, 0)) + 1
+
+    local newlyUnlockedDistricts = (type(LifeDimensionService.SyncDistrictUnlocks) == "function")
+        and LifeDimensionService.SyncDistrictUnlocks(state) or {}
 
     local yd = GameState.GetYearInfo(nextYear)
     state.events.last_headline = yd.headline or state.events.last_headline
@@ -543,6 +632,8 @@ function TimeCycleManager.AdvanceEra(state, targetYear)
         from_year = fromYear,
         to_year = nextYear,
         era_group = state.world.era_group,
+        era_archetype = state.era_archetype,
+        unlocked_districts = newlyUnlockedDistricts,
         screen_title = yd.era_screen_title or string.format("%d 新纪元", nextYear),
         screen_color = yd.era_screen_color or "#FF9F43",
         headline = yd.headline or "",

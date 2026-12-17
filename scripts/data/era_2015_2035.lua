@@ -1,17 +1,470 @@
 -- scripts/data/era_2015_2035.lua
--- 《如果当年》M0 2015-2035 逐年时代数据表（纯 Lua 5.4 模块，无引擎依赖）
+-- 《如果当年》2008-2035 全时代逐年数据表与非同质化时代基底（纯 Lua 5.4 模块，无引擎依赖）
 
 local M = {}
 
+M.MIN_YEAR = 2008
 M.START_YEAR = 2015
 M.END_YEAR = 2035
+M.GRADUATION_YEAR_MIN = 2008
+M.GRADUATION_YEAR_MAX = 2024
 M.TOTAL_TURNS = 60
 
 -- 2015-2024: 每季1回合共40回合(k=1); 2025-2034: 每半年1回合共20回合(k=2); 满60回合进入2035结局
 M.QUARTER_END_YEAR = 2024
 M.QUARTER_TURNS = 40
 
+-- 4 大非同质化时代基底（供开局预览、玩法规则差异化、手机群聊换皮与 3D 街区视觉同步共用）
+M.ERA_ARCHETYPES = {
+    era_cash_physical = {
+        id = "era_cash_physical",
+        name = "实业与草根电商前夜",
+        min_year = 2008,
+        max_year = 2011,
+        opportunity_tag = "实体铺租与房价洼地 · 民间合伙/早期网店红利",
+        pressure_tag = "无收款码纯现金流 · 资本稀缺靠脚踏实地起盘",
+        social_skin = "qq_bbs_2008",
+        start_cash_mult = 0.85,
+        price_mult = 0.82,
+        vc_access = "民间合伙 / 早期草根网店",
+        traffic_mult = 1.05,
+        desc = "2008–2011 尚无移动收款码，但实体铺租与楼市处于历史洼地，靠手艺熟客、老乡合伙与早期淘宝发货挖下第一桶金。",
+    },
+    era_mobile_boom = {
+        id = "era_mobile_boom",
+        name = "移动互联网与双创热潮",
+        min_year = 2012,
+        max_year = 2017,
+        opportunity_tag = "扫码支付普及 · 极光咖啡馆 BP 与激进天使轮",
+        pressure_tag = "补贴战白热化 · 烧钱扩张易触现金跑道红警",
+        social_skin = "wechat_2015",
+        start_cash_mult = 1.00,
+        price_mult = 1.00,
+        vc_access = "极光咖啡馆天使轮 / 激进创投",
+        traffic_mult = 1.00,
+        desc = "2012–2017 扫码挂满夜市摊位，咖啡馆人人手握商业计划书，经典 2015 毕业线正处双创浪潮之巅。",
+    },
+    era_traffic_resilience = {
+        id = "era_traffic_resilience",
+        name = "流量爆发与韧性洗牌",
+        min_year = 2018,
+        max_year = 2022,
+        opportunity_tag = "短视频直播爆单 · 社区保供与私域团购复购",
+        pressure_tag = "自然客流承压 · 资本过冬紧盯利润与现金流",
+        social_skin = "groupbuy_2020",
+        start_cash_mult = 1.12,
+        price_mult = 1.15,
+        vc_access = "审慎估值 / 强调私域复购与正现金流",
+        traffic_mult = 0.90,
+        desc = "2018–2022 三十秒探店就能排长龙，但线下自然客流剧烈起伏，唯有社区保供、私域接龙与现金垫能穿越寒冬。",
+    },
+    era_ai_opc = {
+        id = "era_ai_opc",
+        name = "AI 原生与超级个体",
+        min_year = 2023,
+        max_year = 2035,
+        opportunity_tag = "算力平权高杠杆 · 直接开放 OPC 与跨境出海",
+        pressure_tag = "资本高度理性 · 传统岗位缩编更拼超级杠杆",
+        social_skin = "ai_circle_2024",
+        start_cash_mult = 1.20,
+        price_mult = 1.28,
+        vc_access = "极度理性 / 轻量 AI 一人公司与出海优先",
+        traffic_mult = 0.96,
+        desc = "2023–2024 大模型把启动成本压到地板，一个人配齐智能体工具链即可切入 SaaS、跨境出海与轻资产旗舰店。",
+    },
+}
+
+M.ERA_ARCHETYPE_ORDER = {
+    "era_cash_physical",
+    "era_mobile_boom",
+    "era_traffic_resilience",
+    "era_ai_opc",
+}
+
 M.years = {
+    [2008] = {
+        year = 2008,
+        chapter = "第一章 · 纸钞·洼地",
+        chapter_short = "纸钞·洼地",
+        skin = "2008",
+        is_near_future = false,
+        headline = "奥运圣火与全球金融海啸同年而至，校门外网吧包夜五块，摆摊找零全是皱巴巴纸钞。",
+        rumor = "坊间都在传年底要出大基建刺激，城郊临街铺面和早期淘宝店铺正悄悄筑底。",
+        cpi = 0.72,
+        avg_salary = 31000,
+        m_vc = 0.55,
+        m_vc_by_tag = {
+            ["电商"] = 0.95,
+            ["制造"] = 0.85,
+            ["外企外贸"] = 0.65,
+        },
+        m_era = {
+            ["餐饮"] = 1.15,
+            ["新茶饮"] = 0.80,
+            ["线下零售"] = 1.35,
+            ["互联网"] = 1.10,
+            ["平台本地生活"] = 0.75,
+            ["电商"] = 1.45,
+            ["内容"] = 0.90,
+            ["直播"] = 0.50,
+            ["公共部门"] = 1.10,
+            ["地产"] = 1.20,
+            ["教育"] = 1.15,
+            ["新能源"] = 0.70,
+            ["文旅"] = 1.10,
+            ["AI科技"] = 0.60,
+            ["制造"] = 1.25,
+            ["外企外贸"] = 0.85,
+            ["医疗"] = 1.10,
+            ["游戏电竞"] = 1.25,
+            ["设计文创"] = 0.95,
+            ["灵活就业"] = 1.05,
+        },
+        market = {
+            deposit_rate = 0.041,
+            stock_return = -0.35,
+            house_return = 0.04,
+            house_return_by_city = {
+                tier1 = 0.05,
+                tier2 = 0.04,
+                county = 0.03,
+            },
+        },
+        asset_index = {
+            stock = 56,
+            house_tier1 = 44,
+            house_tier2 = 52,
+            house_county = 58,
+        },
+    },
+    [2009] = {
+        year = 2009,
+        chapter = "第一章 · 纸钞·洼地",
+        chapter_short = "纸钞·洼地",
+        skin = "2008",
+        is_near_future = false,
+        headline = "3G 牌照落地、开心网偷菜风靡宿舍，淘宝首届双十一亮相，楼市与实体铺租迅速回暖。",
+        rumor = "听说有毕业生在城郊民房囤货做网店，一晚能发出上百个胶带纸箱。",
+        cpi = 0.75,
+        avg_salary = 34500,
+        m_vc = 0.72,
+        m_vc_by_tag = {
+            ["电商"] = 1.15,
+            ["地产"] = 1.30,
+        },
+        m_era = {
+            ["餐饮"] = 1.18,
+            ["新茶饮"] = 0.85,
+            ["线下零售"] = 1.35,
+            ["互联网"] = 1.20,
+            ["平台本地生活"] = 0.85,
+            ["电商"] = 1.60,
+            ["内容"] = 1.00,
+            ["直播"] = 0.55,
+            ["公共部门"] = 1.10,
+            ["地产"] = 1.65,
+            ["教育"] = 1.20,
+            ["新能源"] = 0.75,
+            ["文旅"] = 1.15,
+            ["AI科技"] = 0.65,
+            ["制造"] = 1.30,
+            ["外企外贸"] = 0.95,
+            ["医疗"] = 1.12,
+            ["游戏电竞"] = 1.35,
+            ["设计文创"] = 1.00,
+            ["灵活就业"] = 1.08,
+        },
+        market = {
+            deposit_rate = 0.036,
+            stock_return = 0.42,
+            house_return = 0.22,
+            house_return_by_city = {
+                tier1 = 0.30,
+                tier2 = 0.20,
+                county = 0.14,
+            },
+        },
+        asset_index = {
+            stock = 80,
+            house_tier1 = 57,
+            house_tier2 = 62,
+            house_county = 66,
+        },
+    },
+    [2010] = {
+        year = 2010,
+        chapter = "第一章 · 纸钞·洼地",
+        chapter_short = "纸钞·洼地",
+        skin = "2008",
+        is_near_future = false,
+        headline = "团购网站开启“千团大战”，微博刷屏街头巷尾，触屏智能手机开始走进大学城咖啡座。",
+        rumor = "快递网络正在铺满全国，早期电商与民间合伙开实体连锁迎来了第一波黄金窗口。",
+        cpi = 0.79,
+        avg_salary = 38500,
+        m_vc = 0.90,
+        m_vc_by_tag = {
+            ["电商"] = 1.35,
+            ["平台本地生活"] = 1.25,
+            ["互联网"] = 1.25,
+        },
+        m_era = {
+            ["餐饮"] = 1.20,
+            ["新茶饮"] = 0.95,
+            ["线下零售"] = 1.30,
+            ["互联网"] = 1.35,
+            ["平台本地生活"] = 1.20,
+            ["电商"] = 1.75,
+            ["内容"] = 1.15,
+            ["直播"] = 0.65,
+            ["公共部门"] = 1.08,
+            ["地产"] = 1.55,
+            ["教育"] = 1.25,
+            ["新能源"] = 0.80,
+            ["文旅"] = 1.20,
+            ["AI科技"] = 0.70,
+            ["制造"] = 1.25,
+            ["外企外贸"] = 1.05,
+            ["医疗"] = 1.15,
+            ["游戏电竞"] = 1.40,
+            ["设计文创"] = 1.05,
+            ["灵活就业"] = 1.12,
+        },
+        market = {
+            deposit_rate = 0.035,
+            stock_return = -0.10,
+            house_return = 0.14,
+            house_return_by_city = {
+                tier1 = 0.18,
+                tier2 = 0.14,
+                county = 0.10,
+            },
+        },
+        asset_index = {
+            stock = 72,
+            house_tier1 = 67,
+            house_tier2 = 71,
+            house_county = 73,
+        },
+    },
+    [2011] = {
+        year = 2011,
+        chapter = "第二章 · 电商·岔路",
+        chapter_short = "电商·岔路",
+        skin = "2008",
+        is_near_future = false,
+        headline = "微信摇一摇悄然风行，快递三通一达铺开全国，团购补贴烧红半边天，实体商铺租金抬头。",
+        rumor = "移动互联网浪潮已拍上岸，街边小摊迟早要从现金找零变成一部手机走天下。",
+        cpi = 0.84,
+        avg_salary = 43000,
+        m_vc = 0.98,
+        m_vc_by_tag = {
+            ["电商"] = 1.45,
+            ["互联网"] = 1.30,
+        },
+        m_era = {
+            ["餐饮"] = 1.18,
+            ["新茶饮"] = 1.05,
+            ["线下零售"] = 1.20,
+            ["互联网"] = 1.40,
+            ["平台本地生活"] = 1.35,
+            ["电商"] = 1.85,
+            ["内容"] = 1.25,
+            ["直播"] = 0.75,
+            ["公共部门"] = 1.05,
+            ["地产"] = 1.40,
+            ["教育"] = 1.30,
+            ["新能源"] = 0.85,
+            ["文旅"] = 1.20,
+            ["AI科技"] = 0.75,
+            ["制造"] = 1.18,
+            ["外企外贸"] = 1.05,
+            ["医疗"] = 1.15,
+            ["游戏电竞"] = 1.45,
+            ["设计文创"] = 1.10,
+            ["灵活就业"] = 1.15,
+        },
+        market = {
+            deposit_rate = 0.038,
+            stock_return = -0.18,
+            house_return = 0.08,
+            house_return_by_city = {
+                tier1 = 0.09,
+                tier2 = 0.08,
+                county = 0.07,
+            },
+        },
+        asset_index = {
+            stock = 59,
+            house_tier1 = 73,
+            house_tier2 = 77,
+            house_county = 78,
+        },
+    },
+    [2012] = {
+        year = 2012,
+        chapter = "第三章 · 移动·启蒙",
+        chapter_short = "移动·启蒙",
+        skin = "2012",
+        is_near_future = false,
+        headline = "千元安卓机迅速普及，微信公众号与手游破土而出，极光咖啡馆多了背双肩包聊 App 的年轻人。",
+        rumor = "听说外卖与打车软件正在备足弹药，线下小吃与出行马上要迎来补贴大战。",
+        cpi = 0.88,
+        avg_salary = 47500,
+        m_vc = 1.05,
+        m_vc_by_tag = {
+            ["互联网"] = 1.40,
+            ["游戏电竞"] = 1.50,
+            ["电商"] = 1.40,
+        },
+        m_era = {
+            ["餐饮"] = 1.15,
+            ["新茶饮"] = 1.15,
+            ["线下零售"] = 1.10,
+            ["互联网"] = 1.50,
+            ["平台本地生活"] = 1.45,
+            ["电商"] = 1.80,
+            ["内容"] = 1.40,
+            ["直播"] = 0.85,
+            ["公共部门"] = 1.05,
+            ["地产"] = 1.35,
+            ["教育"] = 1.38,
+            ["新能源"] = 0.90,
+            ["文旅"] = 1.25,
+            ["AI科技"] = 0.85,
+            ["制造"] = 1.12,
+            ["外企外贸"] = 1.05,
+            ["医疗"] = 1.18,
+            ["游戏电竞"] = 1.55,
+            ["设计文创"] = 1.12,
+            ["灵活就业"] = 1.20,
+        },
+        market = {
+            deposit_rate = 0.036,
+            stock_return = 0.03,
+            house_return = 0.09,
+            house_return_by_city = {
+                tier1 = 0.11,
+                tier2 = 0.08,
+                county = 0.07,
+            },
+        },
+        asset_index = {
+            stock = 61,
+            house_tier1 = 81,
+            house_tier2 = 83,
+            house_county = 83,
+        },
+    },
+    [2013] = {
+        year = 2013,
+        chapter = "第三章 · 移动·启蒙",
+        chapter_short = "移动·启蒙",
+        skin = "2012",
+        is_near_future = false,
+        headline = "余额宝上线刷新全民理财认知，4G 商用箭在弦上，手游与移动应用估值节节攀升。",
+        rumor = "天使投资人开始频繁光顾大学城咖啡馆，能跑通留存的产品不愁拿不到第一笔支票。",
+        cpi = 0.92,
+        avg_salary = 52000,
+        m_vc = 1.22,
+        m_vc_by_tag = {
+            ["互联网"] = 1.50,
+            ["游戏电竞"] = 1.65,
+            ["平台本地生活"] = 1.45,
+        },
+        m_era = {
+            ["餐饮"] = 1.12,
+            ["新茶饮"] = 1.25,
+            ["线下零售"] = 1.02,
+            ["互联网"] = 1.58,
+            ["平台本地生活"] = 1.65,
+            ["电商"] = 1.78,
+            ["内容"] = 1.55,
+            ["直播"] = 1.00,
+            ["公共部门"] = 1.02,
+            ["地产"] = 1.45,
+            ["教育"] = 1.45,
+            ["新能源"] = 0.95,
+            ["文旅"] = 1.28,
+            ["AI科技"] = 0.95,
+            ["制造"] = 1.08,
+            ["外企外贸"] = 1.02,
+            ["医疗"] = 1.20,
+            ["游戏电竞"] = 1.65,
+            ["设计文创"] = 1.18,
+            ["灵活就业"] = 1.24,
+        },
+        market = {
+            deposit_rate = 0.038,
+            stock_return = -0.05,
+            house_return = 0.12,
+            house_return_by_city = {
+                tier1 = 0.16,
+                tier2 = 0.10,
+                county = 0.08,
+            },
+        },
+        asset_index = {
+            stock = 58,
+            house_tier1 = 94,
+            house_tier2 = 91,
+            house_county = 90,
+        },
+    },
+    [2014] = {
+        year = 2014,
+        chapter = "第三章 · 移动·启蒙",
+        chapter_short = "移动·启蒙",
+        skin = "2012",
+        is_near_future = false,
+        headline = "打车与外卖补贴战火全开，双创浪潮升温，校门外已有小吃摊试着贴出第一批收款二维码。",
+        rumor = "坊间都在说股市和创投明年要进入最滚烫的年份，抓住节奏就能借势起飞。",
+        cpi = 0.96,
+        avg_salary = 56000,
+        m_vc = 1.38,
+        m_vc_by_tag = {
+            ["互联网"] = 1.58,
+            ["平台本地生活"] = 1.65,
+            ["电商"] = 1.50,
+        },
+        m_era = {
+            ["餐饮"] = 1.12,
+            ["新茶饮"] = 1.32,
+            ["线下零售"] = 0.96,
+            ["互联网"] = 1.62,
+            ["平台本地生活"] = 1.85,
+            ["电商"] = 1.75,
+            ["内容"] = 1.65,
+            ["直播"] = 1.15,
+            ["公共部门"] = 1.00,
+            ["地产"] = 1.40,
+            ["教育"] = 1.52,
+            ["新能源"] = 1.05,
+            ["文旅"] = 1.30,
+            ["AI科技"] = 1.05,
+            ["制造"] = 1.04,
+            ["外企外贸"] = 1.00,
+            ["医疗"] = 1.20,
+            ["游戏电竞"] = 1.55,
+            ["设计文创"] = 1.20,
+            ["灵活就业"] = 1.28,
+        },
+        market = {
+            deposit_rate = 0.037,
+            stock_return = 0.36,
+            house_return = 0.06,
+            house_return_by_city = {
+                tier1 = 0.06,
+                tier2 = 0.05,
+                county = 0.05,
+            },
+        },
+        asset_index = {
+            stock = 92,
+            house_tier1 = 96,
+            house_tier2 = 96,
+            house_county = 95,
+        },
+    },
     [2015] = {
         year = 2015,
         chapter = "第四章 · 扫码·下沉",
@@ -1152,7 +1605,7 @@ M.years = {
 M.era_groups = {
     {
         id = "Era_2015_Graduation",
-        min_year = 2015,
+        min_year = 2008,
         max_year = 2017,
         label = "2015 毕业第一晚",
         screen_title = "2015 · 扫码出摊 / 满20减18",
@@ -1204,6 +1657,13 @@ M.era_groups = {
 
 -- 各年份 3D 实时日结经营折算倍率（现场真实烟火价 x 日结倍率 = 当季切片收益）
 M.day_settlement_mults = {
+    [2008] = 4.0,
+    [2009] = 4.2,
+    [2010] = 4.5,
+    [2011] = 4.8,
+    [2012] = 5.0,
+    [2013] = 5.4,
+    [2014] = 5.7,
     [2015] = 6.0,
     [2016] = 8.0,
     [2017] = 10.0,
@@ -1238,7 +1698,7 @@ function M.getEraGroupConfig(year)
             return g
         end
     end
-    if y < M.START_YEAR then
+    if y < M.MIN_YEAR then
         return M.era_groups[1]
     end
     return M.era_groups[#M.era_groups]
@@ -1251,43 +1711,106 @@ function M.getEraGroup(year)
     return M.getEraGroupConfig(year).id
 end
 
+---获取指定年份所属的非同质化时代基底配置
+---@param year integer
+---@return table
+function M.getEraArchetype(year)
+    local y = math.floor(tonumber(year) or M.START_YEAR)
+    if y <= 2011 then
+        return M.ERA_ARCHETYPES.era_cash_physical
+    elseif y <= 2017 then
+        return M.ERA_ARCHETYPES.era_mobile_boom
+    elseif y <= 2022 then
+        return M.ERA_ARCHETYPES.era_traffic_resilience
+    else
+        return M.ERA_ARCHETYPES.era_ai_opc
+    end
+end
+
 ---获取指定年份的日结折算倍率
 ---@param year integer
 ---@return number
 function M.getDaySettlementMult(year)
     local y = math.floor(tonumber(year) or M.START_YEAR)
-    if y < M.START_YEAR then
-        y = M.START_YEAR
+    if y < M.MIN_YEAR then
+        y = M.MIN_YEAR
     elseif y > M.END_YEAR then
         y = M.END_YEAR
     end
     return M.day_settlement_mults[y] or 6.0
 end
 
--- 为 M.years[2015..2035] 挂载 era_group / day_settlement_mult / 时代大屏元数据
-for y = M.START_YEAR, M.END_YEAR do
+-- 为 M.years[2008..2035] 挂载 era_group / era_archetype / day_settlement_mult / 时代大屏元数据
+for y = M.MIN_YEAR, M.END_YEAR do
     local yd = M.years[y] --[[@as table<string, any>|nil]]
     if type(yd) == "table" then
         local g = M.getEraGroupConfig(y)
+        local arch = M.getEraArchetype(y)
         yd.era_group = g.id
+        yd.era_archetype = arch.id
+        yd.social_skin = arch.social_skin
         yd.day_settlement_mult = M.getDaySettlementMult(y)
-        yd.era_screen_title = g.screen_title
-        yd.era_screen_color = g.screen_color
-        yd.era_screen_rgb = g.screen_rgb
+        if y <= 2011 then
+            yd.era_screen_title = string.format("%d · 纸钞烟火 / 实业与电商前夜", y)
+            yd.era_screen_color = "#D97706"
+            yd.era_screen_rgb = { r = 0.85, g = 0.47, b = 0.02 }
+        elseif y <= 2014 then
+            yd.era_screen_title = string.format("%d · 移动启蒙 / 咖啡馆双创萌芽", y)
+            yd.era_screen_color = "#EA580C"
+            yd.era_screen_rgb = { r = 0.92, g = 0.35, b = 0.05 }
+        else
+            yd.era_screen_title = g.screen_title
+            yd.era_screen_color = g.screen_color
+            yd.era_screen_rgb = g.screen_rgb
+        end
     end
 end
 
----获取指定年份的时代数据（超出范围时自动夹紧在 2015-2035）
+---获取指定年份的时代数据（超出范围时自动夹紧在 2008-2035）
 ---@param year integer
 ---@return table
 function M.getYear(year)
     local y = math.floor(tonumber(year) or M.START_YEAR)
-    if y < M.START_YEAR then
-        y = M.START_YEAR
+    if y < M.MIN_YEAR then
+        y = M.MIN_YEAR
     elseif y > M.END_YEAR then
         y = M.END_YEAR
     end
     return M.years[y] or M.years[M.START_YEAR]
+end
+
+---获取指定毕业/运行年份的完整时代画像（供多元开局 UI、手机群聊皮肤与玩法差异化共用）
+---@param year integer
+---@return table
+function M.getYearProfile(year)
+    local y = math.floor(tonumber(year) or M.START_YEAR)
+    if y < M.MIN_YEAR then
+        y = M.MIN_YEAR
+    elseif y > M.END_YEAR then
+        y = M.END_YEAR
+    end
+    local yd = M.getYear(y)
+    local arch = M.getEraArchetype(y)
+    return {
+        year = y,
+        archetype_id = arch.id,
+        archetype_name = arch.name,
+        headline = yd.headline or "",
+        rumor = yd.rumor or "",
+        opportunity_tag = arch.opportunity_tag,
+        pressure_tag = arch.pressure_tag,
+        social_skin = arch.social_skin,
+        start_cash_mult = arch.start_cash_mult,
+        price_mult = arch.price_mult,
+        vc_access = arch.vc_access,
+        traffic_mult = arch.traffic_mult,
+        chapter = yd.chapter or "",
+        chapter_short = yd.chapter_short or "",
+        cpi = yd.cpi or 1.0,
+        avg_salary = yd.avg_salary or 60000,
+        m_vc = yd.m_vc or 1.0,
+        desc = arch.desc or "",
+    }
 end
 
 ---获取指定行业 tag 在指定年份的时代系数 M_era（未定义时返回 1.0）
@@ -1319,6 +1842,50 @@ end
 
 -- 跨年节点（空年区间）年度经营 KPI 与年度小抉择配置（供 TimeCycleManager.AdvanceEra 与 EraChoiceService 使用）
 M.era_milestones_meta = {
+    [2011] = {
+        kpi = { label = "净资产 ≥ ¥8,000 或摊位达 Lv1", min_net_worth = 8000, min_stall_level = 1 },
+        annual_choice = {
+            prompt = "2008–2011 熬过金融波动迎来快递与草根电商起风，第一桶实业积蓄准备怎么花？",
+            options = {
+                {
+                    id = "ac_2011_stock_up",
+                    title = "囤货源打通城郊网店发货",
+                    desc = "个人现金 +¥2,800，商业 +4，蓝图 +2",
+                    effects = { cash = 2800, blueprint = 2, skill = { biz = 4 } },
+                    notice = "早年网店发货跑通！现金 +¥2,800，商业 +4，蓝图 +2！",
+                },
+                {
+                    id = "ac_2011_folk_bond",
+                    title = "请街坊老乡吃饭巩固地头熟客",
+                    desc = "声望 +8，心态 +8，老周/梅姐好感 +10",
+                    effects = { rep = 8, mood = 8, npc_affinity = { lao_zhou = 10, mei_jie = 10 } },
+                    notice = "街坊口碑越攒越厚！声望 +8，老周 & 梅姐 +10！",
+                },
+            },
+        },
+    },
+    [2015] = {
+        kpi = { label = "净资产 ≥ ¥12,000 或摊位达 Lv2", min_net_worth = 12000, min_stall_level = 2 },
+        annual_choice = {
+            prompt = "2011–2015 扫码支付席卷街头，极光咖啡馆双创正热，手头筹码先押哪边？",
+            options = {
+                {
+                    id = "ac_2015_qr_upgrade",
+                    title = "全线换装二维码收银与外卖",
+                    desc = "个人现金 +¥3,600，声望 +6，商业 +3",
+                    effects = { cash = 3600, rep = 6, skill = { biz = 3 } },
+                    notice = "扫码效率起飞！现金 +¥3,600，声望 +6，商业 +3！",
+                },
+                {
+                    id = "ac_2015_bp_prep",
+                    title = "打磨移动产品原型备战极光路演",
+                    desc = "蓝图 +3，技术 +4，PMF +8",
+                    effects = { blueprint = 3, skill = { tech = 4 }, pmf = 8 },
+                    notice = "移动产品雏形完成！蓝图 +3，技术 +4，PMF +8！",
+                },
+            },
+        },
+    },
     [2018] = {
         kpi = { label = "净资产 ≥ ¥15,000 或摊位达 Lv2", min_net_worth = 15000, min_stall_level = 2 },
         annual_choice = {
@@ -1381,6 +1948,28 @@ M.era_milestones_meta = {
                     desc = "个人现金 +¥8,000，心态 +6",
                     effects = { cash = 8000, mood = 6 },
                     notice = "备足实体升级储备金！个人现金 +¥8,000，心态 +6！",
+                },
+            },
+        },
+    },
+    [2027] = {
+        kpi = { label = "净资产 ≥ ¥95,000 或声望 ≥ 55", min_net_worth = 95000, min_rep = 55 },
+        annual_choice = {
+            prompt = "2024–2027 智能体全面普及，你在 AI 杠杆与线下烟火之间如何校准航向？",
+            options = {
+                {
+                    id = "ac_2027_agent_scale",
+                    title = "扩充多语言 AI 智能体出海服务",
+                    desc = "公司/个人资金 +¥10,000，技术 +5，蓝图 +3",
+                    effects = { company_cash = 10000, blueprint = 3, skill = { tech = 5 } },
+                    notice = "多语言智能体出海创收！资金 +¥10,000，技术 +5，蓝图 +3！",
+                },
+                {
+                    id = "ac_2027_human_brand",
+                    title = "深耕有真人温度的社区手作口碑",
+                    desc = "声望 +10，心态 +10，健康 +8",
+                    effects = { rep = 10, mood = 10, health = 8 },
+                    notice = "真人手艺溢价凸显！声望 +10，心态 +10，健康 +8！",
                 },
             },
         },

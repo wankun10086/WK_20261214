@@ -46,6 +46,10 @@ end
 if not okMetaProg_ then
     MetaProgressService = nil
 end
+local okNarrData_, InteractiveNarratives = pcall(require, "data.interactive_narratives")
+if not okNarrData_ then
+    InteractiveNarratives = nil
+end
 
 -- 3D 世界底座层
 local StreetBuilder = require("world.StreetBuilder")
@@ -69,6 +73,7 @@ local WorldOverlay = require("ui.hud.WorldOverlay")
 local MinimalHUD = require("ui.hud.MinimalHUD")
 local QuickStartOverlay = require("ui.modals.QuickStartOverlay")
 local ContextModal = require("ui.modals.ContextModal")
+local InteractiveNarrativeModal = require("ui.modals.InteractiveNarrativeModal")
 local EndingReceiptModal = require("ui.modals.EndingReceiptModal")
 
 -- ============================================================================
@@ -112,6 +117,8 @@ local minimalHud_
 local quickStart_
 ---@type ContextModal
 local contextModal_
+---@type InteractiveNarrativeModal
+local narrativeModal_
 ---@type EndingReceiptModal
 local endingModal_
 
@@ -138,6 +145,11 @@ local openBankruptcyModal
 local openStartupMenuRouter
 local openMetaGallery
 local openSettingsModal
+local openPhoneFeedModal
+local openNegotiationModal
+local openFastTravelModal
+local syncWorldDistrictsAndEra
+local registerOuterDistrictInteractions
 local buildMetaSummaryText
 local buildQuickStartExtra
 
@@ -255,6 +267,21 @@ local function refreshHUD()
     local hasBlueprintUnlock = (BlueprintTreeService ~= nil
         and type(BlueprintTreeService.HasAvailableUnlock) == "function"
         and BlueprintTreeService.HasAvailableUnlock(state_) == true)
+    local phoneUnread = math.floor(tonumber(state_.phone_unread) or 0)
+    if InteractiveNarratives ~= nil and type(InteractiveNarratives.CountUnreadFeeds) == "function" then
+        local calcUnread = InteractiveNarratives.CountUnreadFeeds(state_)
+        if calcUnread > phoneUnread then
+            phoneUnread = calcUnread
+            state_.phone_unread = phoneUnread
+        end
+    end
+    local unlockedDistrictCount = 0
+    if type(state_.world) == "table" and type(state_.world.unlocked_districts) == "table" then
+        local ud = state_.world.unlocked_districts
+        if ud.west == true then unlockedDistrictCount = unlockedDistrictCount + 1 end
+        if ud.east == true then unlockedDistrictCount = unlockedDistrictCount + 1 end
+        if ud.north == true then unlockedDistrictCount = unlockedDistrictCount + 1 end
+    end
     minimalHud_:Refresh({
         eraYear = hudSum.year,
         day = hudSum.day,
@@ -277,6 +304,8 @@ local function refreshHUD()
         trackedQuest = trackedView,
         eraKpiText = eraKpiText,
         hasBlueprintUnlock = hasBlueprintUnlock,
+        phoneUnreadCount = phoneUnread,
+        unlockedDistrictCount = unlockedDistrictCount,
         timedCommission = timedView,
     })
 end
@@ -342,6 +371,9 @@ local function setEraFlyoverLock(active)
                 contextModal_:Close(false)
             end
         end
+        if narrativeModal_ ~= nil and narrativeModal_:IsOpen() then
+            narrativeModal_:Close(false)
+        end
         if endingModal_ ~= nil and endingModal_:IsOpen() then
             endingModal_:Hide()
         end
@@ -359,6 +391,7 @@ local function setEraFlyoverLock(active)
         end
         local anyModal = (quickStart_ ~= nil and quickStart_:IsOpen())
             or (contextModal_ ~= nil and contextModal_:IsOpen())
+            or (narrativeModal_ ~= nil and narrativeModal_:IsOpen())
             or (endingModal_ ~= nil and endingModal_:IsOpen())
         if inputBridge_ ~= nil and not anyModal then
             inputBridge_:SetModalOpen(false)
@@ -453,6 +486,12 @@ local function bindGameState(newState, syncPlayerPos)
             setEraFlyoverLock(false)
             minimalHud_:SetContextAction(nil)
             local toYear = math.floor(tonumber(eraInfo.to_year or eraInfo.eraYear or state_.year) or 2018)
+            if state_ ~= nil then
+                syncWorldDistrictsAndEra(state_, true)
+                if InteractiveNarratives ~= nil and type(InteractiveNarratives.CountUnreadFeeds) == "function" then
+                    state_.phone_unread = InteractiveNarratives.CountUnreadFeeds(state_)
+                end
+            end
             contextModal_:ShowEraBanner({
                 eraYear = toYear,
                 headline = eraInfo.screen_title or eraInfo.headline or "2018 · 30秒上热门 · 彩车满街",
@@ -515,6 +554,9 @@ local function bindGameState(newState, syncPlayerPos)
                 if startupGameplay_ ~= nil then
                     startupGameplay_:SyncFromState()
                 end
+                if state_ ~= nil then
+                    syncWorldDistrictsAndEra(state_, true)
+                end
                 syncingState_ = false
             end
             refreshHUD()
@@ -567,9 +609,11 @@ local function bindGameState(newState, syncPlayerPos)
         ui = commonUi,
     })
 
-    -- 同步 3D 街区外观、光照与 NPC（严格复位所有跨局状态，杜绝旧局残留）
+    -- 同步 3D 街区外观、外扩区围挡/边界、光照与 NPC（严格复位所有跨局状态，杜绝旧局残留）
     local eraYear = (state_.world and state_.world.era_year) or state_.year or 2015
     street_:SyncFromState(state_)
+    syncWorldDistrictsAndEra(state_, false)
+    registerOuterDistrictInteractions()
     atmosphere_:SetTimeOfDay(state_.world.hour)
     atmosphere_:SetWeather(state_.world.weather)
     atmosphere_:SetEraLightTint(eraYear)
@@ -677,6 +721,7 @@ local function doFinishDay(opts)
     if startupGameplay_ ~= nil then
         startupGameplay_:SyncFromState()
     end
+    syncWorldDistrictsAndEra(state_, true)
     refreshHUD()
     SaveManager.SaveRun(state_, 1)
 
@@ -1406,24 +1451,498 @@ openEraChoice = function(eraKey, cfg, onChosen)
     end)
 end
 
---- 开始 2015 新人生
+-- ============================================================================
+-- 3b. 外扩街区同步、8 处外扩/通勤交互点注册与高交互文字叙事双载体入口
+-- ============================================================================
+
+---@param pointId string
+---@param fx number
+---@param fz number
+---@return Vector3
+local function resolveOuterPointPos(pointId, fx, fz)
+    local pt = (WorldLayout ~= nil and type(WorldLayout.POINTS) == "table") and WorldLayout.POINTS[pointId] or nil
+    if type(pt) == "table" then
+        return Vector3(tonumber(pt.x) or fx, tonumber(pt.y) or 0.0, tonumber(pt.z) or fz)
+    end
+    return Vector3(fx, 0.0, fz)
+end
+
+---@param unlocked table
+local function syncOuterPointLocks(unlocked)
+    if interaction_ == nil or type(interaction_.SetPointEnabled) ~= "function" then
+        return
+    end
+    local wOpen = (type(unlocked) == "table" and unlocked.west == true)
+    local eOpen = (type(unlocked) == "table" and unlocked.east == true)
+    local nOpen = (type(unlocked) == "table" and unlocked.north == true)
+    interaction_:SetPointEnabled("outer_w_community", wOpen)
+    interaction_:SetPointEnabled("outer_w_sales", wOpen)
+    interaction_:SetPointEnabled("outer_w_home", wOpen)
+    interaction_:SetPointEnabled("outer_e_studio", eOpen)
+    interaction_:SetPointEnabled("outer_e_harbor", eOpen)
+    interaction_:SetPointEnabled("outer_n_salon", nOpen)
+    interaction_:SetPointEnabled("outer_n_ai_plaza", nOpen)
+end
+
+syncWorldDistrictsAndEra = function(st, notifyUnlock)
+    if type(st) ~= "table" then
+        return
+    end
+    local newly = {}
+    if LifeDimensionService ~= nil and type(LifeDimensionService.SyncDistrictUnlocks) == "function" then
+        local okSync, list = pcall(LifeDimensionService.SyncDistrictUnlocks, st)
+        if okSync and type(list) == "table" then
+            newly = list
+        end
+    end
+    local unlocked = (type(st.world) == "table" and type(st.world.unlocked_districts) == "table")
+        and st.world.unlocked_districts
+        or { west = false, east = false, north = false }
+
+    if street_ ~= nil then
+        if type(street_.SyncDistrictUnlocks) == "function" then
+            pcall(street_.SyncDistrictUnlocks, street_, unlocked)
+        end
+        if type(street_.SyncEraVisuals) == "function" then
+            local eraY = (st.world and st.world.era_year) or st.year or 2015
+            pcall(street_.SyncEraVisuals, street_, eraY, st.era_archetype)
+        end
+    end
+    if player_ ~= nil and type(player_.SetUnlockedDistricts) == "function" then
+        pcall(player_.SetUnlockedDistricts, player_, unlocked)
+    end
+    syncOuterPointLocks(unlocked)
+
+    if notifyUnlock == true and #newly > 0 and minimalHud_ ~= nil then
+        local names = {}
+        for _, item in ipairs(newly) do
+            if type(item) == "table" and type(item.name) == "string" and item.name ~= "" then
+                table.insert(names, item.name)
+            end
+        end
+        if #names > 0 then
+            minimalHud_:ShowNotice("外扩街区已解封：【" .. table.concat(names, " / ") .. "】围挡已撤除，可步行或点 [通勤] 前往！", 4.2, { category = "district_unlock" })
+        end
+    end
+end
+
+openNegotiationModal = function(scenarioOrId)
+    if state_ == nil or narrativeModal_ == nil or InteractiveNarratives == nil then
+        return
+    end
+    local sc = nil
+    if type(scenarioOrId) == "table" then
+        sc = scenarioOrId
+    elseif type(scenarioOrId) == "string" and type(InteractiveNarratives.GetNegotiationById) == "function" then
+        sc = InteractiveNarratives.GetNegotiationById(scenarioOrId)
+    end
+    if sc == nil and type(InteractiveNarratives.PickNegotiationForContext) == "function" then
+        sc = InteractiveNarratives.PickNegotiationForContext(nil, state_)
+    end
+    if sc == nil then
+        return
+    end
+
+    narrativeModal_:ShowNegotiation(sc, state_, function(res)
+        if vfx_ ~= nil then
+            vfx_:PlayQuestComplete()
+            if player_ ~= nil then
+                vfx_:PlayCoinBurst(player_:GetPosition() + Vector3(0.0, 1.4, 0.0))
+            end
+        end
+        if player_ ~= nil and worldOverlay_ ~= nil and type(res) == "table" then
+            worldOverlay_:SpawnFloatText(player_:GetPosition() + Vector3(0.0, 2.2, 0.0), res.floatText or res.deltaText or "谈判完成", "gold", 1.9, false)
+        end
+        if minimalHud_ ~= nil and type(res) == "table" then
+            minimalHud_:ShowNotice((res.title or "谈判落幕") .. " · " .. (res.deltaText or ""), 3.6, { category = "narrative_result" })
+        end
+        if startupGameplay_ ~= nil then
+            startupGameplay_:SyncFromState()
+        end
+        if stallGameplay_ ~= nil then
+            stallGameplay_:SyncFromState()
+        end
+        syncWorldDistrictsAndEra(state_, true)
+        refreshHUD()
+        SaveManager.SaveRun(state_, 1)
+    end, function()
+        refreshHUD()
+    end)
+end
+
+openPhoneFeedModal = function(feedOrId)
+    if state_ == nil or narrativeModal_ == nil or InteractiveNarratives == nil then
+        return
+    end
+    if feedOrId == nil and narrativeModal_:IsOpen() and narrativeModal_:GetMode() == "phone_feed" then
+        narrativeModal_:Close(true)
+        return
+    end
+    local fd = nil
+    if type(feedOrId) == "table" then
+        fd = feedOrId
+    elseif type(feedOrId) == "string" and type(InteractiveNarratives.GetPhoneFeedById) == "function" then
+        fd = InteractiveNarratives.GetPhoneFeedById(feedOrId)
+    end
+    if fd == nil and type(InteractiveNarratives.PickBestPhoneFeed) == "function" then
+        fd = InteractiveNarratives.PickBestPhoneFeed(state_)
+    end
+    if fd == nil then
+        return
+    end
+
+    narrativeModal_:ShowPhoneFeed(fd, state_, function(res)
+        if vfx_ ~= nil then
+            vfx_:PlayUiClick()
+            if player_ ~= nil then
+                vfx_:PlayCoinBurst(player_:GetPosition() + Vector3(0.0, 1.4, 0.0))
+            end
+        end
+        if player_ ~= nil and worldOverlay_ ~= nil and type(res) == "table" then
+            worldOverlay_:SpawnFloatText(player_:GetPosition() + Vector3(0.0, 2.2, 0.0), res.floatText or res.deltaText or "消息已回复", "gold", 1.8, false)
+        end
+        if minimalHud_ ~= nil and type(res) == "table" and type(res.deltaText) == "string" then
+            minimalHud_:ShowNotice("[手机消息] " .. res.deltaText, 3.2, { category = "phone_feed" })
+        end
+        if stallGameplay_ ~= nil then
+            stallGameplay_:SyncFromState()
+        end
+        if startupGameplay_ ~= nil then
+            startupGameplay_:SyncFromState()
+        end
+        syncWorldDistrictsAndEra(state_, true)
+        refreshHUD()
+        SaveManager.SaveRun(state_, 1)
+    end, function()
+        refreshHUD()
+    end)
+end
+
+openFastTravelModal = function()
+    if state_ == nil or narrativeModal_ == nil then
+        return
+    end
+    if narrativeModal_:IsOpen() and narrativeModal_:GetMode() == "fast_travel" then
+        narrativeModal_:Close(true)
+        return
+    end
+    syncWorldDistrictsAndEra(state_, false)
+
+    local districts = {}
+    if LifeDimensionService ~= nil and type(LifeDimensionService.GetDistrictUnlockStatus) == "function" then
+        local okSt, stMap = pcall(LifeDimensionService.GetDistrictUnlockStatus, state_)
+        if okSt and type(stMap) == "table" then
+            districts = stMap
+        end
+    else
+        local ud = (state_.world and state_.world.unlocked_districts) or {}
+        districts = {
+            west = { unlocked = ud.west == true },
+            east = { unlocked = ud.east == true },
+            north = { unlocked = ud.north == true },
+        }
+    end
+
+    narrativeModal_:ShowFastTravelPanel({
+        year = state_.year or 2015,
+        districts = districts,
+    }, function(dest)
+        if type(dest) ~= "table" or player_ == nil then
+            return
+        end
+        local tx = tonumber(dest.x) or 0.0
+        local tz = tonumber(dest.z) or -17.5
+        local tyaw = tonumber(dest.yaw) or 0.0
+        if type(player_.TeleportTo) == "function" then
+            player_:TeleportTo(tx, tz, tyaw)
+        else
+            player_:Teleport(tx, tz, tyaw)
+        end
+        if state_ ~= nil then
+            GameState.SetPlayerPos(state_, tx, 0.0, tz, tyaw)
+        end
+        if npcs_ ~= nil then
+            npcs_:RefreshVisibility(player_:GetPosition())
+        end
+        if vfx_ ~= nil then
+            vfx_:PlayUiClick()
+        end
+        if worldOverlay_ ~= nil then
+            worldOverlay_:SpawnFloatText(Vector3(tx, 2.0, tz), "抵达 · " .. tostring(dest.name or "街区"), "blue", 1.6, false)
+        end
+        if minimalHud_ ~= nil then
+            minimalHud_:ShowNotice("快捷通勤已抵达：" .. tostring(dest.name or "目的地"), 2.4, { category = "fast_travel" })
+        end
+        refreshHUD()
+    end, function()
+        refreshHUD()
+    end)
+end
+
+registerOuterDistrictInteractions = function()
+    if interaction_ == nil or state_ == nil then
+        return
+    end
+    local unlocked = (state_.world and state_.world.unlocked_districts) or { west = false, east = false, north = false }
+
+    -- 0. 中心十字路口快捷通勤站牌（低优先级 prompt，绝不抢占核心区 NPC/任务交互）
+    interaction_:RegisterPoint({
+        id = "fast_travel_hub",
+        interactId = "fast_travel_hub",
+        pos = resolveOuterPointPos("fast_travel_hub", 4.5, -4.5),
+        radius = 1.9,
+        mode = "prompt",
+        enabled = true,
+        priority = 3,
+        actionKind = "interact",
+        label = "街区快捷通勤",
+        subLabel = "一键直达核心区与外扩 3 区",
+        landmarkName = "快捷通勤站牌",
+        landmarkDesc = "查看外扩街区解锁状态并一键通勤。",
+        onTrigger = function()
+            openFastTravelModal()
+        end,
+    })
+
+    -- 1. 西区：社区团购保供驿站（2008 铺面谈判 / 2020 社区保供供应链定价谈判）
+    interaction_:RegisterPoint({
+        id = "outer_w_community",
+        interactId = "outer_w_community",
+        pos = resolveOuterPointPos("outer_w_community", -37.0, -4.0),
+        radius = 2.6,
+        mode = "prompt",
+        enabled = unlocked.west == true,
+        priority = 12,
+        actionKind = "talk",
+        getLabel = function()
+            local y = (state_ and state_.year) or 2015
+            return (y <= 2011) and "老街铺面合伙谈判" or "社区保供定价谈判"
+        end,
+        subLabel = "线索追问 · 多轮筹码博弈",
+        landmarkName = "社区保供驿站",
+        landmarkDesc = "老城西区便民驿站，可开展供应链与铺面博弈。",
+        onTrigger = function()
+            if InteractiveNarratives ~= nil then
+                local sc = InteractiveNarratives.PickNegotiationForContext("outer_w_community", state_)
+                openNegotiationModal(sc)
+            end
+        end,
+    })
+
+    -- 2. 西区：城市售楼中心（首访触发售楼处/房东涨租博弈，完成后直通置业安家面板）
+    interaction_:RegisterPoint({
+        id = "outer_w_sales",
+        interactId = "outer_w_sales",
+        pos = resolveOuterPointPos("outer_w_sales", -39.0, 7.5),
+        radius = 2.6,
+        mode = "prompt",
+        enabled = unlocked.west == true,
+        priority = 12,
+        actionKind = "talk",
+        getLabel = function()
+            local done = InteractiveNarratives ~= nil and InteractiveNarratives.IsCompleted(state_, "neg_housing_rent_battle")
+            return done and "老城置业选房" or "房东涨租与购房博弈"
+        end,
+        getSubLabel = function()
+            local done = InteractiveNarratives ~= nil and InteractiveNarratives.IsCompleted(state_, "neg_housing_rent_battle")
+            return done and "购置老城/近郊/市区房产" or "拆穿空置话术 · 划掉涨租条款"
+        end,
+        landmarkName = "城市售楼中心",
+        landmarkDesc = "老城西区售楼处，可谈判砍价或买房安家。",
+        onTrigger = function()
+            local done = InteractiveNarratives ~= nil and InteractiveNarratives.IsCompleted(state_, "neg_housing_rent_battle")
+            if done then
+                openLifePanel("social")
+            else
+                openNegotiationModal("neg_housing_rent_battle")
+            end
+        end,
+    })
+
+    -- 3. 西区：老城安居落脚处（真实休养回血 + 家族群聊/探亲互动）
+    interaction_:RegisterPoint({
+        id = "outer_w_home",
+        interactId = "outer_w_home",
+        pos = resolveOuterPointPos("outer_w_home", -44.0, -8.5),
+        radius = 2.6,
+        mode = "prompt",
+        enabled = unlocked.west == true,
+        priority = 12,
+        actionKind = "interact",
+        label = "老城安居休养",
+        subLabel = "回血减压 / 家族群聊报平安",
+        landmarkName = "老城安居落脚处",
+        landmarkDesc = "安心休养恢复健康体力，或回复家族群消息。",
+        onTrigger = function()
+            if state_ == nil then
+                return
+            end
+            if LifeDimensionService ~= nil and type(LifeDimensionService.RestAndRecover) == "function" then
+                local okR, msgR = LifeDimensionService.RestAndRecover(state_)
+                if okR then
+                    if vfx_ ~= nil then
+                        vfx_:PlayUiClick()
+                    end
+                    if player_ ~= nil and worldOverlay_ ~= nil then
+                        worldOverlay_:SpawnFloatText(player_:GetPosition() + Vector3(0.0, 2.2, 0.0), "安居休养 · 体力+30 健康+15", "green", 1.8, false)
+                    end
+                    if minimalHud_ ~= nil then
+                        minimalHud_:ShowNotice(msgR or "已在老城安居处好好休养了一番！", 3.0)
+                    end
+                    refreshHUD()
+                    SaveManager.SaveRun(state_, 1)
+                    return
+                end
+            end
+            openPhoneFeedModal("feed_origin_family_pressure")
+        end,
+    })
+
+    -- 4. 东区：直播电商与实体发货仓（MCN 分成拉锯战 / 2008 实体发货铺面谈判）
+    interaction_:RegisterPoint({
+        id = "outer_e_studio",
+        interactId = "outer_e_studio",
+        pos = resolveOuterPointPos("outer_e_studio", 37.5, 5.5),
+        radius = 2.8,
+        mode = "prompt",
+        enabled = unlocked.east == true,
+        priority = 12,
+        actionKind = "talk",
+        getLabel = function()
+            local y = (state_ and state_.year) or 2015
+            return (y <= 2011) and "实体发货铺面博弈" or "MCN 直播分成拉锯战"
+        end,
+        subLabel = "查证账号归属 · 划掉排他条款",
+        landmarkName = "直播电商发货仓",
+        landmarkDesc = "滨江创意园直播与发货枢纽，开启分成谈判。",
+        onTrigger = function()
+            if InteractiveNarratives ~= nil then
+                local sc = InteractiveNarratives.PickNegotiationForContext("outer_e_studio", state_)
+                openNegotiationModal(sc)
+            end
+        end,
+    })
+
+    -- 5. 东区：陆志远跨境出海路演港（跨境出海群聊 / 对应年代商业谈判）
+    interaction_:RegisterPoint({
+        id = "outer_e_harbor",
+        interactId = "outer_e_harbor",
+        pos = resolveOuterPointPos("outer_e_harbor", 43.5, -6.0),
+        radius = 2.8,
+        mode = "prompt",
+        enabled = unlocked.east == true,
+        priority = 12,
+        actionKind = "talk",
+        label = "出海路演与渠道博弈",
+        subLabel = "对接陆志远跨境资源与条款",
+        landmarkName = "跨境出海路演港",
+        landmarkDesc = "滨江出海港，对接海外渠道与超级个体动态。",
+        onTrigger = function()
+            if InteractiveNarratives ~= nil then
+                local y = (state_ and state_.year) or 2015
+                if y >= 2024 and not InteractiveNarratives.IsCompleted(state_, "feed_2024_ai_grad") then
+                    openPhoneFeedModal("feed_2024_ai_grad")
+                else
+                    local sc = InteractiveNarratives.PickNegotiationForContext("outer_e_harbor", state_)
+                    openNegotiationModal(sc)
+                end
+            end
+        end,
+    })
+
+    -- 6. 北区：创投沙龙谈判桌（极光咖啡馆/创投对赌条款拆解谈判）
+    interaction_:RegisterPoint({
+        id = "outer_n_salon",
+        interactId = "outer_n_salon",
+        pos = resolveOuterPointPos("outer_n_salon", -7.5, 38.5),
+        radius = 2.8,
+        mode = "prompt",
+        enabled = unlocked.north == true,
+        priority = 12,
+        actionKind = "talk",
+        label = "创投对赌条款拆解",
+        subLabel = "查证连带回购 · 划掉无限担保",
+        landmarkName = "创投沙龙谈判桌",
+        landmarkDesc = "星云金融广场沙龙桌，与顾明川拆解融资条款。",
+        onTrigger = function()
+            openNegotiationModal("neg_2015_cafe_termsheet")
+        end,
+    })
+
+    -- 7. 北区：未来算力与发布广场（2023 AI 算力与股权拉扯谈判 / 2030 重逢群聊）
+    interaction_:RegisterPoint({
+        id = "outer_n_ai_plaza",
+        interactId = "outer_n_ai_plaza",
+        pos = resolveOuterPointPos("outer_n_ai_plaza", 8.0, 41.0),
+        radius = 3.0,
+        mode = "prompt",
+        enabled = unlocked.north == true,
+        priority = 12,
+        actionKind = "talk",
+        getLabel = function()
+            local done = InteractiveNarratives ~= nil and InteractiveNarratives.IsCompleted(state_, "neg_2023_ai_compute")
+            return done and "AI 超级个体圈动态" or "AI 算力与股权谈判"
+        end,
+        getSubLabel = function()
+            local done = InteractiveNarratives ~= nil and InteractiveNarratives.IsCompleted(state_, "neg_2023_ai_compute")
+            return done and "查看行业圈层动态与回复" or "查证闲时卡池 · 守住数据主权"
+        end,
+        landmarkName = "未来算力发布广场",
+        landmarkDesc = "北区青金算力塔下，开展 AI 算力与数据主权博弈。",
+        onTrigger = function()
+            local done = InteractiveNarratives ~= nil and InteractiveNarratives.IsCompleted(state_, "neg_2023_ai_compute")
+            if done then
+                local y = (state_ and state_.year) or 2023
+                openPhoneFeedModal(y >= 2030 and "feed_2030_future_reunion" or "feed_2023_ai_opc")
+            else
+                openNegotiationModal("neg_2023_ai_compute")
+            end
+        end,
+    })
+end
+
+--- 开始 2008–2024 多元新人生（默认 2015 保持旧测试 100% 兼容）
 ---@param regretId string
----@param opts? { dailySeed?: table|nil }
+---@param opts? { dailySeed?: table|nil, originConfig?: { start_year?: integer, background_id?: string, city_tier?: string, traits?: string[] } }
 local function startNewRun(regretId, opts)
     testPresetFreeze_ = false
+    local originCfg = (type(opts) == "table" and type(opts.originConfig) == "table") and opts.originConfig or nil
+    local startYear = (originCfg and tonumber(originCfg.start_year)) and math.floor(tonumber(originCfg.start_year) or 2015) or 2015
+    local bgId = (originCfg and type(originCfg.background_id) == "string" and originCfg.background_id ~= "") and originCfg.background_id or "balanced"
+    local cityTier = (originCfg and type(originCfg.city_tier) == "string" and originCfg.city_tier ~= "") and originCfg.city_tier or "tier2"
+    local traitsList = (originCfg and type(originCfg.traits) == "table") and originCfg.traits or {}
+
     local newState = GameState.New({
         regret_id = regretId or "REGRET_01",
+        start_year = startYear,
+        background_id = bgId,
+        city_tier = cityTier,
+        traits = traitsList,
     })
     newState.world.hour = 17.5
     if ngPlusEnabled_ then
         newState.ng_plus = true
     end
     QuestManager.Init(newState)
+    if LifeDimensionService ~= nil and type(LifeDimensionService.ApplyOriginConfig) == "function" then
+        pcall(LifeDimensionService.ApplyOriginConfig, newState, {
+            start_year = startYear,
+            background_id = bgId,
+            city_tier = cityTier,
+            traits = traitsList,
+        })
+    end
     if LifeDimensionService ~= nil and type(LifeDimensionService.ApplyOriginModifiers) == "function" then
         pcall(LifeDimensionService.ApplyOriginModifiers, newState)
     end
+    if LifeDimensionService ~= nil and type(LifeDimensionService.SyncDistrictUnlocks) == "function" then
+        pcall(LifeDimensionService.SyncDistrictUnlocks, newState)
+    end
     if MetaProgressService ~= nil and type(MetaProgressService.ApplyToNewRun) == "function" then
         pcall(MetaProgressService.ApplyToNewRun, newState)
+    end
+    if InteractiveNarratives ~= nil and type(InteractiveNarratives.CountUnreadFeeds) == "function" then
+        newState.phone_unread = InteractiveNarratives.CountUnreadFeeds(newState)
     end
     local dailySeed = type(opts) == "table" and opts.dailySeed or nil
     if type(dailySeed) == "table" then
@@ -1444,12 +1963,22 @@ local function startNewRun(regretId, opts)
     bindGameState(newState, true)
     player_:SetCameraAngles(0.0, 28.0)
     minimalHud_:SetVisible(true)
+    local actualYear = math.floor(tonumber(newState.year) or startYear)
     if type(dailySeed) == "table" then
         minimalHud_:ShowNotice("【每日挑战】" .. HUDTheme.SafeText(dailySeed.title or "今日人生") .. " · " .. HUDTheme.SafeText(dailySeed.desc or "去西北广场找老周聊聊！"), 4.0)
     elseif newState.ng_plus then
-        minimalHud_:ShowNotice("【二周目先知已激活】2015.06 毕业第一晚 · 时代抉择将开放隐藏先知路线！", 3.8)
-    else
+        minimalHud_:ShowNotice(string.format("【二周目先知已激活】%d.06 毕业第一晚 · 时代抉择将开放隐藏先知路线！", actualYear), 3.8)
+    elseif actualYear == 2015 and bgId == "balanced" and #traitsList == 0 then
         minimalHud_:ShowNotice("2015.06 毕业第一晚 · 去西北广场找老周聊聊！", 3.5)
+    else
+        local archName = ""
+        if LifeDimensionService ~= nil and type(LifeDimensionService.GetEraArchetype) == "function" then
+            local okA, arch = pcall(LifeDimensionService.GetEraArchetype, actualYear)
+            if okA and type(arch) == "table" and type(arch.name) == "string" then
+                archName = " · " .. arch.name
+            end
+        end
+        minimalHud_:ShowNotice(string.format("%d.06 毕业第一晚%s · 去西北广场找老周聊聊，右下 [消息·新] 有年代群聊！", actualYear, archName), 4.0)
     end
     SaveManager.SaveRun(state_, 1)
 end
@@ -1517,6 +2046,9 @@ local function setup3DTestView(presetName)
     testPresetFreeze_ = true
     contextModal_:ClearQueue()
     contextModal_:Close(false)
+    if narrativeModal_ ~= nil then
+        narrativeModal_:Close(false)
+    end
     endingModal_:Hide()
     quickStart_:Hide()
     worldOverlay_:ClearAll()
@@ -2151,7 +2683,7 @@ function Start()
             end
         end,
         onQuestPanelKey = function()
-            if eraFlyoverLock_ or quickStart_:IsOpen() or endingModal_:IsOpen() then
+            if eraFlyoverLock_ or quickStart_:IsOpen() or endingModal_:IsOpen() or (narrativeModal_ ~= nil and narrativeModal_:IsOpen()) then
                 return
             end
             if contextModal_:IsOpen() then
@@ -2166,6 +2698,12 @@ function Start()
             if eraFlyoverLock_ or quickStart_:IsOpen() then
                 if contextModal_:IsOpen() and contextModal_:CanCloseByEsc() then
                     contextModal_:Close(true)
+                end
+                return
+            end
+            if narrativeModal_ ~= nil and narrativeModal_:IsOpen() then
+                if narrativeModal_:CanCloseByEsc() then
+                    narrativeModal_:Close(true)
                 end
                 return
             end
@@ -2227,6 +2765,12 @@ function Start()
         onOpenLife = function()
             openLifePanel()
         end,
+        onOpenPhoneFeed = function()
+            openPhoneFeedModal()
+        end,
+        onOpenTravel = function()
+            openFastTravelModal()
+        end,
         onOpenSettings = function()
             openSettingsModal()
         end,
@@ -2261,6 +2805,7 @@ function Start()
             minimalHud_:SetTopBarDisabled(noBackdropOpen)
         end
     end)
+    narrativeModal_ = InteractiveNarrativeModal.New(inputBridge_)
     endingModal_ = EndingReceiptModal.New(inputBridge_)
 
     local hasSave, saveSummary = inspectSavedRun()
@@ -2275,12 +2820,13 @@ function Start()
         canNgPlus = qsExtra.canNgPlus,
         ngPlusEnabled = qsExtra.ngPlusEnabled,
         inputBridge = inputBridge_,
-        onConfirmStartNew = function(_regretId, proceed)
+        onConfirmStartNew = function(_regretId, proceed, originConfig)
+            local yr = (type(originConfig) == "table" and tonumber(originConfig.start_year)) and math.floor(tonumber(originConfig.start_year) or 2015) or 2015
             contextModal_:ShowConfirmDialog({
                 tag = "[覆盖存档]",
                 tagTone = "red",
                 title = "覆盖现有进度并重新开始？",
-                message = "检测到本地已有 3D 人生存档，回到 2015 毕业那晚将立即覆盖当前进度且无法撤销。确定要开启新局吗？",
+                message = string.format("检测到本地已有 3D 人生存档，回到 %d 毕业那晚将立即覆盖当前进度且无法撤销。确定要开启新局吗？", yr),
                 confirmText = "确认覆盖开新局",
                 cancelText = "返回",
                 confirmVariant = "danger",
@@ -2288,11 +2834,11 @@ function Start()
                 onConfirm = proceed,
             })
         end,
-        onStartNew = function(regretId)
-            startNewRun(regretId)
+        onStartNew = function(regretId, originConfig)
+            startNewRun(regretId, { originConfig = originConfig })
         end,
-        onStartDaily = function(seedInfo)
-            startNewRun(quickStart_.selectedRegretId_, { dailySeed = seedInfo })
+        onStartDaily = function(seedInfo, originConfig)
+            startNewRun(quickStart_.selectedRegretId_, { dailySeed = seedInfo, originConfig = originConfig })
         end,
         onToggleNgPlus = function(enabled)
             ngPlusEnabled_ = (enabled == true)
@@ -2316,6 +2862,7 @@ function Start()
             quickStart_:GetWidget(),
             endingModal_:GetWidget(),
             contextModal_:GetWidget(),
+            narrativeModal_:GetWidget(),
         },
     })
     UI.SetRoot(uiRoot_)
@@ -2403,6 +2950,9 @@ function HandleUpdate(_eventType, eventData)
 
     inputBridge_:Update(dt)
     contextModal_:Update(dt)
+    if narrativeModal_ ~= nil then
+        narrativeModal_:Update(dt)
+    end
     endingModal_:Update(dt)
     minimalHud_:Update(dt)
 
@@ -2412,7 +2962,7 @@ function HandleUpdate(_eventType, eventData)
         setEraFlyoverLock(flyoverActive)
     end
 
-    local modalActive = quickStart_:IsOpen() or contextModal_:IsOpen() or endingModal_:IsOpen()
+    local modalActive = quickStart_:IsOpen() or contextModal_:IsOpen() or endingModal_:IsOpen() or (narrativeModal_ ~= nil and narrativeModal_:IsOpen())
     minimalHud_:SetControlsHidden(eraFlyoverLock_ or modalActive)
     local playerPos = player_:GetPosition()
 
@@ -2693,6 +3243,8 @@ local function botGetSnapshot()
     local qsOpen = quickStart_ ~= nil and quickStart_:IsOpen() or false
     local cmOpen = contextModal_ ~= nil and contextModal_:IsOpen() or false
     local cmMode = contextModal_ ~= nil and contextModal_:GetMode() or nil
+    local nmOpen = narrativeModal_ ~= nil and narrativeModal_:IsOpen() or false
+    local nmMode = narrativeModal_ ~= nil and narrativeModal_:GetMode() or nil
     local emOpen = endingModal_ ~= nil and endingModal_:IsOpen() or false
 
     local receiptMilestones = {}
@@ -2795,8 +3347,10 @@ local function botGetSnapshot()
             quickStart = qsOpen,
             contextModal = cmOpen,
             contextMode = cmMode,
+            narrativeModal = nmOpen,
+            narrativeMode = nmMode,
             endingModal = emOpen,
-            anyOpen = qsOpen or cmOpen or emOpen,
+            anyOpen = qsOpen or cmOpen or nmOpen or emOpen,
         },
         hudVisible = minimalHud_ ~= nil and (minimalHud_.visible_ == true) and minimalHud_:GetWidget():IsVisible() or false,
         hudNoticeVisible = minimalHud_ ~= nil and minimalHud_.noticeBar_:IsVisible() or false,
@@ -2861,10 +3415,14 @@ _G.__BOT_API = {
     GetSnapshot = botGetSnapshot,
 
     ---@param regretId? string
+    ---@param originConfig? { start_year?: integer, background_id?: string, city_tier?: string, traits?: string[] }
     ---@return boolean ok, string reason
-    StartNewGame = function(regretId)
+    StartNewGame = function(regretId, originConfig)
         if quickStart_ == nil or not quickStart_:IsOpen() then
             return false, "quickStart_not_open"
+        end
+        if type(originConfig) == "table" and type(quickStart_.SetOriginSelection) == "function" then
+            quickStart_:SetOriginSelection(originConfig)
         end
         if type(regretId) == "string" and regretId ~= "" then
             for i, item in ipairs(quickStart_.regrets_ or {}) do
@@ -2975,6 +3533,10 @@ _G.__BOT_API = {
             return botClickWidget("hud_pill_startup")
         elseif name == "open_life" then
             return botClickWidget("hud_btn_life")
+        elseif name == "open_phone_feed" then
+            return botClickWidget("hud_btn_phone_feed")
+        elseif name == "open_travel" then
+            return botClickWidget("hud_btn_travel")
         elseif name == "open_settings" then
             return botClickWidget("hud_btn_settings")
         elseif name == "save" then
@@ -3002,7 +3564,16 @@ _G.__BOT_API = {
             end
             return false, "open_summary_unavailable"
         elseif name == "close_modal" then
-            if contextModal_ ~= nil and contextModal_:IsOpen() then
+            if narrativeModal_ ~= nil and narrativeModal_:IsOpen() then
+                for _, nid in ipairs({ "phone_btn_close", "neg_btn_finish", "travel_btn_close", "narrative_btn_close" }) do
+                    local ok, reason = botClickWidget(nid)
+                    if ok then
+                        return true, reason
+                    end
+                end
+                narrativeModal_:Close(true)
+                return true, "narrativeModal:Close"
+            elseif contextModal_ ~= nil and contextModal_:IsOpen() then
                 for _, cid in ipairs({ "modal_btn_close", "modal_btn_next_day", "era_banner_btn_go", "wrapup_btn_explore", "confirm_btn_cancel", "life_btn_close", "annual_report_btn_close", "meta_btn_close", "settings_btn_close" }) do
                     local ok, reason = botClickWidget(cid)
                     if ok then
@@ -3108,6 +3679,7 @@ _G.__BOT_API = {
             minimalHud = minimalHud_,
             quickStart = quickStart_,
             contextModal = contextModal_,
+            narrativeModal = narrativeModal_,
             endingModal = endingModal_,
         }
     end,

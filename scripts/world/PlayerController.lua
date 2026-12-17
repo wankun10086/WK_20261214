@@ -18,6 +18,7 @@ local PropFactory = require("world.PropFactory")
 ---@field node_ Node
 ---@field modelNode_ Node
 ---@field carryBoxNode_ Node
+---@field body_ RigidBody
 ---@field kcc_ KinematicCharacterController
 ---@field character_ CharacterComponent
 ---@field stateMachine_ AnimationStateMachine|nil
@@ -36,8 +37,20 @@ local PropFactory = require("world.PropFactory")
 ---@field carryingBox_ boolean
 ---@field moveInputX_ number
 ---@field moveInputZ_ number
+---@field teleportSettlePos_ Vector3|nil
+---@field teleportSettleFrames_ integer
+---@field unlockedDistricts_ { west: boolean, east: boolean, north: boolean }
 local PlayerControllerInstance = {}
 PlayerControllerInstance.__index = PlayerControllerInstance
+
+-- 外扩 3 区严格有界放行走廊参数（绝不超过 ±47.5，核心未解锁时完全维持原 -28.4..28.4）
+local OUTER_WEST_MIN_X = -47.5
+local OUTER_EAST_MAX_X = 47.5
+local OUTER_EW_MIN_Z = -13.5
+local OUTER_EW_MAX_Z = 13.5
+local OUTER_NORTH_MAX_Z = 47.5
+local OUTER_NORTH_MIN_X = -17.5
+local OUTER_NORTH_MAX_X = 17.5
 
 ---@class PlayerController
 local PlayerController = {}
@@ -64,6 +77,9 @@ function PlayerController.Create(scene, spawnPos, spawnYaw)
     self.carryingBox_ = false
     self.moveInputX_ = 0.0
     self.moveInputZ_ = 0.0
+    self.teleportSettlePos_ = nil
+    self.teleportSettleFrames_ = 0
+    self.unlockedDistricts_ = { west = false, east = false, north = false }
 
     local p = GameConfig.ToVector3(spawnPos or GameConfig.DEFAULT_POINTS.player_spawn, 0.0, 0.2, -17.5)
     local startPos = Vector3(p.x, math.max(0.15, p.y), p.z)
@@ -130,6 +146,7 @@ function PlayerController.Create(scene, spawnPos, spawnYaw)
     body:SetLinearFactor(Vector3.ZERO)
     body:SetAngularFactor(Vector3.ZERO)
     body:SetCollisionEventMode(COLLISION_ALWAYS)
+    self.body_ = body
 
     local shape = objectNode:CreateComponent("CollisionShape") --[[@as CollisionShape]]
     shape:SetCapsule(GameConfig.PLAYER.Radius * 2.0, GameConfig.PLAYER.Height, Vector3(0.0, 0.86, 0.0))
@@ -213,6 +230,10 @@ function PlayerControllerInstance:SetMoveInput(moveX, moveZ, isRunning)
 
     self.moveInputX_ = moveX or 0.0
     self.moveInputZ_ = moveZ or 0.0
+    if math.abs(self.moveInputX_) > 0.12 or math.abs(self.moveInputZ_) > 0.12 then
+        self.teleportSettleFrames_ = 0
+        self.teleportSettlePos_ = nil
+    end
 
     local controls = self.character_.controls
     local dead = 0.12
@@ -315,26 +336,140 @@ function PlayerControllerInstance:IsCarryingBox()
     return self.carryingBox_
 end
 
---- 安全瞬移主角（同步更新 Node 与 KCC 物理位置，避免下一物理步弹回）
+--- 设置已解锁的外扩街区权限（默认全 false 时与原核心 -29..29 边界 100% 一致）
+---@param unlocked table|nil { west?: boolean, east?: boolean, north?: boolean }
+function PlayerControllerInstance:SetUnlockedDistricts(unlocked)
+    local src = type(unlocked) == "table" and unlocked or {}
+    if type(src.world) == "table" and type(src.world.unlocked_districts) == "table" then
+        src = src.world.unlocked_districts
+    end
+    self.unlockedDistricts_ = {
+        west = (src.west == true),
+        east = (src.east == true),
+        north = (src.north == true),
+    }
+end
+
+--- 获取当前外扩街区放行权限副本
+---@return { west: boolean, east: boolean, north: boolean }
+function PlayerControllerInstance:GetUnlockedDistricts()
+    local u = self.unlockedDistricts_ or {}
+    return {
+        west = (u.west == true),
+        east = (u.east == true),
+        north = (u.north == true),
+    }
+end
+
+--- 按核心区 + 已解锁外扩走廊的并集，计算最近合法平面坐标与越界偏差（严格有界 ≤ ±47.5）
+---@param x number
+---@param z number
+---@return number clampedX, number clampedZ, number maxAxisOverflow
+function PlayerControllerInstance:_clampPlayableXZ(x, z)
+    local px = tonumber(x) or 0.0
+    local pz = tonumber(z) or 0.0
+    local b = GameConfig.PLAYER.WorldClamp
+    local u = self.unlockedDistricts_ or {}
+
+    -- 核心内环基础矩形
+    local bestX = Clamp(px, b.minX, b.maxX)
+    local bestZ = Clamp(pz, b.minZ, b.maxZ)
+    local dx0 = px - bestX
+    local dz0 = pz - bestZ
+    local bestDistSq = dx0 * dx0 + dz0 * dz0
+    local bestOverflow = math.max(math.abs(dx0), math.abs(dz0))
+
+    -- 快速路径：全未解锁或已处于核心矩形内部
+    if (not u.west and not u.east and not u.north) or bestDistSq <= 0.0 then
+        return bestX, bestZ, bestOverflow
+    end
+
+    local function testWing(minX, maxX, minZ, maxZ)
+        local qx = Clamp(px, minX, maxX)
+        local qz = Clamp(pz, minZ, maxZ)
+        local dx = px - qx
+        local dz = pz - qz
+        local dSq = dx * dx + dz * dz
+        if dSq < bestDistSq then
+            bestDistSq = dSq
+            bestX = qx
+            bestZ = qz
+            bestOverflow = math.max(math.abs(dx), math.abs(dz))
+        end
+    end
+
+    if u.west then
+        testWing(OUTER_WEST_MIN_X, b.minX, OUTER_EW_MIN_Z, OUTER_EW_MAX_Z)
+    end
+    if u.east then
+        testWing(b.maxX, OUTER_EAST_MAX_X, OUTER_EW_MIN_Z, OUTER_EW_MAX_Z)
+    end
+    if u.north then
+        testWing(OUTER_NORTH_MIN_X, OUTER_NORTH_MAX_X, b.maxZ, OUTER_NORTH_MAX_Z)
+    end
+
+    -- 绝对有界兜底：无论如何绝不超过 ±47.5
+    bestX = Clamp(bestX, OUTER_WEST_MIN_X, OUTER_EAST_MAX_X)
+    bestZ = Clamp(bestZ, b.minZ, OUTER_NORTH_MAX_Z)
+    return bestX, bestZ, bestOverflow
+end
+
+--- 内部：同步复位 Node、RigidBody 与 KCC 物理位置、速度与接触状态
+---@param targetPos Vector3
+---@param yaw? number
+function PlayerControllerInstance:_applyTeleportTransform(targetPos, yaw)
+    local targetRot = (yaw ~= nil) and Quaternion(0.0, yaw, 0.0) or nil
+    self.node_.position = targetPos
+    if targetRot ~= nil then
+        self.cameraYaw_ = yaw
+        self.node_.rotation = targetRot
+        self.character_.controls.yaw = yaw
+    end
+
+    -- 同步复位 RigidBody 位置、速度、外力与 broadphase 接触对，避免贴墙/碰撞状态下被物理步拉回旧位
+    if self.body_ ~= nil then
+        pcall(function()
+            self.body_:SetLinearVelocity(Vector3.ZERO)
+            self.body_:SetAngularVelocity(Vector3.ZERO)
+            self.body_:ResetForces()
+            self.body_:SetPosition(targetPos)
+            if targetRot ~= nil then
+                self.body_:SetRotation(targetRot)
+            end
+            self.body_:ReAddBodyToWorld()
+        end)
+    end
+
+    if self.kcc_ ~= nil then
+        pcall(function()
+            self.kcc_:SetWalkDirection(Vector3.ZERO)
+            self.kcc_:SetLinearVelocity(Vector3.ZERO)
+            self.kcc_:SetAngularVelocity(Vector3.ZERO)
+            self.kcc_:Warp(targetPos)
+        end)
+    end
+end
+
+--- 安全瞬移主角（同步更新 Node、RigidBody 与 KCC 物理位置并清零速度/外力，按已解锁外扩街区做有界夹紧）
 ---@param x number
 ---@param z number
 ---@param yaw? number
 function PlayerControllerInstance:Teleport(x, z, yaw)
-    local b = GameConfig.PLAYER.WorldClamp
-    local cx = Clamp(x, b.minX, b.maxX)
-    local cz = Clamp(z, b.minZ, b.maxZ)
+    local cx, cz = self:_clampPlayableXZ(x, z)
     local targetPos = Vector3(cx, 0.12, cz)
-    self.node_.position = targetPos
-    if self.kcc_ ~= nil then
-        pcall(function()
-            self.kcc_:Warp(targetPos)
-        end)
-    end
-    if yaw ~= nil then
-        self.cameraYaw_ = yaw
-        self.node_.rotation = Quaternion(0.0, yaw, 0.0)
-        self.character_.controls.yaw = yaw
-    end
+    self:_applyTeleportTransform(targetPos, yaw)
+    -- 瞬移后 3 帧内若因残留物理接触回弹 >1.5m 且无新移动输入，自动补正到目标位
+    self.teleportSettlePos_ = targetPos
+    self.teleportSettleFrames_ = 3
+end
+
+--- 快捷通勤瞬移（供中心十字路口快捷通勤站牌与 HUD [通勤] 使用：立即清空速度/碰撞残留并有界瞬移）
+---@param x number
+---@param z number
+---@param yaw? number
+function PlayerControllerInstance:TeleportTo(x, z, yaw)
+    self:_zeroMovement()
+    self:Teleport(x, z, yaw)
 end
 
 --- 让主角与相机朝向某水平点（用于对话特写或截图构图）
@@ -399,11 +534,28 @@ function PlayerControllerInstance:Update(dt)
     self.character_.controls.yaw = self.cameraYaw_
     self.character_.controls.pitch = self.cameraPitch_
 
-    -- 防止极端物理情况下越出 60m x 60m 安全边界或掉落 y < -0.5
+    -- 瞬移防回弹守卫：若物理步在无新移动输入时将角色拉回旧碰撞区（水平偏离 >1.5m），自动补正
+    if self.teleportSettleFrames_ > 0 and self.teleportSettlePos_ ~= nil then
+        self.teleportSettleFrames_ = self.teleportSettleFrames_ - 1
+        local curPos = self.node_.position
+        local dx = curPos.x - self.teleportSettlePos_.x
+        local dz = curPos.z - self.teleportSettlePos_.z
+        if (dx * dx + dz * dz) > 2.25 then
+            self:_applyTeleportTransform(self.teleportSettlePos_, nil)
+        end
+        if self.teleportSettleFrames_ <= 0 then
+            self.teleportSettlePos_ = nil
+        end
+    end
+
+    -- 防止极端物理情况下越出核心/已解锁外扩有界安全边界（绝对不超过 ±47.5）或掉落 y < -0.6
     local pos = self.node_.position
-    local b = GameConfig.PLAYER.WorldClamp
-    if pos.y < -0.6 or pos.x < b.minX - 1.0 or pos.x > b.maxX + 1.0 or pos.z < b.minZ - 1.0 or pos.z > b.maxZ + 1.0 then
-        self:Teleport(Clamp(pos.x, b.minX, b.maxX), Clamp(pos.z, b.minZ, b.maxZ))
+    local cx, cz, overflow = self:_clampPlayableXZ(pos.x, pos.z)
+    local outOfHardCap = (pos.x < OUTER_WEST_MIN_X - 0.6)
+        or (pos.x > OUTER_EAST_MAX_X + 0.6)
+        or (pos.z > OUTER_NORTH_MAX_Z + 0.6)
+    if pos.y < -0.6 or overflow > 1.0 or outOfHardCap then
+        self:Teleport(cx, cz)
     end
 end
 
