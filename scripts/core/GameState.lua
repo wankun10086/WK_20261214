@@ -42,6 +42,89 @@ local DEFAULT_CITY_COEFS = {
     county = 0.65,
 }
 
+local VALID_STORY_TRACKS = {
+    era_cash_physical = true,
+    era_mobile_boom = true,
+    era_traffic_resilience = true,
+    era_ai_opc = true,
+}
+
+--- 按年份或状态解析第 1 章所属独立主线轨道 ID
+---@param yearOrState number|string|table|nil
+---@return string trackId
+function GameState.ResolveStoryTrack(yearOrState)
+    ---@type any
+    local yearInput = yearOrState
+    if type(yearInput) == "string" then
+        if VALID_STORY_TRACKS[yearInput] then
+            return yearInput
+        end
+        local n = tonumber(yearInput)
+        if n ~= nil then
+            yearInput = n
+        else
+            return "era_mobile_boom"
+        end
+    end
+
+    if type(yearInput) == "table" then
+        if type(yearInput.story_track) == "string" and VALID_STORY_TRACKS[yearInput.story_track] then
+            return yearInput.story_track
+        end
+        local qStates = type(yearInput.quests) == "table" and yearInput.quests.states or nil
+        if type(qStates) == "table" then
+            if qStates["MQ08_01"] == "ACTIVE" or qStates["MQ08_01"] == "COMPLETED" then
+                return "era_cash_physical"
+            elseif qStates["MQ20_01"] == "ACTIVE" or qStates["MQ20_01"] == "COMPLETED" then
+                return "era_traffic_resilience"
+            elseif qStates["MQ24_01"] == "ACTIVE" or qStates["MQ24_01"] == "COMPLETED" then
+                return "era_ai_opc"
+            elseif qStates["MQ_01"] == "ACTIVE" or qStates["MQ_01"] == "COMPLETED" then
+                return "era_mobile_boom"
+            end
+        end
+        if yearInput.start_year ~= nil then
+            return GameState.ResolveStoryTrack(yearInput.start_year)
+        end
+        if type(yearInput.era_archetype) == "string" and VALID_STORY_TRACKS[yearInput.era_archetype] then
+            return yearInput.era_archetype
+        end
+        return GameState.ResolveStoryTrack(yearInput.year or GameState.START_YEAR)
+    end
+
+    local y = math.floor(GameState.Clamp(
+        GameState.SafeNum(yearInput, GameState.START_YEAR),
+        GameState.MIN_YEAR,
+        GameState.END_YEAR
+    ))
+    local eraMod = GameState.GetEraData()
+    if eraMod and type(eraMod.getEraArchetype) == "function" then
+        local arch = eraMod.getEraArchetype(y)
+        if type(arch) == "table" and type(arch.id) == "string" and VALID_STORY_TRACKS[arch.id] then
+            return arch.id
+        end
+    end
+    if y <= 2011 then
+        return "era_cash_physical"
+    elseif y <= 2017 then
+        return "era_mobile_boom"
+    elseif y <= 2022 then
+        return "era_traffic_resilience"
+    end
+    return "era_ai_opc"
+end
+
+--- 确保状态对象具备合法的 state.story_track（兼容旧档迁移与读档补齐）
+---@param state table|nil
+---@return string trackId
+function GameState.EnsureStoryTrack(state)
+    local track = GameState.ResolveStoryTrack(state)
+    if type(state) == "table" then
+        state.story_track = track
+    end
+    return track
+end
+
 local DEFAULT_LIFE_VIEWS = {
     balanced = { id = "balanced", name = "均衡派", wealth = 0.20, happiness = 0.20, health = 0.20, family = 0.20, achievement = 0.20 },
     wealth = { id = "wealth", name = "搞钱派", wealth = 0.40, happiness = 0.15, health = 0.15, family = 0.10, achievement = 0.20 },
@@ -227,22 +310,18 @@ function GameState.GetEraGroup(year)
     return "Era_2030_NearFuture"
 end
 
---- 获取指定年份的 3D 实时日结折算倍率
+--- 获取指定年份的 3D 实时日结折算倍率（已平滑压平 2018-2035 通胀斜率，2015 恒为 6.0，最高封顶 22.0）
 ---@param year integer
 ---@return number
 function GameState.GetDaySettlementMult(year)
-    local era = GameState.GetEraData()
     local y = math.floor(GameState.Clamp(year, GameState.MIN_YEAR, GameState.END_YEAR))
-    if era and type(era.getDaySettlementMult) == "function" then
-        return GameState.SafeNum(era.getDaySettlementMult(y), 6.0)
-    end
     if y <= 2011 then return 4.5 end
-    if y <= 2014 then return 5.4 end
+    if y <= 2014 then return 5.2 end
     if y <= 2017 then return 6.0 end
-    if y <= 2019 then return 14.0 end
-    if y <= 2022 then return 18.0 end
-    if y <= 2029 then return 30.0 end
-    return 80.0
+    if y <= 2019 then return 9.5 end
+    if y <= 2022 then return 12.0 end
+    if y <= 2029 then return 16.0 end
+    return 22.0
 end
 
 --- 获取某年某行业的时代系数 M_era
@@ -478,18 +557,173 @@ function GameState.AddMilestone(state, id, label)
     end
 end
 
---- 设置与查询全局事件标记
+local DEFAULT_NPC_TRUST = {
+    su_nian = 64.0,
+    zhou_zijie = 72.0,
+    chen_xiaoman = 50.0,
+    lu_zhiyuan = 34.0,
+    gu_mingchuan = 42.0,
+    lin_mo = 52.0,
+    lao_zhou = 78.0,
+    mei_jie = 62.0,
+    lao_chen = 54.0,
+    a_qi = 48.0,
+}
+
+---@return table<string, number>
+local function buildInitialNpcTrust()
+    local out = {}
+    for k, v in pairs(DEFAULT_NPC_TRUST) do
+        out[k] = v
+    end
+    return out
+end
+
+--- 确保状态表具备完整叙事/记忆/信任/时代切片结构（100% 兼容旧存档与反序列化表）
+---@param state table|nil
+---@return table|nil
+function GameState.EnsureNarrativeState(state)
+    if type(state) ~= "table" then
+        return nil
+    end
+    if type(state.events) ~= "table" then
+        state.events = { flags = {}, last_headline = "" }
+    end
+    if type(state.events.flags) ~= "table" then
+        state.events.flags = {}
+    end
+    if type(state.flags) ~= "table" then
+        state.flags = {}
+    end
+    if type(state.memory) ~= "table" then
+        state.memory = { flags = {}, records = {}, callbacks_fired = {} }
+    end
+    if type(state.memory.flags) ~= "table" then
+        state.memory.flags = {}
+    end
+    if type(state.memory.records) ~= "table" then
+        state.memory.records = {}
+    end
+    if type(state.memory.callbacks_fired) ~= "table" then
+        state.memory.callbacks_fired = {}
+    end
+    if type(state.memory.scars) ~= "table" then
+        state.memory.scars = {}
+    end
+    if type(state.memory.receipt_deeds) ~= "table" then
+        state.memory.receipt_deeds = {}
+    end
+    if type(state.synergy_deck) ~= "table" then
+        state.synergy_deck = {
+            max_slots = 4,
+            slots = { false, false, false, false, false, false },
+            unlocked_cards = {},
+            equipped_map = {},
+        }
+    end
+    if type(state.ai_reply) ~= "table" then
+        state.ai_reply = {
+            enabled = false,
+            count = 0,
+            targets = {},
+            samples = {},
+            exposed_2030 = false,
+        }
+    else
+        state.ai_reply.enabled = (state.ai_reply.enabled == true)
+        state.ai_reply.count = math.max(0, math.floor(GameState.SafeNum(state.ai_reply.count, 0)))
+        if type(state.ai_reply.targets) ~= "table" then state.ai_reply.targets = {} end
+        if type(state.ai_reply.samples) ~= "table" then state.ai_reply.samples = {} end
+        state.ai_reply.exposed_2030 = (state.ai_reply.exposed_2030 == true)
+    end
+    if type(state.judas_state) ~= "table" then
+        state.judas_state = {
+            risk_score = 0,
+            triggered = false,
+            resolved = false,
+            choice_id = nil,
+            trigger_year = 0,
+            betrayed_npc = "chen_xiaoman",
+        }
+    end
+    if type(state.black_swan_done) ~= "table" then
+        state.black_swan_done = {}
+    end
+    -- 双向对齐历史遗留旗标，以 state.memory.flags 为单一真相源，避免四张 flag 表脱节
+    for k, v in pairs(state.events.flags) do
+        if v ~= nil and state.memory.flags[k] == nil then
+            state.memory.flags[k] = v
+        end
+    end
+    for k, v in pairs(state.flags) do
+        if v ~= nil and state.memory.flags[k] == nil then
+            state.memory.flags[k] = v
+        end
+    end
+    if type(state.quests) == "table" and type(state.quests.flags) == "table" then
+        for k, v in pairs(state.quests.flags) do
+            if v ~= nil and state.memory.flags[k] == nil then
+                state.memory.flags[k] = v
+            end
+        end
+    end
+    for k, v in pairs(state.memory.flags) do
+        if v ~= nil then
+            state.events.flags[k] = v
+            state.flags[k] = v
+            if type(state.quests) == "table" and type(state.quests.flags) == "table" then
+                state.quests.flags[k] = v
+            end
+        end
+    end
+
+    if type(state.npc_trust) ~= "table" then
+        state.npc_trust = buildInitialNpcTrust()
+    else
+        for npcId, baseVal in pairs(DEFAULT_NPC_TRUST) do
+            if state.npc_trust[npcId] == nil then
+                state.npc_trust[npcId] = baseVal
+            end
+        end
+    end
+    if type(state.era_feed_state) ~= "table" then
+        state.era_feed_state = { read_ids = {}, replied_ids = {}, liked_ids = {}, pushed_news = {} }
+    else
+        if type(state.era_feed_state.read_ids) ~= "table" then state.era_feed_state.read_ids = {} end
+        if type(state.era_feed_state.replied_ids) ~= "table" then state.era_feed_state.replied_ids = {} end
+        if type(state.era_feed_state.liked_ids) ~= "table" then state.era_feed_state.liked_ids = {} end
+        if type(state.era_feed_state.pushed_news) ~= "table" then state.era_feed_state.pushed_news = {} end
+    end
+    if type(state.unlocked_secrets) ~= "table" then
+        state.unlocked_secrets = {}
+    end
+    if type(state.played_scenes) ~= "table" then
+        state.played_scenes = {}
+    end
+    if state.fastStoryMode == nil then
+        state.fastStoryMode = false
+    end
+    return state
+end
+
+--- 设置与查询全局事件标记（以 memory.flags 为单一真相源，同步四张表，SetFlag(false) 彻底生效）
 ---@param state table
 ---@param flagName string
 ---@param value? any
 function GameState.SetFlag(state, flagName, value)
-    if type(flagName) ~= "string" or flagName == "" then
+    if type(state) ~= "table" or type(flagName) ~= "string" or flagName == "" then
         return
     end
-    if value == nil then
-        state.events.flags[flagName] = true
-    else
-        state.events.flags[flagName] = value
+    GameState.EnsureNarrativeState(state)
+    local v = (value == nil) and true or value
+    state.memory.flags[flagName] = v
+    state.events.flags[flagName] = v
+    state.flags[flagName] = v
+    if type(state.quests) == "table" then
+        if type(state.quests.flags) ~= "table" then
+            state.quests.flags = {}
+        end
+        state.quests.flags[flagName] = v
     end
 end
 
@@ -497,7 +731,53 @@ end
 ---@param flagName string
 ---@return boolean
 function GameState.HasFlag(state, flagName)
-    return state.events.flags[flagName] == true
+    if type(state) ~= "table" or type(flagName) ~= "string" or flagName == "" then
+        return false
+    end
+    if type(state.memory) == "table" and type(state.memory.flags) == "table" and state.memory.flags[flagName] ~= nil then
+        return state.memory.flags[flagName] == true
+    end
+    if type(state.events) == "table" and type(state.events.flags) == "table" and state.events.flags[flagName] == true then
+        return true
+    end
+    if type(state.flags) == "table" and state.flags[flagName] == true then
+        return true
+    end
+    if type(state.quests) == "table" and type(state.quests.flags) == "table" and state.quests.flags[flagName] == true then
+        return true
+    end
+    return false
+end
+
+--- 读取 NPC 原则信任度（0..100）
+---@param state table|nil
+---@param npcId string
+---@return number
+function GameState.GetNpcTrust(state, npcId)
+    if type(state) ~= "table" or type(npcId) ~= "string" then
+        return DEFAULT_NPC_TRUST[npcId] or 50.0
+    end
+    GameState.EnsureNarrativeState(state)
+    return GameState.Clamp(GameState.SafeNum(state.npc_trust[npcId], DEFAULT_NPC_TRUST[npcId] or 50.0), 0.0, 100.0)
+end
+
+--- 调整 NPC 原则信任度（0..100，同步周子杰合伙人信任值）
+---@param state table|nil
+---@param npcId string
+---@param delta number
+---@return number newTrust
+function GameState.AdjustNpcTrust(state, npcId, delta)
+    if type(state) ~= "table" or type(npcId) ~= "string" or npcId == "" then
+        return 50.0
+    end
+    GameState.EnsureNarrativeState(state)
+    local cur = GameState.SafeNum(state.npc_trust[npcId], DEFAULT_NPC_TRUST[npcId] or 50.0)
+    local nxt = GameState.Clamp(cur + GameState.SafeNum(delta, 0.0), 0.0, 100.0)
+    state.npc_trust[npcId] = nxt
+    if npcId == "zhou_zijie" and type(state.startup) == "table" and type(state.startup.cofounder) == "table" then
+        state.startup.cofounder.trust = nxt
+    end
+    return nxt
 end
 
 --- 调整 NPC 关系值
@@ -637,6 +917,34 @@ function GameState.ApplyEffects(state, effects)
             applied.npc_affinity[npcId] = d
         end
     end
+    if type(effects.npc_rel) == "table" then
+        applied.npc_rel = {}
+        for npcId, delta in pairs(effects.npc_rel) do
+            local d = GameState.SafeNum(delta, 0.0)
+            GameState.AdjustNpcRelation(state, npcId, d)
+            applied.npc_rel[npcId] = d
+        end
+    end
+    if type(effects.npc_trust) == "table" then
+        applied.npc_trust = {}
+        for npcId, delta in pairs(effects.npc_trust) do
+            local d = GameState.SafeNum(delta, 0.0)
+            GameState.AdjustNpcTrust(state, npcId, d)
+            applied.npc_trust[npcId] = d
+        end
+    end
+    if effects.parents_rel ~= nil and type(state.family_state) == "table" then
+        local d = GameState.SafeNum(effects.parents_rel, 0.0)
+        state.family_state.parents_rel = GameState.Clamp(GameState.SafeNum(state.family_state.parents_rel, 74.0) + d, 0.0, 100.0)
+        applied.parents_rel = d
+    end
+    if type(effects.memory_flag) == "string" and effects.memory_flag ~= "" then
+        GameState.SetFlag(state, effects.memory_flag, true)
+        applied.memory_flag = effects.memory_flag
+    elseif type(effects.memory_flag) == "table" and type(effects.memory_flag.id) == "string" and effects.memory_flag.id ~= "" then
+        GameState.SetFlag(state, effects.memory_flag.id, true)
+        applied.memory_flag = effects.memory_flag.id
+    end
     return applied
 end
 
@@ -720,7 +1028,13 @@ function GameState.New(options)
     local eraStart = GameState.GetYearInfo(startYear)
     local eraMod = GameState.GetEraData()
     local yearProfile = (eraMod and type(eraMod.getYearProfile) == "function") and eraMod.getYearProfile(startYear) or nil
-    local eraArchetype = (yearProfile and yearProfile.archetype_id) or eraStart.era_archetype or "era_mobile_boom"
+    local eraArchetype = (yearProfile and yearProfile.archetype_id) or eraStart.era_archetype or GameState.ResolveStoryTrack(startYear)
+    local storyTrack = eraArchetype
+    if type(options.story_track) == "string" and VALID_STORY_TRACKS[options.story_track] then
+        storyTrack = options.story_track
+    elseif not VALID_STORY_TRACKS[storyTrack] then
+        storyTrack = GameState.ResolveStoryTrack(startYear)
+    end
 
     local state = {
         schema_version = GameState.SCHEMA_VERSION,
@@ -728,6 +1042,7 @@ function GameState.New(options)
         year = startYear,
         start_year = startYear,
         era_archetype = eraArchetype,
+        story_track = storyTrack,
         origin_profile = {
             background_id = backgroundId,
             city_tier = cityId,
@@ -988,6 +1303,46 @@ function GameState.New(options)
             flags = {},
             last_headline = eraStart.headline or "2015年6月：夜市挂起二维码，咖啡馆里人人攥着计划书。",
         },
+        flags = {},
+        memory = {
+            flags = {},
+            records = {},
+            callbacks_fired = {},
+            scars = {},
+            receipt_deeds = {},
+        },
+        synergy_deck = {
+            max_slots = 4,
+            slots = { false, false, false, false, false, false },
+            unlocked_cards = {},
+            equipped_map = {},
+        },
+        ai_reply = {
+            enabled = false,
+            count = 0,
+            targets = {},
+            samples = {},
+            exposed_2030 = false,
+        },
+        judas_state = {
+            risk_score = 0,
+            triggered = false,
+            resolved = false,
+            choice_id = nil,
+            trigger_year = 0,
+            betrayed_npc = "chen_xiaoman",
+        },
+        black_swan_done = {},
+        npc_trust = buildInitialNpcTrust(),
+        era_feed_state = {
+            read_ids = {},
+            replied_ids = {},
+            liked_ids = {},
+            pushed_news = {},
+        },
+        unlocked_secrets = {},
+        played_scenes = {},
+        fastStoryMode = false,
 
         stats = {
             days_completed = 0,
@@ -1057,6 +1412,7 @@ function GameState.GetHudSummary(state)
         year = math.floor(GameState.SafeNum(state.year, 2015)),
         start_year = math.floor(GameState.SafeNum(state.start_year, 2015)),
         era_archetype = state.era_archetype or "era_mobile_boom",
+        story_track = GameState.ResolveStoryTrack(state),
         era_group = w.era_group,
         unlocked_districts = (type(w.unlocked_districts) == "table") and w.unlocked_districts or { west = false, east = false, north = false },
         phone_unread = math.floor(GameState.SafeNum(state.phone_unread, 0)),

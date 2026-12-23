@@ -18,6 +18,10 @@ local PropFactory = require("world.PropFactory")
 ---@field node_ Node
 ---@field modelNode_ Node
 ---@field carryBoxNode_ Node
+---@field spatulaRoot_ Node|nil
+---@field spatulaFlipTimer_ number
+---@field spatulaFlipDuration_ number
+---@field spatulaFeverPunch_ boolean
 ---@field body_ RigidBody
 ---@field kcc_ KinematicCharacterController
 ---@field character_ CharacterComponent
@@ -27,12 +31,24 @@ local PropFactory = require("world.PropFactory")
 ---@field cameraYaw_ number
 ---@field cameraPitch_ number
 ---@field targetPitch_ number
----@field manualPitchTimer_ number
+---@field exploreManualPitch_ number|nil
 ---@field flyoverActive_ boolean
 ---@field flyoverElapsed_ number
 ---@field flyoverDuration_ number
 ---@field flyoverOnFinish_ fun()|nil
 ---@field flyoverCenter_ Vector3
+---@field theaterActive_ boolean
+---@field theaterPrevMode_ string
+---@field theaterTargetPos_ Vector3
+---@field theaterDesiredPos_ Vector3
+---@field theaterDesiredLook_ Vector3
+---@field theaterCurrentPos_ Vector3
+---@field theaterCurrentLook_ Vector3
+---@field theaterElapsed_ number
+---@field shakeIntensity_ number
+---@field shakeDuration_ number
+---@field shakeRemaining_ number
+---@field shakeClock_ number
 ---@field cameraOverride_ boolean
 ---@field carryingBox_ boolean
 ---@field moveInputX_ number
@@ -67,12 +83,28 @@ function PlayerController.Create(scene, spawnPos, spawnYaw)
     self.cameraYaw_ = tonumber(spawnYaw) or 0.0
     self.cameraPitch_ = GameConfig.CAMERA_MODES.explore.defaultPitch
     self.targetPitch_ = self.cameraPitch_
-    self.manualPitchTimer_ = 0.0
+    self.exploreManualPitch_ = nil
     self.flyoverActive_ = false
     self.flyoverElapsed_ = 0.0
     self.flyoverDuration_ = 4.0
     self.flyoverOnFinish_ = nil
     self.flyoverCenter_ = Vector3(0.0, 1.0, 0.0)
+    self.theaterActive_ = false
+    self.theaterPrevMode_ = "explore"
+    self.theaterTargetPos_ = Vector3.ZERO
+    self.theaterDesiredPos_ = Vector3.ZERO
+    self.theaterDesiredLook_ = Vector3.ZERO
+    self.theaterCurrentPos_ = Vector3.ZERO
+    self.theaterCurrentLook_ = Vector3.ZERO
+    self.theaterElapsed_ = 0.0
+    self.shakeIntensity_ = 0.0
+    self.shakeDuration_ = 0.0
+    self.shakeRemaining_ = 0.0
+    self.shakeClock_ = 0.0
+    self.spatulaRoot_ = nil
+    self.spatulaFlipTimer_ = 0.0
+    self.spatulaFlipDuration_ = 0.28
+    self.spatulaFeverPunch_ = false
     self.cameraOverride_ = false
     self.carryingBox_ = false
     self.moveInputX_ = 0.0
@@ -138,6 +170,25 @@ function PlayerController.Create(scene, spawnPos, spawnYaw)
     carryAnchor.position = Vector3(0.0, 1.04, 0.48)
     self.carryBoxNode_ = PropFactory.CreateCarryBox(carryAnchor)
     self.carryBoxNode_:SetDeepEnabled(false)
+
+    -- 3b. 右手程序化铁板烤冷面小铁铲（站进烹饪圈时自动显现，翻面/加料触发程序化翻转弹跳）
+    local spatulaRoot = objectNode:CreateChild("CookingSpatula")
+    spatulaRoot:AddTag(GameConfig.NO_STATIC_MERGE_TAG)
+    spatulaRoot.position = Vector3(0.32, 1.02, 0.42)
+    local handleNode = spatulaRoot:CreateChild("SpatulaHandle")
+    handleNode.position = Vector3(0.0, 0.0, 0.0)
+    local handleSm = handleNode:CreateComponent("StaticModel") --[[@as StaticModel]]
+    handleSm.model = BoxGeometry(0.036, 0.036, 0.16):ToModel()
+    handleSm.material = MaterialLibrary.Get("wood")
+    handleSm.castShadows = false
+    local bladeNode = spatulaRoot:CreateChild("SpatulaBlade")
+    bladeNode.position = Vector3(0.0, -0.008, 0.16)
+    local bladeSm = bladeNode:CreateComponent("StaticModel") --[[@as StaticModel]]
+    bladeSm.model = BoxGeometry(0.11, 0.012, 0.18):ToModel()
+    bladeSm.material = MaterialLibrary.Get("metal_brushed")
+    bladeSm.castShadows = false
+    spatulaRoot:SetDeepEnabled(false)
+    self.spatulaRoot_ = spatulaRoot
 
     -- 4. 严格四件套：RigidBody -> CollisionShape(Capsule) -> KinematicCharacterController -> CharacterComponent
     local body = objectNode:CreateComponent("RigidBody") --[[@as RigidBody]]
@@ -223,7 +274,7 @@ end
 ---@param moveZ number
 ---@param isRunning? boolean
 function PlayerControllerInstance:SetMoveInput(moveX, moveZ, isRunning)
-    if self.flyoverActive_ then
+    if self.flyoverActive_ or self.theaterActive_ then
         self:_zeroMovement()
         return
     end
@@ -246,11 +297,11 @@ function PlayerControllerInstance:SetMoveInput(moveX, moveZ, isRunning)
     end
 end
 
---- 增量旋转视角（触屏划屏 / 鼠标右键拖动）
+--- 增量旋转视角（触屏划屏 / 鼠标右键拖动；P2-02 修复：永久尊重玩家手动俯仰角，不再 2 秒强行回弹）
 ---@param deltaYaw number
 ---@param deltaPitch number
 function PlayerControllerInstance:AddCameraLook(deltaYaw, deltaPitch)
-    if self.flyoverActive_ or self.cameraOverride_ then
+    if self.flyoverActive_ or self.cameraOverride_ or self.theaterActive_ then
         return
     end
     local preset = GameConfig.CAMERA_MODES[self.cameraMode_] or GameConfig.CAMERA_MODES.explore
@@ -258,7 +309,9 @@ function PlayerControllerInstance:AddCameraLook(deltaYaw, deltaPitch)
     if deltaPitch ~= nil and math.abs(deltaPitch) > 0.01 then
         self.cameraPitch_ = Clamp(self.cameraPitch_ + deltaPitch, preset.minPitch, preset.maxPitch)
         self.targetPitch_ = self.cameraPitch_
-        self.manualPitchTimer_ = 2.0
+        if self.cameraMode_ == "explore" then
+            self.exploreManualPitch_ = self.cameraPitch_
+        end
     end
     self.character_.controls.yaw = self.cameraYaw_
     self.character_.controls.pitch = self.cameraPitch_
@@ -275,8 +328,11 @@ function PlayerControllerInstance:SetCameraMode(modeName)
     if self.cameraMode_ ~= modeName then
         self.cameraMode_ = modeName
         self.tpCamera_:SetMode(modeName)
-        self.targetPitch_ = preset.defaultPitch
-        self.manualPitchTimer_ = 0.0
+        if modeName == "explore" and self.exploreManualPitch_ ~= nil then
+            self.targetPitch_ = Clamp(self.exploreManualPitch_, preset.minPitch, preset.maxPitch)
+        else
+            self.targetPitch_ = preset.defaultPitch
+        end
     end
 end
 
@@ -512,23 +568,176 @@ function PlayerControllerInstance:SetCustomCameraShot(camPos, lookTarget, fov)
     end
 end
 
+--- 计算过肩电影剧场机位（适配上 66% 3D 透出 + 下 34% 宽银幕字幕带）
+---@param targetPos Vector3|table|nil
+function PlayerControllerInstance:_computeTheaterShot(targetPos)
+    local pPos = self.node_.position
+    local tPos
+    if targetPos ~= nil then
+        tPos = GameConfig.ToVector3(targetPos, pPos.x, 0.0, pPos.z + 2.4)
+    else
+        local yawRad = math.rad(self.node_.worldRotation:YawAngle())
+        tPos = Vector3(pPos.x + math.sin(yawRad) * 2.4, pPos.y, pPos.z + math.cos(yawRad) * 2.4)
+    end
+    self.theaterTargetPos_ = tPos
+
+    local dx = tPos.x - pPos.x
+    local dz = tPos.z - pPos.z
+    local dist = math.sqrt(dx * dx + dz * dz)
+    local fx, fz
+    if dist > 0.15 then
+        fx = dx / dist
+        fz = dz / dist
+        self:LookAtPoint(tPos.x, tPos.z)
+    else
+        local yawRad = math.rad(self.cameraYaw_)
+        fx = math.sin(yawRad)
+        fz = math.cos(yawRad)
+    end
+    -- 左手 Y-Up 右向量 = (fz, 0, -fx)
+    local rx = fz
+    local rz = -fx
+
+    -- 相机置于主角右后肩 2.65m 处，注视点略低于人物视线中心，使人物自然居中于屏幕上方 66% 黄金框
+    self.theaterDesiredPos_ = Vector3(
+        pPos.x - fx * 2.35 + rx * 1.05,
+        pPos.y + 1.72,
+        pPos.z - fz * 2.35 + rz * 1.05
+    )
+    local midX = pPos.x * 0.25 + tPos.x * 0.75
+    local midZ = pPos.z * 0.25 + tPos.z * 0.75
+    self.theaterDesiredLook_ = Vector3(midX, math.max(pPos.y, tPos.y) + 1.18, midZ)
+end
+
+--- 进入宽银幕过肩电影剧场运镜（平滑推进特写，并清零角色移动）
+---@param targetPos? Vector3|table|nil 对话对象世界坐标（缺省取主角前方 2.4m）
+---@param snap? boolean true 时立刻到位（用于跨区瞬间切镜或验收截屏）
+function PlayerControllerInstance:EnterTheaterCamera(targetPos, snap)
+    if self.flyoverActive_ then
+        return
+    end
+    if not self.theaterActive_ then
+        self.theaterPrevMode_ = self.cameraMode_
+        local camNode = self.tpCamera_:GetNode()
+        self.theaterCurrentPos_ = Vector3(camNode.position.x, camNode.position.y, camNode.position.z)
+        local p = self.node_.position
+        self.theaterCurrentLook_ = Vector3(p.x, p.y + 1.35, p.z)
+        self.theaterElapsed_ = 0.0
+    end
+    self.theaterActive_ = true
+    self.cameraOverride_ = false
+    self:_zeroMovement()
+    self:_computeTheaterShot(targetPos)
+    if snap == true then
+        self.theaterCurrentPos_ = Vector3(self.theaterDesiredPos_.x, self.theaterDesiredPos_.y, self.theaterDesiredPos_.z)
+        self.theaterCurrentLook_ = Vector3(self.theaterDesiredLook_.x, self.theaterDesiredLook_.y, self.theaterDesiredLook_.z)
+        local camNode = self.tpCamera_:GetNode()
+        camNode.position = self.theaterCurrentPos_
+        camNode:LookAt(self.theaterCurrentLook_)
+        self.tpCamera_:GetCamera().fov = 40.0
+    end
+end
+
+--- 剧场演出中途切换镜头注视目标（平滑摆镜到下一位说话角色）
+---@param targetPos Vector3|table|nil
+function PlayerControllerInstance:UpdateTheaterTarget(targetPos)
+    if not self.theaterActive_ then
+        return
+    end
+    self:_computeTheaterShot(targetPos)
+end
+
+--- 退出电影剧场运镜，平滑回归原游玩相机模式
+function PlayerControllerInstance:ExitTheaterCamera()
+    if not self.theaterActive_ then
+        return
+    end
+    self.theaterActive_ = false
+    local restoreMode = self.theaterPrevMode_ or "explore"
+    local preset = GameConfig.CAMERA_MODES[restoreMode] or GameConfig.CAMERA_MODES.explore
+    self.tpCamera_:GetCamera().fov = preset.fov
+    self:SetCameraMode(restoreMode)
+end
+
+---@return boolean
+function PlayerControllerInstance:IsTheaterCameraActive()
+    return self.theaterActive_ == true
+end
+
+--- 触发阻尼镜头微震（完美翻面/连击/火漆盖章/烟火 Fever）
+---@param intensity number 震幅（推荐 0.05..0.16）
+---@param duration? number 持续秒数（推荐 0.10..0.28）
+function PlayerControllerInstance:TriggerScreenShake(intensity, duration)
+    local mag = math.max(0.0, math.min(0.28, tonumber(intensity) or 0.06))
+    local dur = math.max(0.04, math.min(0.45, tonumber(duration) or 0.14))
+    if mag >= self.shakeIntensity_ or self.shakeRemaining_ <= 0.0 then
+        self.shakeIntensity_ = mag
+        self.shakeDuration_ = dur
+        self.shakeRemaining_ = dur
+    end
+end
+
+--- 开关主角右手程序化烤冷面铁铲可见性
+---@param visible boolean
+function PlayerControllerInstance:SetSpatulaVisible(visible)
+    if self.spatulaRoot_ ~= nil then
+        self.spatulaRoot_:SetDeepEnabled(visible == true)
+    end
+end
+
+--- 触发主角翻面/加料/刷酱时的铁铲翻转程序化弹跳插值
+---@param isFever? boolean
+function PlayerControllerInstance:TriggerSpatulaFlip(isFever)
+    if self.spatulaRoot_ ~= nil and not self.spatulaRoot_.enabled then
+        self.spatulaRoot_:SetDeepEnabled(true)
+    end
+    self.spatulaFlipDuration_ = isFever and 0.22 or 0.28
+    self.spatulaFlipTimer_ = self.spatulaFlipDuration_
+    self.spatulaFeverPunch_ = (isFever == true)
+end
+
 --- 解除自定义静态机位，回归 ThirdPersonCamera 跟随
 function PlayerControllerInstance:ClearCustomCameraShot()
     self.cameraOverride_ = false
+    self.theaterActive_ = false
 end
 
 --- 逻辑帧更新（Update 中调用）
 ---@param dt number
 function PlayerControllerInstance:Update(dt)
-    if self.flyoverActive_ then
+    if self.flyoverActive_ or self.theaterActive_ then
         self:_zeroMovement()
     end
 
-    if self.manualPitchTimer_ > 0.0 then
-        self.manualPitchTimer_ = math.max(0.0, self.manualPitchTimer_ - dt)
-    else
-        local lerpT = math.min(1.0, dt * 5.0)
+    local lerpT = math.min(1.0, dt * 6.0)
+    if math.abs(self.targetPitch_ - self.cameraPitch_) > 0.01 then
         self.cameraPitch_ = self.cameraPitch_ + (self.targetPitch_ - self.cameraPitch_) * lerpT
+    end
+
+    -- 推进铁铲翻转与微幅身体弹跳动画
+    if self.spatulaFlipTimer_ > 0.0 then
+        self.spatulaFlipTimer_ = math.max(0.0, self.spatulaFlipTimer_ - dt)
+        local p = 1.0 - (self.spatulaFlipTimer_ / math.max(0.01, self.spatulaFlipDuration_))
+        local arc = math.sin(p * math.pi)
+        if self.spatulaRoot_ ~= nil then
+            local lift = arc * (self.spatulaFeverPunch_ and 0.22 or 0.14)
+            local pitchAngle = -arc * (self.spatulaFeverPunch_ and 88.0 or 62.0)
+            local rollAngle = math.sin(p * math.pi * 2.0) * 28.0
+            self.spatulaRoot_.position = Vector3(0.32, 1.02 + lift, 0.42 + arc * 0.10)
+            self.spatulaRoot_.rotation = Quaternion(pitchAngle, 0.0, rollAngle)
+        end
+        if self.modelNode_ ~= nil then
+            local hop = arc * (self.spatulaFeverPunch_ and 0.08 or 0.04)
+            self.modelNode_.position = Vector3(0.0, hop, 0.0)
+        end
+    else
+        if self.spatulaRoot_ ~= nil then
+            self.spatulaRoot_.position = Vector3(0.32, 1.02, 0.42)
+            self.spatulaRoot_.rotation = Quaternion.IDENTITY
+        end
+        if self.modelNode_ ~= nil and self.modelNode_.position.y > 0.001 then
+            self.modelNode_.position = Vector3.ZERO
+        end
     end
 
     self.character_.controls.yaw = self.cameraYaw_
@@ -608,7 +817,44 @@ function PlayerControllerInstance:PostUpdate(dt)
         return
     end
 
+    if self.theaterActive_ then
+        self:_zeroMovement()
+        self.theaterElapsed_ = self.theaterElapsed_ + dt
+        local smooth = math.min(1.0, dt * 6.5)
+        self.theaterCurrentPos_ = self.theaterCurrentPos_:Lerp(self.theaterDesiredPos_, smooth)
+        self.theaterCurrentLook_ = self.theaterCurrentLook_:Lerp(self.theaterDesiredLook_, smooth)
+        -- 极轻手持呼吸感，提升宽银幕实景剧场电影质感
+        local swayX = math.sin(self.theaterElapsed_ * 1.15) * 0.032
+        local swayY = math.cos(self.theaterElapsed_ * 0.85) * 0.018
+        local camNode = self.tpCamera_:GetNode()
+        camNode.position = Vector3(
+            self.theaterCurrentPos_.x + swayX,
+            self.theaterCurrentPos_.y + swayY,
+            self.theaterCurrentPos_.z
+        )
+        camNode:LookAt(self.theaterCurrentLook_)
+        local cam = self.tpCamera_:GetCamera()
+        cam.fov = cam.fov + (40.0 - cam.fov) * smooth
+        return
+    end
+
     self.tpCamera_:Update(dt, self.node_, self.cameraYaw_, self.cameraPitch_)
+
+    -- 阻尼微震叠乘在 ThirdPersonCamera 之后，绝不与碰撞回拉冲突
+    if self.shakeRemaining_ > 0.0 then
+        self.shakeClock_ = self.shakeClock_ + dt
+        self.shakeRemaining_ = math.max(0.0, self.shakeRemaining_ - dt)
+        local ratio = self.shakeRemaining_ / math.max(0.001, self.shakeDuration_)
+        local amp = self.shakeIntensity_ * ratio * ratio
+        local t = self.shakeClock_ * 52.0
+        local camNode = self.tpCamera_:GetNode()
+        local cp = camNode.position
+        camNode.position = Vector3(
+            cp.x + math.sin(t) * amp,
+            cp.y + math.cos(t * 1.43) * amp * 0.72,
+            cp.z + math.sin(t * 0.89) * amp * 0.35
+        )
+    end
 end
 
 ---@return Vector3

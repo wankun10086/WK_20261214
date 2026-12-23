@@ -12,6 +12,7 @@
 -- ============================================================================
 
 local UI = require("urhox-libs/UI")
+local ModalStack = require("ui.ModalStack")
 require("urhox-libs.UI.VirtualControls")
 
 ---@class InputBridgeCallbacks
@@ -26,6 +27,7 @@ require("urhox-libs.UI.VirtualControls")
 ---@class InputBridge
 ---@field initialized_ boolean
 ---@field modalOpen_ boolean
+---@field modalLocks_ table<string, boolean>
 ---@field joystick_ VirtualJoystick|nil
 ---@field touchLook_ table|nil
 ---@field callbacks_ InputBridgeCallbacks
@@ -65,6 +67,7 @@ end
 function InputBridge:Init(callbacks)
     self.initialized_ = false
     self.modalOpen_ = false
+    self.modalLocks_ = {}
     self.joystick_ = nil
     self.touchLook_ = nil
     self.callbacks_ = callbacks or {}
@@ -76,6 +79,7 @@ function InputBridge:Init(callbacks)
     self.lastTouchScreenX_ = nil
     self.lastTouchScreenY_ = nil
     self.uiIgnoredTouches_ = {}
+    ModalStack.GetDefault():Bind({ inputBridge = self })
 end
 
 --- 初始化 VirtualControls（必须在 Start 中调用，严禁在 NanoVGRender 中调用）
@@ -210,19 +214,21 @@ function InputBridge:SetCallbacks(callbacks)
     self.callbacks_ = callbacks or {}
 end
 
---- 打开/关闭任何弹窗、建档浮层、抽屉时必调！
---- 成对调用 VirtualControls.SetVisible + SetEnabled，杜绝层级 999999 吞 UI 999990 点击
----@param isOpen boolean
-function InputBridge:SetModalOpen(isOpen)
-    local open = isOpen == true
-    self.modalOpen_ = open
+--- 内部同步引用计数模态锁到 VirtualControls（防多套弹窗抢锁导致 999999 摇杆穿透）
+---@private
+function InputBridge:SyncModalLock_()
+    local locked = next(self.modalLocks_) ~= nil
+    if locked == self.modalOpen_ then
+        return
+    end
+    self.modalOpen_ = locked
     self.dragActive_ = false
     self.leftDownPos_ = nil
     self.lastTouchScreenX_ = nil
     self.lastTouchScreenY_ = nil
     self.uiIgnoredTouches_ = {}
     if self.initialized_ then
-        if open then
+        if locked then
             VirtualControls.SetVisible(false)
             VirtualControls.SetEnabled(false)
         else
@@ -231,13 +237,50 @@ function InputBridge:SetModalOpen(isOpen)
         end
     end
     if type(self.callbacks_.onModalOpenChanged) == "function" then
-        self.callbacks_.onModalOpenChanged(open)
+        self.callbacks_.onModalOpenChanged(locked)
+    end
+end
+
+--- 按 ownerId 申请引用计数模态锁（P0-01 根治多弹窗互盖解锁穿透）
+---@param ownerId? string
+function InputBridge:AcquireModalLock(ownerId)
+    local key = tostring(ownerId or "legacy")
+    self.modalLocks_[key] = true
+    self:SyncModalLock_()
+end
+
+--- 按 ownerId 释放引用计数模态锁；仅在全部持有者释放后才恢复 VirtualControls
+---@param ownerId? string
+function InputBridge:ReleaseModalLock(ownerId)
+    local key = tostring(ownerId or "legacy")
+    self.modalLocks_[key] = nil
+    self:SyncModalLock_()
+end
+
+--- 清空全部模态锁（用于硬重开/读档复位）
+function InputBridge:ClearModalLocks()
+    self.modalLocks_ = {}
+    self:SyncModalLock_()
+end
+
+---@return boolean
+function InputBridge:IsModalLocked()
+    return self.modalOpen_ == true
+end
+
+--- 兼容旧接口：映射至 "legacy" 持有者，保留既有调用方零回归
+---@param isOpen boolean
+function InputBridge:SetModalOpen(isOpen)
+    if isOpen == true then
+        self:AcquireModalLock("legacy")
+    else
+        self:ReleaseModalLock("legacy")
     end
 end
 
 ---@return boolean
 function InputBridge:IsModalOpen()
-    return self.modalOpen_
+    return self.modalOpen_ == true
 end
 
 --- 读取虚拟摇杆 3D 平面移动方向（x, z），自动含死区与 WASD 映射

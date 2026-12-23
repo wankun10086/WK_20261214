@@ -1,10 +1,10 @@
----@class MetaProgressService
 --- L4 记忆碎片商店、结局与称号图鉴、历局对比与二周目继承服务
 --- 纯 Lua 5.4，零 3D/UI 引擎依赖
 local GameState = require("core.GameState")
 local SaveManager = require("core.SaveManager")
 local AchievementBridge = require("core.AchievementBridge")
 
+---@class MetaProgressService
 local MetaProgressService = {}
 
 local DAILY_SEED_FLAVORS = {
@@ -247,6 +247,109 @@ function MetaProgressService.GetDailySeed()
         desc = flavor.desc,
         modifiers = flavor.modifiers,
     }
+end
+
+--- P0-04：统一将每日挑战词条真正落盘到新局状态（彻底消除 main.lua 与 DAILY_SEED_FLAVORS 键名失配）
+---@param state table
+---@param dailySeed table|nil
+---@return boolean applied, string[] appliedKeys
+function MetaProgressService.ApplyDailySeed(state, dailySeed)
+    local appliedKeys = {}
+    if type(state) ~= "table" or type(dailySeed) ~= "table" then
+        return false, appliedKeys
+    end
+    if state.daily_seed_applied == true then
+        return false, appliedKeys
+    end
+
+    local mods = type(dailySeed.modifiers) == "table" and dailySeed.modifiers or {}
+    local eff = {}
+    local skillsEff = {}
+    local hasSkill = false
+
+    local cashDelta = mods.cash ~= nil and mods.cash or mods.cash_delta
+    if type(cashDelta) == "number" and cashDelta ~= 0 then
+        eff.cash = cashDelta
+        table.insert(appliedKeys, "cash")
+    end
+
+    local bpDelta = mods.blueprint ~= nil and mods.blueprint or mods.blueprint_delta
+    if type(bpDelta) == "number" and bpDelta ~= 0 then
+        eff.blueprint = math.floor(bpDelta)
+        table.insert(appliedKeys, "blueprint")
+    end
+
+    local repDelta = mods.reputation ~= nil and mods.reputation or (mods.reputation_delta ~= nil and mods.reputation_delta or mods.rep)
+    if type(repDelta) == "number" and repDelta ~= 0 then
+        eff.reputation = repDelta
+        table.insert(appliedKeys, "reputation")
+    end
+
+    if type(mods.regulars) == "number" and mods.regulars ~= 0 then
+        eff.regulars = mods.regulars
+        table.insert(appliedKeys, "regulars")
+    end
+    if type(mods.mood) == "number" and mods.mood ~= 0 then
+        eff.mood = mods.mood
+        table.insert(appliedKeys, "mood")
+    end
+    if type(mods.health) == "number" and mods.health ~= 0 then
+        eff.health = mods.health
+        table.insert(appliedKeys, "health")
+    end
+    if type(mods.network) == "number" and mods.network ~= 0 then
+        eff.network = mods.network
+        table.insert(appliedKeys, "network")
+    end
+    if type(mods.parents_rel) == "number" and mods.parents_rel ~= 0 then
+        eff.parents_rel = mods.parents_rel
+        table.insert(appliedKeys, "parents_rel")
+    end
+
+    local skillMapping = {
+        knowledge = "knowledge",
+        tech = "tech",
+        eloquence = "eloquence",
+        business = "business",
+        creativity = "creativity",
+        courage = "courage",
+        stamina_skill = "stamina",
+    }
+    for srcKey, targetSkill in pairs(skillMapping) do
+        if type(mods[srcKey]) == "number" and mods[srcKey] ~= 0 then
+            skillsEff[targetSkill] = mods[srcKey]
+            hasSkill = true
+            table.insert(appliedKeys, srcKey)
+        end
+    end
+    if hasSkill then
+        eff.skills = skillsEff
+    end
+
+    if next(eff) ~= nil then
+        GameState.ApplyEffects(state, eff)
+    end
+
+    if type(mods.online_order_mult_add) == "number" and mods.online_order_mult_add ~= 0 and type(state.stall) == "table" then
+        state.stall.online_order_mult = GameState.Clamp(
+            GameState.SafeNum(state.stall.online_order_mult, 1.0) + mods.online_order_mult_add,
+            0.50,
+            3.00
+        )
+        table.insert(appliedKeys, "online_order_mult_add")
+    end
+
+    if type(dailySeed.seed) == "number" and dailySeed.seed > 0 then
+        state.rng_state = math.floor(dailySeed.seed)
+    end
+    state.daily_seed = dailySeed.date_key or dailySeed.seed
+    state.daily_seed_title = tostring(dailySeed.title or "每日挑战")
+    state.daily_seed_applied = true
+
+    if #appliedKeys > 0 then
+        GameState.AddTimeline(state, string.format("每日挑战【%s】词条已激活（%d 项加成生效）！", state.daily_seed_title, #appliedKeys), "start")
+    end
+    return #appliedKeys > 0, appliedKeys
 end
 
 --- L5：拉取云端最佳摘要（离线或无 clientCloud 时返回本地最佳记录兜底）

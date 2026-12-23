@@ -3,11 +3,80 @@
 --- 纯 Lua 5.4，零 3D/UI 引擎依赖
 local GameState = require("core.GameState")
 local QuestsData = require("data.quests_m0_3d")
+local MemoryService = require("core.MemoryService")
 
 ---@class QuestManager
 local QuestManager = {}
 
 QuestManager.DYNAMIC_COOLDOWN_DAYS = 2
+
+local TRACK_OPENING_QUEST_IDS = {
+    era_cash_physical = "MQ08_01",
+    era_mobile_boom = "MQ_01",
+    era_traffic_resilience = "MQ20_01",
+    era_ai_opc = "MQ24_01",
+}
+
+local TRACK_OPENING_SUMMARIES = {
+    era_cash_physical = {
+        track_id = "era_cash_physical",
+        opening_quest_id = "MQ08_01",
+        opening_title = "2008 实业与草根电商",
+        opening_desc = "纯现金实业起盘，深耕西区老街铺面博弈与东区早期网店发货。",
+        first_step_hint = "开局直找老周领实体行情手抄本，西区老城立即开放。",
+    },
+    era_mobile_boom = {
+        track_id = "era_mobile_boom",
+        opening_quest_id = "MQ_01",
+        opening_title = "2015 夜市扫码与双创浪潮",
+        opening_desc = "经典烤冷面推车起家，直面暴雨急单、极光咖啡馆 BP 与孵化楼 101。",
+        first_step_hint = "踏出红砖南门找老周借二手铁板推车，收下第一声扫码叮咚。",
+    },
+    era_traffic_resilience = {
+        track_id = "era_traffic_resilience",
+        opening_quest_id = "MQ20_01",
+        opening_title = "2020 云毕业与韧性保供",
+        opening_desc = "补拍云毕业照，靠团购接龙群、西区保供冷链谈判与短视频逆势突围。",
+        first_step_hint = "先找苏念在拱门补拍云毕业照，再打开[消息]拉起团购接龙群。",
+    },
+    era_ai_opc = {
+        track_id = "era_ai_opc",
+        opening_quest_id = "MQ24_01",
+        opening_title = "2024 AI 超级个体 OPC",
+        opening_desc = "跳过摆摊直入极光咖啡馆与算力谈判，点亮一人公司并出海路演。",
+        first_step_hint = "开局直奔极光咖啡馆找周子杰立项 AI，东区出海港与北区算力同步开放。",
+    },
+}
+
+--- 获取当前状态所属第 1 章主线轨道 ID
+---@param state table|integer|string|nil
+---@return string trackId
+function QuestManager.GetStoryTrack(state)
+    return GameState.ResolveStoryTrack(state)
+end
+
+--- 按 story_track 返回第 1 章开篇第一步主线任务 ID（2015 默认仍返回 MQ_01）
+---@param state table|integer|string|nil
+---@return string questId
+function QuestManager.GetOpeningQuestId(state)
+    local track = QuestManager.GetStoryTrack(state)
+    return TRACK_OPENING_QUEST_IDS[track] or "MQ_01"
+end
+
+--- 获取指定年份或轨道的第 1 章专属开篇剧情摘要（供开局年份预览卡展示）
+---@param yearOrTrack integer|string|table|nil
+---@return { track_id: string, opening_quest_id: string, opening_title: string, opening_desc: string, first_step_hint: string }
+function QuestManager.GetTrackOpeningSummary(yearOrTrack)
+    local track = GameState.ResolveStoryTrack(yearOrTrack)
+    local src = TRACK_OPENING_SUMMARIES[track] or TRACK_OPENING_SUMMARIES.era_mobile_boom
+    return {
+        track_id = src.track_id,
+        opening_quest_id = src.opening_quest_id,
+        opening_title = src.opening_title,
+        opening_desc = src.opening_desc,
+        first_step_hint = src.first_step_hint,
+    }
+end
 
 local cachedEconomy = nil
 local economyChecked = false
@@ -135,10 +204,102 @@ function QuestManager.IsActive(state, questId)
     return QuestManager.GetState(state, questId) == "ACTIVE"
 end
 
+--- P0-07：跨四轨统一谓词——是否已完成首夜核心考验（替代散落全工程的硬编码 MQ_06）
+---@param state table|nil
+---@return boolean
+function QuestManager.HasCompletedFirstNight(state)
+    if type(state) ~= "table" then
+        return false
+    end
+    local qStore = type(state.quests) == "table" and state.quests or nil
+    if qStore == nil then
+        return false
+    end
+    if qStore.first_night_settled == true then
+        return true
+    end
+    local stMap = type(qStore.states) == "table" and qStore.states or {}
+    if stMap["MQ_06"] == "COMPLETED"
+        or stMap["MQ08_04"] == "COMPLETED"
+        or stMap["MQ08_06"] == "COMPLETED"
+        or stMap["MQ20_05"] == "COMPLETED"
+        or stMap["MQ20_06"] == "COMPLETED"
+        or stMap["MQ24_01"] == "COMPLETED" then
+        return true
+    end
+    local laterIds = {
+        "MQ_07", "MQ_08", "MQ_09", "MQ_10", "MQ_02_01",
+        "MQ_02_02", "MQ_02_03", "MQ_03_01", "MQ_03_02", "MQ_04_01", "MQ_04_02", "MQ_05_01", "MQ_05_02",
+        "MQ08_05", "MQ08_07", "MQ08_08", "MQ08_09",
+        "MQ20_07", "MQ20_08", "MQ20_09",
+        "MQ24_02", "MQ24_03", "MQ24_04", "MQ24_05", "MQ24_06", "MQ24_07", "MQ24_08",
+        "MQ_ERA_2011", "MQ_ERA_2015", "MQ_ERA_2027",
+    }
+    for i = 1, #laterIds do
+        local qst = stMap[laterIds[i]]
+        if qst == "ACTIVE" or qst == "COMPLETED" then
+            return true
+        end
+    end
+    local curY = math.floor(GameState.SafeNum(state.year, GameState.START_YEAR))
+    local startY = math.floor(GameState.SafeNum(state.start_year, GameState.START_YEAR))
+    return curY > startY
+end
+
+--- P0-07：跨四轨统一谓词——是否处于首夜高潮危机任务进行中（禁日结/禁插播动态委托）
+---@param state table|nil
+---@return boolean
+function QuestManager.IsInFirstNightCrisis(state)
+    if type(state) ~= "table" or type(state.quests) ~= "table" or type(state.quests.states) ~= "table" then
+        return false
+    end
+    local stMap = state.quests.states
+    return stMap["MQ_06"] == "ACTIVE"
+        or stMap["MQ08_04"] == "ACTIVE"
+        or stMap["MQ20_05"] == "ACTIVE"
+end
+
+--- P0-07：跨四轨统一谓词——是否已跨越首个时代里程碑（替代硬编码 MQ_10）
+---@param state table|nil
+---@return boolean
+function QuestManager.HasCrossedFirstEra(state)
+    if type(state) ~= "table" then
+        return false
+    end
+    local stMap = (type(state.quests) == "table" and type(state.quests.states) == "table") and state.quests.states or {}
+    if stMap["MQ_10"] == "COMPLETED"
+        or stMap["MQ08_09"] == "COMPLETED"
+        or stMap["MQ20_09"] == "COMPLETED"
+        or stMap["MQ24_08"] == "COMPLETED" then
+        return true
+    end
+    if type(state.stats) == "table" and GameState.SafeNum(state.stats.era_transitions, 0) >= 1 then
+        return true
+    end
+    local curY = math.floor(GameState.SafeNum(state.year, GameState.START_YEAR))
+    local startY = math.floor(GameState.SafeNum(state.start_year, GameState.START_YEAR))
+    return curY > startY
+end
+
+--- P0-07：跨四轨统一谓词——当前是否正处于跨年纪念碑推进任务中（保护跨年节奏）
+---@param state table|nil
+---@return boolean
+function QuestManager.IsInEraTransitionQuest(state)
+    if type(state) ~= "table" or type(state.quests) ~= "table" or type(state.quests.states) ~= "table" then
+        return false
+    end
+    local stMap = state.quests.states
+    return stMap["MQ_10"] == "ACTIVE"
+        or stMap["MQ08_09"] == "ACTIVE"
+        or stMap["MQ20_09"] == "ACTIVE"
+        or stMap["MQ24_08"] == "ACTIVE"
+end
+
 ---@param state table
 ---@param def table
+---@param opts? { allow_available?: boolean }
 ---@return boolean
-local function prerequisitesMet(state, def)
+local function prerequisitesMet(state, def, opts)
     if type(def) ~= "table" then
         return false
     end
@@ -190,6 +351,10 @@ local function prerequisitesMet(state, def)
                 end
             end
         end
+    end
+
+    if opts and opts.allow_available == true then
+        return true
     end
 
     if type(def.prerequisites) ~= "table" or #def.prerequisites == 0 then
@@ -347,10 +512,11 @@ function QuestManager.StartQuest(state, questId)
     return startQuestInternal(state, questId, true)
 end
 
---- 初始化新局全部任务状态（激活 MQ_01 与玩家选定的当年遗憾）
+--- 初始化新局全部任务状态（按 story_track 仅激活对应开篇主线第一步，2015 默认仍激活 MQ_01）
 ---@param state table
 ---@return table|nil initialTrackedQuest
 function QuestManager.Init(state)
+    local storyTrack = GameState.EnsureStoryTrack(state)
     local qStore = state.quests
     qStore.states = {}
     qStore.progress = {}
@@ -362,6 +528,10 @@ function QuestManager.Init(state)
     qStore.dynamic_completions = {}
     qStore.completed_count = 0
     qStore.chapter = 1
+
+    if storyTrack == "era_ai_opc" then
+        qStore.flags.ai_track_office_grant = true
+    end
 
     for i = 1, #QuestsData.all_quests do
         local def = QuestsData.all_quests[i]
@@ -375,9 +545,13 @@ function QuestManager.Init(state)
         QuestManager.StartQuest(state, regretId)
     end
 
-    -- 激活第一章第一步 MQ_01 并设为默认追踪
-    QuestManager.StartQuest(state, "MQ_01")
-    qStore.tracked_id = "MQ_01"
+    -- 按故事轨道激活对应第 1 章开篇第一步（2015 默认 MQ_01）
+    local openingId = QuestManager.GetOpeningQuestId(state)
+    if not QuestManager.GetDef(openingId) then
+        openingId = "MQ_01"
+    end
+    QuestManager.StartQuest(state, openingId)
+    qStore.tracked_id = openingId
 
     -- M8：初始化第 1 天 3 条每日日常任务（不影响主线追踪）
     state.daily_quests_day = 0
@@ -416,6 +590,8 @@ function QuestManager.GetProgress(state, questId)
     local activeSubIndex = nil
     local activeSubPos = nil
     local activeSubHint = nil
+    local activeSubObjType = nil
+    local activeSubTargetId = nil
 
     if type(def.sub_objectives) == "table" and #def.sub_objectives > 0 then
         subViews = {}
@@ -433,12 +609,15 @@ function QuestManager.GetProgress(state, questId)
                 activeSubIndex = i
                 activeSubPos = toPosTable(sub.target_pos)
                 activeSubHint = sub.label
+                activeSubObjType = sub.objective_type
+                activeSubTargetId = sub.target_id
             end
             table.insert(subViews, {
                 index = i,
                 id = sub.id,
                 objective_type = sub.objective_type,
                 target_id = sub.target_id,
+                alt_target_ids = sub.alt_target_ids,
                 target_pos = toPosTable(sub.target_pos),
                 current = math.min(sCur, sTarget),
                 target = sTarget,
@@ -455,6 +634,7 @@ function QuestManager.GetProgress(state, questId)
 
     return {
         quest_id = def.quest_id,
+        track = def.track,
         type = def.type,
         is_mainline = def.is_mainline == true,
         chapter = def.chapter,
@@ -463,7 +643,9 @@ function QuestManager.GetProgress(state, questId)
         short_hint = activeSubHint or def.short_hint,
         full_hint = def.short_hint,
         objective_type = def.objective_type,
+        active_objective_type = activeSubObjType or def.objective_type,
         target_id = def.target_id,
+        active_target_id = activeSubTargetId or def.target_id,
         target_pos = targetPos,
         current = math.min(cur, target),
         target = target,
@@ -476,6 +658,23 @@ function QuestManager.GetProgress(state, questId)
         state = qState,
         unlock_3d_prop = def.unlock_3d_prop,
     }
+end
+
+--- 获取当前活跃的主线任务进度视图（支持全部 4 条第 1 章轨道及后续年代主线）
+---@param state table
+---@return table|nil
+function QuestManager.GetActiveMainQuest(state)
+    if type(state) ~= "table" or type(state.quests) ~= "table" or type(state.quests.states) ~= "table" then
+        return nil
+    end
+    local statesMap = state.quests.states
+    for i = 1, #QuestsData.main_quests do
+        local qid = QuestsData.main_quests[i].quest_id
+        if statesMap[qid] == "ACTIVE" then
+            return QuestManager.GetProgress(state, qid)
+        end
+    end
+    return nil
 end
 
 --- 获取当前追踪任务（自动回落至当前活跃主线）
@@ -492,6 +691,43 @@ function QuestManager.GetTrackedQuest(state)
         return nil
     end
     return QuestManager.GetProgress(state, tid)
+end
+
+--- 获取当前追踪目标详情（自动定位未完成子目标的 objective_type / target_id / target_pos 与外扩区归属）
+---@param state table
+---@return table|nil
+function QuestManager.GetTrackedTarget(state)
+    local tracked = QuestManager.GetTrackedQuest(state)
+    if not tracked then
+        return nil
+    end
+    local pos = tracked.target_pos
+    local isOuter = false
+    local district = nil
+    if type(pos) == "table" then
+        local px = GameState.SafeNum(pos.x, 0.0)
+        local pz = GameState.SafeNum(pos.z, 0.0)
+        if px < -29.0 then
+            isOuter = true
+            district = "west"
+        elseif px > 29.0 then
+            isOuter = true
+            district = "east"
+        elseif pz > 29.0 then
+            isOuter = true
+            district = "north"
+        end
+    end
+    return {
+        quest_id = tracked.quest_id,
+        title = tracked.title,
+        short_hint = tracked.short_hint,
+        objective_type = tracked.active_objective_type or tracked.objective_type,
+        target_id = tracked.active_target_id or tracked.target_id,
+        target_pos = pos,
+        is_outer = isOuter,
+        district = district,
+    }
 end
 
 --- 获取当前追踪目标的 3D 坐标 { x, y, z }（自动定位到当前未完成的复合子目标！）
@@ -554,7 +790,7 @@ function QuestManager.GetQuestsByNpc(state, npcId)
                 for idx = 1, #def.sub_objectives do
                     local sub = def.sub_objectives[idx]
                     local sCur = math.floor(GameState.SafeNum(subProg[idx], 0))
-                    if sCur < (sub.target_count or 1) and (sub.target_id == npcId or (npcId == "zhou_zijie" and sub.target_id == "office_bug_zhou")) then
+                    if sCur < (sub.target_count or 1) and ((sub.target_id ~= "*" and matchesTarget(sub, npcId)) or (npcId == "zhou_zijie" and sub.target_id == "office_bug_zhou")) then
                         related = true
                         priorityMarker = ((def.time_limit or 0) > 0 or sub.target_id == "office_bug_zhou") and "urgent" or "main_avail"
                         break
@@ -681,11 +917,26 @@ local function evalSyncCondition(state, cond)
         return type(b.office_slots) == "table" and b.office_slots[slotIdx] == true
     elseif ct == "pivoted_to_opc" then
         return su.pivoted_to_opc == true
+    elseif ct == "rain_awning_up" then
+        return b.rain_awning_up == true
+    elseif ct == "narrative_completed" then
+        local hist = state.narrative_history
+        if type(hist) ~= "table" or type(cond.narrative_id) ~= "string" then
+            return false
+        end
+        local rec = hist[cond.narrative_id]
+        if rec == nil then
+            return false
+        end
+        if type(cond.exclude_choice) == "string" and type(rec) == "table" and rec.choice_id == cond.exclude_choice then
+            return false
+        end
+        return true
     elseif ct == "has_flag" then
         if cond.value ~= nil then
-            return state.events ~= nil and state.events.flags ~= nil and state.events.flags[cond.key] == cond.value
+            return MemoryService.GetValue(state, cond.key) == cond.value
         end
-        return GameState.HasFlag(state, cond.key)
+        return MemoryService.Has(state, cond.key)
     elseif ct == "quest_completed" then
         return type(qStore.states) == "table" and qStore.states[cond.quest_id] == "COMPLETED"
     elseif ct == "was_bankrupt_debt_cleared" then
@@ -821,9 +1072,32 @@ local function completeQuest(state, def, opts)
         end
     elseif qid == "SQ_04" then
         GameState.SetFlag(state, "hired_xiaoman", true)
+        GameState.AdjustNpcTrust(state, "chen_xiaoman", 10.0)
         if state.startup then
             state.startup.team_size = math.max(math.floor(GameState.SafeNum(state.startup.team_size, 1)), 3)
         end
+    end
+    -- 关键剧情任务自动沉淀蝴蝶效应记忆锚点，保证 3/5/10 年后产生回响
+    if qid == "MQ_06" then
+        -- Sprint 2A：取消正常游玩强行自动写 MEM_2015_LINMO_EGG 的伪感动，改为玩家铁板实操触发 StallService.RecordSilentCookingDeed("linmo_free_egg")；仅 Bot/速通测试模式保留兼容兜底
+        local isBotFast = (rawget(_G, "V") ~= nil)
+            or (rawget(_G, "__BOT_ACTIVE") == true)
+            or (rawget(_G, "__BOT_RUNNING") == true)
+            or (state.fastStoryMode == true)
+        if isBotFast then
+            MemoryService.Record(state, "MEM_2015_LINMO_EGG", { year = state.year })
+        end
+    elseif qid == "MQ_08" or qid == "MQ24_01" then
+        MemoryService.Record(state, "MEM_2015_NAPKIN_BP", { year = state.year })
+    elseif qid == "SQ_03" or qid == "MQ20_01" then
+        MemoryService.Record(state, "MEM_2015_SUNIAN_ARCH", { year = state.year })
+    elseif qid == "MQ_03_01" then
+        MemoryService.Record(state, "MEM_2020_FAIR_SUPPLY", { year = state.year })
+    elseif qid == "MQ24_06" then
+        MemoryService.Record(state, "MEM_2023_LU_PARTNER", { year = state.year })
+    end
+    if type(def.memory_flag) == "string" and def.memory_flag ~= "" then
+        MemoryService.Record(state, def.memory_flag, { year = state.year })
     end
     if def.type == "regret" and state.profile.regret and state.profile.regret.id == qid then
         state.profile.regret.fulfilled = true
@@ -848,16 +1122,26 @@ local function completeQuest(state, def, opts)
     -- 自动解锁并推进后续任务
     local unlockedNext = {}
     if type(def.next_quests) == "table" then
+        local curYear = math.floor(GameState.SafeNum(state and state.year, 2015))
         for i = 1, #def.next_quests do
             local nextId = def.next_quests[i]
             local nextDef = QuestManager.GetDef(nextId)
-            if nextDef and qStore.states[nextId] == "LOCKED" and prerequisitesMet(state, nextDef) then
-                if nextDef.is_mainline == true or nextDef.type == "main" or nextDef.type == "upgrade" then
-                    startQuestInternal(state, nextId, not opts.from_sync)
-                    table.insert(unlockedNext, nextId)
-                elseif nextDef.type == "side" then
-                    qStore.states[nextId] = "AVAILABLE"
-                    table.insert(unlockedNext, nextId)
+            if nextDef and qStore.states[nextId] == "LOCKED" then
+                local canUnlock = prerequisitesMet(state, nextDef)
+                if not canUnlock and def.bypass_next_prereq == true then
+                    local reqMinYear = nextDef.min_year or nextDef.era_year
+                    if reqMinYear == nil or curYear >= math.floor(GameState.SafeNum(reqMinYear, 2008)) then
+                        canUnlock = true
+                    end
+                end
+                if canUnlock then
+                    if nextDef.is_mainline == true or nextDef.type == "main" or nextDef.type == "upgrade" then
+                        startQuestInternal(state, nextId, not opts.from_sync)
+                        table.insert(unlockedNext, nextId)
+                    elseif nextDef.type == "side" then
+                        qStore.states[nextId] = "AVAILABLE"
+                        table.insert(unlockedNext, nextId)
+                    end
                 end
             end
         end
@@ -1024,10 +1308,10 @@ function QuestManager.Notify(state, eventType, targetId, amount)
     local acceptedSet = {}
     if eventType == "talk" then
         for i = 1, #QuestsData.side_quests do
-            local sdef = QuestsData.side_quests[i]
+            local sdef = QuestsData.side_quests[i] --[[@as table]]
             local curSt = qStore.states[sdef.quest_id]
             if sdef.giver_npc == targetId then
-                if curSt == "AVAILABLE" and prerequisitesMet(state, sdef) then
+                if curSt == "AVAILABLE" and prerequisitesMet(state, sdef, { allow_available = true }) then
                     QuestManager.StartQuest(state, sdef.quest_id)
                     table.insert(out.accepted_sides, sdef.quest_id)
                     acceptedSet[sdef.quest_id] = true
@@ -1305,10 +1589,12 @@ function QuestManager.ResetDailyQuests(state, day)
     local chosenIds = {}
     for i = 1, pickCount do
         local def = eligible[i]
-        local qid = def.quest_id
-        qStore.states[qid] = "ACTIVE"
-        qStore.progress[qid] = 0
-        table.insert(chosenIds, qid)
+        if def ~= nil then
+            local qid = def.quest_id
+            qStore.states[qid] = "ACTIVE"
+            qStore.progress[qid] = 0
+            table.insert(chosenIds, qid)
+        end
     end
 
     state.daily_quests_day = curDay
@@ -1424,17 +1710,18 @@ function QuestManager.GetNpcRelationQuests(state)
     local sides = QuestsData.side_quests or {}
 
     for i = 1, #sides do
-        local def = sides[i]
-        if def.is_relation_quest == true or def.min_npc_relation ~= nil then
+        local def = sides[i] --[[@as table]]
+        local minNpcRel = def.min_npc_relation --[[@as table|nil]]
+        if def.is_relation_quest == true or minNpcRel ~= nil then
             local npcId = def.giver_npc or ""
             local reqRel = 50
-            if type(def.min_npc_relation) == "table" then
-                if def.min_npc_relation.npc_id ~= nil then
-                    npcId = def.min_npc_relation.npc_id
-                    reqRel = math.floor(GameState.SafeNum(def.min_npc_relation.value, 50))
-                elseif type(def.min_npc_relation[1]) == "table" then
-                    npcId = def.min_npc_relation[1].npc_id or npcId
-                    reqRel = math.floor(GameState.SafeNum(def.min_npc_relation[1].value, 50))
+            if type(minNpcRel) == "table" then
+                if minNpcRel.npc_id ~= nil then
+                    npcId = minNpcRel.npc_id
+                    reqRel = math.floor(GameState.SafeNum(minNpcRel.value, 50))
+                elseif type(minNpcRel[1]) == "table" then
+                    npcId = minNpcRel[1].npc_id or npcId
+                    reqRel = math.floor(GameState.SafeNum(minNpcRel[1].value, 50))
                 end
             end
             local npc = (type(npcs) == "table") and npcs[npcId] or nil
@@ -1456,6 +1743,101 @@ function QuestManager.GetNpcRelationQuests(state)
         end
     end
     return list
+end
+
+--- 跨年落定后无缝衔接对应年代的后续主线与时代支线（绝不出现“跨年后无主线可做”的断链，2015 经典线不受干扰）
+---@param state table
+---@param toYear? integer
+---@return table result { activated: string[], unlocked_sides: string[], active_main_id: string|nil }
+function QuestManager.ActivatePostEraMainQuest(state, toYear)
+    local out = {
+        activated = {},
+        unlocked_sides = {},
+        unlocked = {},
+        completed = {},
+        progressed = {},
+        unlocked_props = {},
+        active_main_id = nil,
+    }
+    if type(state) ~= "table" or type(state.quests) ~= "table" or type(state.quests.states) ~= "table" then
+        return out
+    end
+
+    local qStore = state.quests
+    local year = math.floor(GameState.SafeNum(toYear or state.year, 2015))
+    if year >= 2035 then
+        qStore.tracked_id = pickBestTrackedId(state)
+        return out
+    end
+
+    -- 2012-2014 开局中段经过 2015 时保留 MQ_10 活跃直至跨入 2018
+    if year < 2018 and qStore.states["MQ_10"] == "ACTIVE" then
+        out.active_main_id = "MQ_10"
+        qStore.tracked_id = pickBestTrackedId(state)
+        return out
+    end
+
+    local targetMainId = nil
+    local targetSideId = nil
+    if year == 2011 then
+        targetMainId = "MQ_ERA_2011"
+    elseif year == 2015 then
+        targetMainId = "MQ_ERA_2015"
+    elseif year >= 2018 and year < 2020 then
+        targetMainId = "MQ_02_01"
+        targetSideId = "SQ_2018_LIVESTREAM"
+    elseif year >= 2020 and year < 2023 then
+        targetMainId = "MQ_03_01"
+        targetSideId = "SQ_2020_SUPPLY_DISPATCH"
+    elseif year >= 2023 and year < 2027 then
+        targetMainId = "MQ_04_01"
+        targetSideId = "SQ_2023_AI_DRILL"
+    elseif year >= 2027 and year < 2030 then
+        targetMainId = "MQ_ERA_2027"
+    elseif year >= 2030 and year < 2035 then
+        targetMainId = "MQ_05_01"
+        targetSideId = "SQ_2030_OLD_FRIENDS"
+    end
+
+    -- 确保该年代配套支线处于可接或更进状态
+    if targetSideId ~= nil and QuestManager.GetDef(targetSideId) ~= nil then
+        local sSt = qStore.states[targetSideId]
+        if sSt == nil or sSt == "LOCKED" then
+            qStore.states[targetSideId] = "AVAILABLE"
+            table.insert(out.unlocked_sides, targetSideId)
+            table.insert(out.unlocked, targetSideId)
+        end
+    end
+
+    -- 若当前已有同年代或更高年代活跃主线（例如 2015 经典线已通过 next_quests 正常激活），不重复激活
+    local existingMain = QuestManager.GetActiveMainQuest(state)
+    if existingMain ~= nil then
+        local eYear = math.floor(GameState.SafeNum(existingMain.era_year, 2015))
+        local sameEra = (eYear >= year)
+            or (year >= 2018 and year < 2020 and existingMain.chapter == 2)
+            or (year >= 2020 and year < 2023 and existingMain.chapter == 3)
+            or (year >= 2023 and year < 2027 and existingMain.chapter == 4)
+            or (year >= 2030 and year < 2035 and existingMain.chapter == 5)
+        if sameEra then
+            out.active_main_id = existingMain.quest_id
+            qStore.tracked_id = pickBestTrackedId(state)
+            return out
+        end
+    end
+
+    if targetMainId ~= nil and QuestManager.GetDef(targetMainId) ~= nil then
+        local mSt = qStore.states[targetMainId]
+        if mSt ~= "ACTIVE" and mSt ~= "COMPLETED" then
+            startQuestInternal(state, targetMainId, true)
+            table.insert(out.activated, targetMainId)
+            table.insert(out.unlocked, targetMainId)
+        end
+    end
+
+    qStore.tracked_id = pickBestTrackedId(state)
+    local curMain = QuestManager.GetActiveMainQuest(state)
+    out.active_main_id = curMain and curMain.quest_id or nil
+    return out
 end
 
 --- 获取分类任务日志（供任务抽屉展示）

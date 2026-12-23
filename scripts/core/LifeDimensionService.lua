@@ -1,9 +1,11 @@
----@class LifeDimensionService
 --- L1 NPC 好感特权数值落地 + L2 人生维度（买房置业/回家探亲/休养回血/开局设定修正/过劳与月供日结）
 --- 纯 Lua 5.4，零 3D/UI 引擎依赖，金额统一半角 ¥
 local GameState = require("core.GameState")
 local Economy = require("core.Economy")
+local MemoryService = require("core.MemoryService")
+local NarrativeTheaterService = require("core.NarrativeTheaterService")
 
+---@class LifeDimensionService
 local LifeDimensionService = {}
 
 local ORIGIN_BACKGROUNDS = {
@@ -151,17 +153,17 @@ local DISTRICT_META = {
     west = {
         id = "west",
         name = "老城居民社区",
-        req_text = "摊位达 Lv2 / 进入 2018 年 / 2008-2011 实业开局解锁",
+        req_text = "摊位达 Lv2 / 进入 2018 年 / 2008 实业与 2020 保供开局解锁",
     },
     east = {
         id = "east",
         name = "滨江创意园",
-        req_text = "租下孵化楼 101 或进入 2018 年解锁",
+        req_text = "租下孵化楼 101 / 完成西区铺面或保供谈判 / 2024 AI 开局解锁",
     },
     north = {
         id = "north",
         name = "星云金融算力广场",
-        req_text = "进入 2020 年 / 完成融资 / AI OPC 纪元解锁",
+        req_text = "进入 2020 年 / 完成融资 / 2024 AI OPC 开局解锁",
     },
 }
 
@@ -546,8 +548,10 @@ function LifeDimensionService.GetNpcPerks(state)
         end
         table.insert(out, {
             npc_id = d.npc_id,
+            portraitKey = "npc_" .. tostring(d.npc_id),
             name = name,
             relation = math.floor(rel + 0.5),
+            trust = math.floor(GameState.GetNpcTrust(state, d.npc_id) + 0.5),
             tier_req = d.tier_req,
             unlocked = unlocked,
             claimed = isClaimed,
@@ -559,6 +563,28 @@ function LifeDimensionService.GetNpcPerks(state)
         })
     end
     return out
+end
+
+--- 获取 10 位 NPC 的完整杂志档案视图（NpcDossierView[]：立绘/年代身份/好感+信任双轨/秘密折页/待触发个人剧场）
+---@param state table
+---@return table[]
+function LifeDimensionService.GetNpcDossiers(state)
+    return NarrativeTheaterService.BuildNpcDossiers(state)
+end
+
+--- 获取「时代口袋」时代切片信息流（朋友圈 / 私人短信 / 头条快讯）
+---@param state table
+---@param opts? { kind?: string }
+---@return table
+function LifeDimensionService.GetEraFeed(state, opts)
+    return NarrativeTheaterService.BuildEraSliceFeed(state, opts)
+end
+
+--- 获取本局已沉淀的长期记忆标记清单
+---@param state table
+---@return table[]
+function LifeDimensionService.GetMemoryRecords(state)
+    return MemoryService.GetAllRecords(state)
 end
 
 --- 触发主动 NPC 好感特权（梅姐无息周转金 ¥3,000 / 顾明川公司过桥资金 ¥35,000）
@@ -786,15 +812,43 @@ function LifeDimensionService.GetDistrictUnlockStatus(state)
         and state.world.unlocked_districts or {}
     local curYear = math.floor(GameState.SafeNum(state and state.year, 2015))
     local startYear = math.floor(GameState.SafeNum(state and state.start_year, 2015))
+    local storyTrack = GameState.ResolveStoryTrack(state)
+    local qStates = (type(state) == "table" and type(state.quests) == "table" and type(state.quests.states) == "table")
+        and state.quests.states or {}
     local stallLv = math.floor(GameState.SafeNum(state and state.buildings and state.buildings.stall_level, 0))
     local officeRented = (type(state) == "table" and type(state.buildings) == "table" and state.buildings.office_rented == true)
     local su = (type(state) == "table" and type(state.startup) == "table") and state.startup or {}
     local hasVc = type(su.vc_round) == "string" and su.vc_round ~= "" and su.vc_round ~= "none"
-    local isOpc = (su.pivoted_to_opc == true) or (state ~= nil and state.era_archetype == "era_ai_opc")
+    local isOpc = (su.pivoted_to_opc == true)
+        or (state ~= nil and state.era_archetype == "era_ai_opc")
+        or (storyTrack == "era_ai_opc")
 
-    local westOpen = (unlocked.west == true) or (stallLv >= 2) or (curYear >= 2018) or (startYear <= 2011)
-    local eastOpen = (unlocked.east == true) or officeRented or (curYear >= 2018)
-    local northOpen = (unlocked.north == true) or (curYear >= 2020) or hasVc or isOpc
+    local track08West = (storyTrack == "era_cash_physical") or (startYear <= 2011)
+    local track08East = (qStates["MQ08_06"] == "COMPLETED")
+    local track20West = (storyTrack == "era_traffic_resilience")
+        or (qStates["MQ20_03"] == "ACTIVE" or qStates["MQ20_03"] == "COMPLETED")
+    local track20East = (qStates["MQ20_06"] == "COMPLETED")
+    local track24EastNorth = (storyTrack == "era_ai_opc")
+        or (qStates["MQ24_03"] == "ACTIVE" or qStates["MQ24_03"] == "COMPLETED")
+        or (qStates["MQ24_04"] == "ACTIVE" or qStates["MQ24_04"] == "COMPLETED")
+
+    local westOpen = (unlocked.west == true)
+        or (stallLv >= 2)
+        or (curYear >= 2018)
+        or track08West
+        or track20West
+    local eastByEra = (curYear >= 2018) and (storyTrack ~= "era_traffic_resilience" or curYear >= 2023)
+    local eastOpen = (unlocked.east == true)
+        or officeRented
+        or eastByEra
+        or track08East
+        or track20East
+        or track24EastNorth
+    local northOpen = (unlocked.north == true)
+        or (curYear >= 2020)
+        or hasVc
+        or isOpc
+        or track24EastNorth
 
     return {
         west = {
@@ -860,6 +914,29 @@ function LifeDimensionService.ApplyOriginConfig(state, cfg)
     end
     local ext = ensureLifeExt(state)
     local existingOp = type(state.origin_profile) == "table" and state.origin_profile or {}
+
+    -- P0-05：幂等早退必须置于最前，严禁二次调用时覆盖当前年份或清空已落盘的出身/特质修正表
+    if ext.origin_config_applied == true then
+        local curStartYear = math.floor(GameState.Clamp(
+            GameState.SafeNum(state.start_year, GameState.START_YEAR),
+            GameState.GRADUATION_YEAR_MIN,
+            GameState.GRADUATION_YEAR_MAX
+        ))
+        local curArch = LifeDimensionService.GetEraArchetype(curStartYear)
+        local newlyAlready = LifeDimensionService.SyncDistrictUnlocks(state)
+        return {
+            ok = true,
+            already_applied = true,
+            start_year = curStartYear,
+            archetype = curArch,
+            background_id = (type(existingOp.background_id) == "string" and existingOp.background_id ~= "") and existingOp.background_id or "balanced",
+            city_tier = (type(existingOp.city_tier) == "string" and existingOp.city_tier ~= "") and existingOp.city_tier or "tier2",
+            traits = type(existingOp.traits) == "table" and existingOp.traits or {},
+            modifiers = type(existingOp.modifiers) == "table" and existingOp.modifiers or {},
+            unlocked_districts = newlyAlready,
+        }
+    end
+
     cfg = cfg or {}
 
     local startYear = math.floor(GameState.Clamp(
@@ -898,6 +975,7 @@ function LifeDimensionService.ApplyOriginConfig(state, cfg)
     state.start_year = startYear
     state.year = startYear
     state.era_archetype = arch.id
+    state.story_track = arch.id
     if type(state.world) == "table" then
         state.world.era_year = startYear
         state.world.era_group = (yd and yd.era_group) or GameState.GetEraGroup(startYear)
@@ -927,20 +1005,6 @@ function LifeDimensionService.ApplyOriginConfig(state, cfg)
         traits = cleanTraits,
         modifiers = mods,
     }
-
-    if ext.origin_config_applied == true then
-        local newlyAlready = LifeDimensionService.SyncDistrictUnlocks(state)
-        return {
-            ok = true,
-            already_applied = true,
-            start_year = startYear,
-            archetype = arch,
-            background_id = backgroundId,
-            city_tier = cityTier,
-            traits = cleanTraits,
-            unlocked_districts = newlyAlready,
-        }
-    end
     ext.origin_config_applied = true
 
     local isDefault2015 = (startYear == 2015 and backgroundId == "balanced" and cityTier == "tier2" and #cleanTraits == 0)
@@ -976,6 +1040,13 @@ function LifeDimensionService.ApplyOriginConfig(state, cfg)
             end
         elseif arch.id == "era_ai_opc" then
             GameState.SetFlag(state, "era_ai_opc_open", true)
+            GameState.SetFlag(state, "ai_track_office_grant", true)
+            if type(state.quests) == "table" then
+                if type(state.quests.flags) ~= "table" then
+                    state.quests.flags = {}
+                end
+                state.quests.flags.ai_track_office_grant = true
+            end
             if state.skills then
                 state.skills.tech = GameState.Clamp(GameState.SafeNum(state.skills.tech, 18.0) + 3.0, 0.0, 100.0)
             end

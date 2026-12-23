@@ -9,10 +9,7 @@
 
 local GameConfig = require("config.GameConfig")
 local MaterialLibrary = require("world.MaterialLibrary")
-local okWL_, WorldLayout = pcall(require, "data.world_layout")
-if not okWL_ then
-    WorldLayout = nil
-end
+local WorldLayout = require("data.world_layout")
 
 --- 将 Vector3 / 坐标表 / world_layout.POINTS 地标键统一解析为 Vector3
 ---@param posOrKey Vector3|table|string|nil

@@ -1,19 +1,17 @@
 -- ============================================================================
 -- WorldOverlay.lua
 -- 池化 3D 世界坐标投影浮层（零 GC、零重排、PostUpdate 紧跟相机更新消除 1 帧漂移）
--- 硬预算：
---   - 预分配池化节点总数 <= 24：
---       * 任务标池 (! / ? / 急)     <= 8
---       * NPC / 顾客 / 员工气泡池   <= 8（支持可选耐心条/烤制进度条）
---       * 收益飘字池 (+¥15 / 暴击)  <= 8
---   - 全屏 pointerEvents = "box-none"，全部池化子节点 position = "absolute", left = 0, top = 0
---   - 投影公式：先判 toTarget:DotProduct(cameraForward) > 0.2 且 dist <= 28.0
---     再 camera:WorldToScreenPoint(worldPos) 后 ÷ UI.GetScale()
---   - 仅更新 translateX / translateY（差值 < 0.5px 跳过防抖，不触发 Yoga 全树重排）
+-- 百倍视觉升级：
+--   - 任务标（! / ? / 急 / ★）：温暖胶片暗房双层发光圆标 + 底部定位小尖尾
+--   - NPC / 顾客气泡：去除 [xxx] 方括号，改用「柔和色标圆点 + 暖炭暗房卡片 + 底部聊天气泡小三角」
+--   - 收益飘字（+¥15 / 暴击）：加入 0.78→1.12→1.0 弹性入场缩放曲线 + 鎏金发光描边
+--   - 100% 保留 markers_ / bubbles_ / floaters_ 对象池结构与全部公开方法签名
 -- ============================================================================
 
 local UI = require("urhox-libs/UI")
 local HUDTheme = require("ui.HUDTheme")
+local VectorIcons = require("ui.VectorIcons")
+local ModalStack = require("ui.ModalStack")
 
 local COLORS = HUDTheme.COLORS
 local FONT_SIZE = HUDTheme.FONT_SIZE
@@ -37,6 +35,8 @@ local MOVE_EPSILON = 0.5
 ---@field lastY number
 ---@field bobPhase number
 ---@field widget Panel
+---@field badge Panel
+---@field tail SpeechTail
 ---@field label Label
 
 ---@class BubbleSlot
@@ -53,10 +53,34 @@ local MOVE_EPSILON = 0.5
 ---@field lastTone string
 ---@field lastProgress number|nil
 ---@field widget Panel
+---@field card Panel
+---@field tail SpeechTail
 ---@field tagBox Panel
+---@field tagDot Panel
 ---@field tagLabel Label
 ---@field textLabel Label
+---@field progressWrap Panel
 ---@field progressBar ProgressBar
+
+---@class GriddleArcState
+---@field visible? boolean
+---@field worldPos? Vector3|table
+---@field progress? number
+---@field heatZoneMin? number
+---@field heatZoneMax? number
+---@field stage? string
+---@field combo? integer
+---@field feverTimer? number
+---@field feverMax? number
+
+---@class GriddleArcSlot
+---@field visible boolean
+---@field shown boolean
+---@field worldPos Vector3
+---@field lastX number
+---@field lastY number
+---@field widget Panel
+---@field gauge GriddleArcGauge
 
 ---@class FloatSlot
 ---@field active boolean
@@ -76,12 +100,21 @@ local MOVE_EPSILON = 0.5
 ---@field markers_ MarkerSlot[]
 ---@field bubbles_ BubbleSlot[]
 ---@field floaters_ FloatSlot[]
+---@field griddleArc_ GriddleArcSlot|nil
 ---@field elapsed_ number
 ---@field enabled_ boolean
+---@field modalHidden_ boolean
+---@field navTargetPos_ Vector3|nil
+---@field navTargetLabel_ string
+---@field offscreenBox_ Panel|nil
+---@field offscreenLabel_ Label|nil
+---@field offscreenShown_ boolean
+---@field offscreenLastX_ number
+---@field offscreenLastY_ number
+---@field offscreenLastText_ string
 local WorldOverlay = {}
 WorldOverlay.__index = WorldOverlay
 
---- 将 Vector3 或 {x,y,z} / {1,2,3} 转为 Vector3
 ---@param pos any
 ---@param yOffset? number
 ---@return Vector3|nil
@@ -96,7 +129,6 @@ local function toVector3(pos, yOffset)
         local z = tonumber(pos.z or pos[3]) or 0.0
         return Vector3(x, y, z)
     end
-    -- UrhoX Vector3 userdata
     local ok, vec = pcall(function()
         return Vector3(pos.x, pos.y + addY, pos.z)
     end)
@@ -106,24 +138,21 @@ local function toVector3(pos, yOffset)
     return nil
 end
 
---- 解析任务标样式
 ---@param kind string
 ---@return RGBAColor bg, RGBAColor border, RGBAColor fg, string defaultSymbol
 local function getMarkerStyle(kind)
     if kind == "turnin" then
-        return { 16, 62, 46, 232 }, COLORS.success, COLORS.success, "?"
+        return { 18, 56, 42, 240 }, COLORS.success, COLORS.textCash, "?"
     elseif kind == "side" or kind == "side_avail" then
-        return { 16, 48, 72, 232 }, COLORS.techBlue, COLORS.techBlue, "!"
+        return { 18, 44, 62, 240 }, COLORS.techBlue, COLORS.techBlue, "!"
     elseif kind == "urgent" or kind == "bug" then
-        return { 76, 22, 28, 238 }, COLORS.danger, COLORS.danger, "急"
+        return { 76, 22, 24, 244 }, COLORS.danger, { 255, 210, 206, 255 }, "急"
     elseif kind == "era" or kind == "star" then
-        return { 54, 34, 86, 236 }, COLORS.eraPurple, COLORS.textGold, "★"
+        return { 50, 32, 74, 244 }, COLORS.eraPurple, COLORS.textGold, "★"
     end
-    -- 默认主线可接：暖金感叹号
-    return { 72, 44, 14, 236 }, COLORS.warmAmber, COLORS.warmAmber, "!"
+    return { 64, 40, 16, 244 }, COLORS.warmAmber, COLORS.textGold, "!"
 end
 
---- 解析气泡色调
 ---@param tone string
 ---@return RGBAColor border, RGBAColor tagBg, RGBAColor tagFg, RGBAColor barColor
 local function getBubbleTone(tone)
@@ -138,27 +167,24 @@ local function getBubbleTone(tone)
     elseif tone == "orange" or tone == "stall" then
         return COLORS.warmOrange, COLORS.warmOrangeSoft, COLORS.warmOrange, COLORS.warmOrange
     end
-    return COLORS.glassBorderStrong, { 148, 176, 212, 36 }, COLORS.textSecondary, COLORS.warmOrange
+    return COLORS.glassBorderStrong, { 218, 196, 168, 30 }, COLORS.textSecondary, COLORS.warmOrange
 end
 
---- 解析飘字色调
 ---@param tone string
 ---@return RGBAColor bg, RGBAColor border, RGBAColor fg
 local function getFloatTone(tone)
     if tone == "green" or tone == "cash" or tone == "success" then
-        return { 14, 52, 38, 228 }, COLORS.success, COLORS.textCash
+        return { 18, 52, 38, 236 }, COLORS.success, COLORS.textCash
     elseif tone == "red" or tone == "cost" or tone == "danger" then
-        return { 68, 22, 26, 228 }, COLORS.danger, COLORS.danger
+        return { 68, 22, 24, 238 }, COLORS.danger, { 255, 198, 194, 255 }
     elseif tone == "blue" or tone == "tech" then
-        return { 16, 44, 68, 228 }, COLORS.techBlue, COLORS.techBlue
+        return { 18, 42, 62, 236 }, COLORS.techBlue, COLORS.techBlue
     elseif tone == "orange" or tone == "crit" then
-        return { 74, 38, 12, 236 }, COLORS.warmOrange, COLORS.textGold
+        return { 68, 36, 14, 244 }, COLORS.warmOrange, COLORS.textGold
     end
-    -- 默认暖金收益飘字（如 +¥15）
-    return { 62, 42, 12, 232 }, COLORS.warmAmber, COLORS.textGold
+    return { 54, 36, 14, 238 }, COLORS.warmAmber, COLORS.textGold
 end
 
---- 将 3D 世界坐标投影到 urhox-libs/UI 基准像素
 ---@param camera Camera
 ---@param cameraNode Node
 ---@param worldPos Vector3
@@ -186,7 +212,6 @@ local function projectToUI(camera, cameraNode, worldPos, uiScale, screenW, scree
     return true, uiX, uiY
 end
 
---- 直接写 translateX/translateY（零 Yoga 重排）并做 0.5px 防抖
 ---@param slot { widget: Panel, lastX: number, lastY: number }
 ---@param uiX number
 ---@param uiY number
@@ -219,38 +244,50 @@ function WorldOverlay:Init()
     self.floaters_ = {}
     self.elapsed_ = 0.0
     self.enabled_ = true
+    self.modalHidden_ = false
 
     ---@type Widget[]
     local children = {}
 
-    -- 1. 预分配 8 个任务标 (! / ? / 急)
+    -- 1. 预分配 8 个带底部定位尖角的发光任务标
     for i = 1, MARKER_POOL_SIZE do
         local lbl = HUDTheme.Text({
             text = "!",
-            fontSize = FONT_SIZE.TITLE,
+            fontSize = FONT_SIZE.SUBTITLE,
             fontWeight = "bold",
-            fontColor = COLORS.warmAmber,
+            fontColor = COLORS.textGold,
             textAlign = "center",
             pointerEvents = "none",
+        })
+        local badge = UI.Panel({
+            minWidth = 28,
+            height = 28,
+            paddingHorizontal = 7,
+            borderRadius = 14,
+            backgroundColor = { 64, 40, 16, 244 },
+            borderColor = COLORS.warmAmber,
+            borderWidth = 2,
+            justifyContent = "center",
+            alignItems = "center",
+            boxShadow = HUDTheme.SHADOW.BUBBLE,
+            pointerEvents = "none",
+            children = { lbl },
+        })
+        local tail = VectorIcons.SpeechTail({
+            width = 10,
+            height = 5,
+            fillColor = { 64, 40, 16, 244 },
+            borderColor = COLORS.warmAmber,
         })
         local box = UI.Panel({
             id = "wo_marker_" .. tostring(i),
             position = "absolute",
             left = 0,
             top = 0,
-            minWidth = 28,
-            height = 28,
-            paddingHorizontal = 7,
-            borderRadius = 14,
-            backgroundColor = { 72, 44, 14, 236 },
-            borderColor = COLORS.warmAmber,
-            borderWidth = 2,
-            justifyContent = "center",
             alignItems = "center",
-            boxShadow = HUDTheme.SHADOW.BUBBLE,
             visible = false,
             pointerEvents = "none",
-            children = { lbl },
+            children = { badge, tail },
         })
         table.insert(children, box)
         self.markers_[i] = {
@@ -265,79 +302,112 @@ function WorldOverlay:Init()
             lastY = -9999.0,
             bobPhase = i * 0.85,
             widget = box,
+            badge = badge,
+            tail = tail,
             label = lbl,
         }
     end
 
-    -- 2. 预分配 8 个 NPC / 顾客 / 员工气泡（含可选细进度条）
+    -- 2. 预分配 8 个电影暗房 NPC / 顾客气泡（去方括号 + 色标圆点 + 气泡尖尾）
     for i = 1, BUBBLE_POOL_SIZE do
+        local tagDot = UI.Panel({
+            width = 6,
+            height = 6,
+            borderRadius = 3,
+            backgroundColor = COLORS.warmOrange,
+            flexShrink = 0,
+            pointerEvents = "none",
+        })
         local tagLabel = HUDTheme.Text({
             text = "",
-            fontSize = FONT_SIZE.CAPTION,
+            fontSize = FONT_SIZE.TINY,
             fontWeight = "bold",
             fontColor = COLORS.warmOrange,
+            flexShrink = 0,
             pointerEvents = "none",
         })
         local tagBox = UI.Panel({
-            paddingHorizontal = 5,
+            paddingHorizontal = 6,
             paddingVertical = 1,
-            borderRadius = 5,
+            gap = 4,
+            borderRadius = 999,
             backgroundColor = COLORS.warmOrangeSoft,
+            flexDirection = "row",
             alignItems = "center",
             justifyContent = "center",
             flexShrink = 0,
             visible = false,
             pointerEvents = "none",
-            children = { tagLabel },
+            children = { tagDot, tagLabel },
         })
-        -- 允许长台词在 maxWidth 内优雅折行，避免撑出气泡框外
         local textLabel = HUDTheme.Text({
             text = "",
             fontSize = FONT_SIZE.BODY_SMALL,
             fontWeight = "bold",
             fontColor = COLORS.text,
-            whiteSpace = "normal",
-            flexShrink = 1,
+            whiteSpace = "nowrap",
+            minFontSize = 10.5,
+            flexShrink = 0,
             maxWidth = 220,
+            visible = false,
             pointerEvents = "none",
         })
         local progressBar = UI.ProgressBar({
-            width = "100%",
-            height = 4,
+            width = 136,
+            height = 5,
             value = 1.0,
             max = 1.0,
-            borderRadius = 2,
-            trackBgColor = { 255, 255, 255, 40 },
+            borderRadius = 3,
+            trackBgColor = { 255, 244, 224, 48 },
             fillColor = COLORS.success,
+            pointerEvents = "none",
+        })
+        local progressWrap = UI.Panel({
+            width = 136,
+            minWidth = 136,
+            paddingTop = 4,
             visible = false,
             pointerEvents = "none",
+            children = { progressBar },
+        })
+        local card = UI.Panel({
+            minWidth = 64,
+            maxWidth = 304,
+            paddingHorizontal = 10,
+            paddingVertical = 5,
+            gap = 0,
+            borderRadius = 10,
+            backgroundColor = COLORS.glassBgStrong,
+            borderColor = COLORS.glassBorderStrong,
+            borderWidth = 1,
+            boxShadow = HUDTheme.SHADOW.BUBBLE,
+            pointerEvents = "none",
+            children = {
+                UI.Panel({
+                    flexDirection = "row",
+                    alignItems = "center",
+                    gap = 6,
+                    pointerEvents = "none",
+                    children = { tagBox, textLabel },
+                }),
+                progressWrap,
+            },
+        })
+        local tail = VectorIcons.SpeechTail({
+            width = 11,
+            height = 5,
+            fillColor = COLORS.glassBgStrong,
+            borderColor = COLORS.glassBorderStrong,
         })
         local box = UI.Panel({
             id = "wo_bubble_" .. tostring(i),
             position = "absolute",
             left = 0,
             top = 0,
-            maxWidth = 300,
-            paddingHorizontal = 9,
-            paddingVertical = 5,
-            gap = 4,
-            borderRadius = 9,
-            backgroundColor = COLORS.glassBgStrong,
-            borderColor = COLORS.glassBorderStrong,
-            borderWidth = 1,
-            boxShadow = HUDTheme.SHADOW.BUBBLE,
+            alignItems = "center",
             visible = false,
             pointerEvents = "none",
-            children = {
-                UI.Panel({
-                    flexDirection = "row",
-                    alignItems = "center",
-                    gap = 5,
-                    pointerEvents = "none",
-                    children = { tagBox, textLabel },
-                }),
-                progressBar,
-            },
+            children = { card, tail },
         })
         table.insert(children, box)
         self.bubbles_[i] = {
@@ -354,20 +424,25 @@ function WorldOverlay:Init()
             lastTone = "neutral",
             lastProgress = nil,
             widget = box,
+            card = card,
+            tail = tail,
             tagBox = tagBox,
+            tagDot = tagDot,
             tagLabel = tagLabel,
             textLabel = textLabel,
+            progressWrap = progressWrap,
             progressBar = progressBar,
         }
     end
 
-    -- 3. 预分配 8 个收益飘字 (+¥15 / 暴击 / 里程碑)
+    -- 3. 预分配 8 个带弹跳曲线的收益飘字
     for i = 1, FLOAT_POOL_SIZE do
         local lbl = HUDTheme.Text({
             text = "+¥15",
-            fontSize = FONT_SIZE.SUBTITLE,
+            fontSize = FONT_SIZE.BODY,
             fontWeight = "bold",
             fontColor = COLORS.textGold,
+            textShadow = { offsetX = 0, offsetY = 1, blur = 2, color = { 0, 0, 0, 140 } },
             pointerEvents = "none",
         })
         local box = UI.Panel({
@@ -375,10 +450,10 @@ function WorldOverlay:Init()
             position = "absolute",
             left = 0,
             top = 0,
-            paddingHorizontal = 8,
+            paddingHorizontal = 9,
             paddingVertical = 3,
-            borderRadius = 10,
-            backgroundColor = { 62, 42, 12, 232 },
+            borderRadius = 999,
+            backgroundColor = { 54, 36, 14, 238 },
             borderColor = COLORS.warmAmber,
             borderWidth = 1,
             boxShadow = HUDTheme.SHADOW.BUBBLE,
@@ -402,11 +477,11 @@ function WorldOverlay:Init()
         }
     end
 
-    -- 4. 预分配 1 个屏外/远距离（>28m）方向指示胶囊（零重排）
+    -- 4. 屏外/远距离方向指示胶囊
     self.offscreenLabel_ = HUDTheme.Text({
         id = "wo_offscreen_label",
-        text = "> 目标 30m",
-        fontSize = FONT_SIZE.BODY_SMALL,
+        text = "› 目标 30m",
+        fontSize = FONT_SIZE.CAPTION,
         fontWeight = "bold",
         fontColor = COLORS.textGold,
         pointerEvents = "none",
@@ -416,10 +491,10 @@ function WorldOverlay:Init()
         position = "absolute",
         left = 0,
         top = 0,
-        paddingHorizontal = 10,
+        paddingHorizontal = 11,
         paddingVertical = 5,
-        borderRadius = 12,
-        backgroundColor = { 24, 30, 48, 228 },
+        borderRadius = 999,
+        backgroundColor = { 26, 21, 17, 236 },
         borderColor = COLORS.warmOrange,
         borderWidth = 1,
         boxShadow = HUDTheme.SHADOW.BUBBLE,
@@ -435,6 +510,34 @@ function WorldOverlay:Init()
     self.offscreenLastY_ = -9999.0
     self.offscreenLastText_ = ""
 
+    -- 5. 3D 铁板上方 120° 弧形火候环（SetGriddleArcState 驱动）
+    local griddleGauge = VectorIcons.GriddleArcGauge({
+        id = "wo_griddle_arc_gauge",
+        width = 180,
+        height = 106,
+    })
+    local griddleWrap = UI.Panel({
+        id = "wo_griddle_arc",
+        position = "absolute",
+        left = 0,
+        top = 0,
+        width = 180,
+        height = 106,
+        visible = false,
+        pointerEvents = "none",
+        children = { griddleGauge },
+    })
+    table.insert(children, griddleWrap)
+    self.griddleArc_ = {
+        visible = false,
+        shown = false,
+        worldPos = Vector3(0, 0, 0),
+        lastX = -9999.0,
+        lastY = -9999.0,
+        widget = griddleWrap,
+        gauge = griddleGauge,
+    }
+
     self.root_ = UI.Panel({
         id = "worldOverlayLayer",
         position = "absolute",
@@ -445,6 +548,8 @@ function WorldOverlay:Init()
         pointerEvents = "box-none",
         children = children,
     })
+
+    ModalStack.GetDefault():Bind({ worldOverlay = self })
 end
 
 ---@return Panel
@@ -452,9 +557,29 @@ function WorldOverlay:GetWidget()
     return self.root_
 end
 
+---@private
+function WorldOverlay:SyncRootVisibility_()
+    local showRoot = self.enabled_ and (not self.modalHidden_)
+    if self.root_ ~= nil then
+        self.root_:SetVisible(showRoot)
+    end
+end
+
+--- 模态弹窗开启时由 ModalStack 调用，一键隐藏 3D 气泡、飘字与铁板弧形火候环（根治 s1_04 剧场穿帮）
+---@param hidden boolean
+function WorldOverlay:SetModalHidden(hidden)
+    local hide = hidden == true
+    if hide == self.modalHidden_ then
+        return
+    end
+    self.modalHidden_ = hide
+    self:SyncRootVisibility_()
+end
+
 ---@param visible boolean
 function WorldOverlay:SetVisible(visible)
     self.enabled_ = visible == true
+    self:SyncRootVisibility_()
     if not self.enabled_ then
         for _, m in ipairs(self.markers_) do
             if m.shown then
@@ -478,10 +603,49 @@ function WorldOverlay:SetVisible(visible)
             self.offscreenShown_ = false
             self.offscreenBox_:SetVisible(false)
         end
+        if self.griddleArc_ ~= nil and self.griddleArc_.shown then
+            self.griddleArc_.shown = false
+            self.griddleArc_.widget:SetVisible(false)
+        end
     end
 end
 
---- 设置当前追踪目标（目标在屏外或距离 >28m 时自动在屏幕边缘显示方向与米数）
+--- 设置 3D 铁板上方 120° 弧形火候环与连击/烟火 Fever 实时状态
+---@param state GriddleArcState|nil
+function WorldOverlay:SetGriddleArcState(state)
+    local arc = self.griddleArc_
+    if arc == nil then
+        return
+    end
+    if type(state) ~= "table" or state.visible == false then
+        arc.visible = false
+        if arc.shown then
+            arc.shown = false
+            arc.widget:SetVisible(false)
+        end
+        return
+    end
+    local wp = toVector3(state.worldPos, 0.0)
+    if wp == nil then
+        arc.visible = false
+        if arc.shown then
+            arc.shown = false
+            arc.widget:SetVisible(false)
+        end
+        return
+    end
+    arc.visible = true
+    arc.worldPos = wp
+    local gp = arc.gauge.props
+    gp.progress = math.max(0.0, math.min(1.0, tonumber(state.progress) or 0.0))
+    gp.heatZoneMin = math.max(0.0, math.min(1.0, tonumber(state.heatZoneMin) or 0.62))
+    gp.heatZoneMax = math.max(gp.heatZoneMin, math.min(1.0, tonumber(state.heatZoneMax) or 0.96))
+    gp.stage = tostring(state.stage or "flip")
+    gp.combo = math.max(0, math.floor(tonumber(state.combo) or 0))
+    gp.feverTimer = math.max(0.0, tonumber(state.feverTimer) or 0.0)
+    gp.feverMax = math.max(0.1, tonumber(state.feverMax) or 15.0)
+end
+
 ---@param worldPos Vector3|nil
 ---@param label? string
 function WorldOverlay:SetTrackedNavTarget(worldPos, label)
@@ -498,7 +662,6 @@ function WorldOverlay:SetTrackedNavTarget(worldPos, label)
     self.navTargetLabel_ = type(label) == "string" and HUDTheme.SafeText(label) or "目标"
 end
 
---- 设置或更新一个世界任务标 (! / ? / 急)
 ---@param key string
 ---@param opts { pos: Vector3|table, kind?: string, symbol?: string, yOffset?: number }
 function WorldOverlay:SetMarker(key, opts)
@@ -541,8 +704,10 @@ function WorldOverlay:SetMarker(key, opts)
     if slot.kind ~= kind or slot.symbol ~= sym then
         slot.kind = kind
         slot.symbol = sym
-        slot.widget.props.backgroundColor = bg
-        slot.widget.props.borderColor = border
+        slot.badge.props.backgroundColor = bg
+        slot.badge.props.borderColor = border
+        slot.tail.props.fillColor = bg
+        slot.tail.props.borderColor = border
         slot.label.props.fontColor = fg
         slot.label:SetText(sym)
     end
@@ -576,7 +741,6 @@ function WorldOverlay:ClearMarkers()
     end
 end
 
---- 设置或更新一个世界气泡（NPC短台词 / 顾客点单+耐心条 / 员工Bug气泡 / 烤制进度）
 ---@param key string
 ---@param opts { pos: Vector3|table, text: string, tag?: string, tone?: string, progress?: number|nil, duration?: number|nil, yOffset?: number }
 function WorldOverlay:SetBubble(key, opts)
@@ -605,7 +769,6 @@ function WorldOverlay:SetBubble(key, opts)
         end
     end
     if not slot then
-        -- 若池满，优先复用一个有 ttl 的临时闲聊气泡
         for _, b in ipairs(self.bubbles_) do
             if b.ttl ~= nil then
                 slot = b
@@ -618,7 +781,7 @@ function WorldOverlay:SetBubble(key, opts)
     end
 
     local text = HUDTheme.SafeText(opts.text or "")
-    local tag = HUDTheme.SafeText(opts.tag or "")
+    local tag = HUDTheme.CleanTagText(opts.tag or "")
     local tone = opts.tone or "neutral"
     local border, tagBg, tagFg, barColor = getBubbleTone(tone)
 
@@ -630,8 +793,10 @@ function WorldOverlay:SetBubble(key, opts)
 
     if slot.lastTone ~= tone then
         slot.lastTone = tone
-        slot.widget.props.borderColor = border
+        slot.card.props.borderColor = border
+        slot.tail.props.borderColor = border
         slot.tagBox.props.backgroundColor = tagBg
+        slot.tagDot.props.backgroundColor = tagFg
         slot.tagLabel.props.fontColor = tagFg
         slot.progressBar.props.fillColor = barColor
     end
@@ -649,18 +814,22 @@ function WorldOverlay:SetBubble(key, opts)
     if slot.lastText ~= text then
         slot.lastText = text
         slot.textLabel:SetText(text)
+        slot.textLabel:SetVisible(text ~= "")
     end
 
     local prog = opts.progress
     if type(prog) == "number" then
         local clamped = math.max(0.0, math.min(1.0, prog))
         if slot.lastProgress == nil then
-            slot.progressBar:SetVisible(true)
+            slot.progressWrap:SetVisible(true)
         end
         if slot.lastProgress == nil or math.abs(clamped - slot.lastProgress) >= 0.015 then
             slot.lastProgress = clamped
-            slot.progressBar.props.value = clamped
-            -- 耐心条低阈值自动切红橙警示
+            if type(slot.progressBar.SetValue) == "function" then
+                slot.progressBar:SetValue(clamped)
+            else
+                slot.progressBar.props.value = clamped
+            end
             if tone == "stall" or tone == "orange" then
                 if clamped < 0.3 then
                     slot.progressBar.props.fillColor = COLORS.danger
@@ -674,7 +843,7 @@ function WorldOverlay:SetBubble(key, opts)
     else
         if slot.lastProgress ~= nil then
             slot.lastProgress = nil
-            slot.progressBar:SetVisible(false)
+            slot.progressWrap:SetVisible(false)
         end
     end
 end
@@ -704,7 +873,7 @@ function WorldOverlay:ClearBubbles()
         b.lastY = -9999.0
         if b.lastProgress ~= nil then
             b.lastProgress = nil
-            b.progressBar:SetVisible(false)
+            b.progressWrap:SetVisible(false)
         end
         if b.shown then
             b.shown = false
@@ -713,8 +882,6 @@ function WorldOverlay:ClearBubbles()
     end
 end
 
---- 生成一条世界收益飘字（如 "+¥15" / "焦香暴击 +¥2"）
---- 默认 yOffset = 0.0；仅当传入地面坐标 (pos.y < 0.35) 时才自动补 +1.85m，杜绝双重加高飞天
 ---@param pos Vector3|table
 ---@param text string
 ---@param tone? string "gold"|"green"|"orange"|"blue"|"red"
@@ -766,6 +933,7 @@ function WorldOverlay:SpawnFloatText(pos, text, tone, duration, staticHold, yOff
     slot.widget.props.backgroundColor = bg
     slot.widget.props.borderColor = border
     slot.widget.props.opacity = 1.0
+    slot.widget.props.scale = staticHold and 1.0 or 0.82
     slot.label.props.fontColor = fg
     slot.label:SetText(HUDTheme.SafeText(text))
 end
@@ -787,9 +955,10 @@ function WorldOverlay:ClearAll()
     self:ClearMarkers()
     self:ClearBubbles()
     self:ClearFloatTexts()
+    self:SetTrackedNavTarget(nil)
+    self:SetGriddleArcState(nil)
 end
 
---- 必须在 HandlePostUpdate 中、紧跟 ThirdPersonCamera:Update 之后调用！
 ---@param dt number
 ---@param camera Camera|nil
 ---@param cameraNode Node|nil
@@ -822,7 +991,7 @@ function WorldOverlay:PostUpdate(dt, camera, cameraNode)
                     m.shown = true
                     m.widget:SetVisible(true)
                 end
-                applyProjectedTransform(m, uiX, uiY, 28.0, 28.0)
+                applyProjectedTransform(m, uiX, uiY, 28.0, 33.0)
             elseif m.shown then
                 m.shown = false
                 m.widget:SetVisible(false)
@@ -830,7 +999,7 @@ function WorldOverlay:PostUpdate(dt, camera, cameraNode)
         end
     end
 
-    -- 2. 更新气泡池（含 ttl 自动归还 + 屏幕边界夹紧防裁切 + 垂直防重叠推开）
+    -- 2. 更新气泡池（含边界夹紧 + 防重叠垂直推开）
     local uiScreenW = screenW / uiScale
     local uiScreenH = screenH / uiScale
     local camPos = cameraNode.worldPosition
@@ -862,16 +1031,15 @@ function WorldOverlay:PostUpdate(dt, camera, cameraNode)
                     end
                     local cw, ch = b.widget:GetComputedSize()
                     local w = (type(cw) == "number" and cw > 1.0) and cw or 136.0
-                    local h = (type(ch) == "number" and ch > 1.0) and ch or 34.0
+                    local h = (type(ch) == "number" and ch > 1.0) and ch or 36.0
                     local marginX = 12.0
                     local maxTx = math.max(marginX, uiScreenW - w - marginX)
                     local tx = math.max(marginX, math.min(maxTx, uiX - w * 0.5))
                     local minTy = 64.0
                     local maxTy = math.max(minTy, uiScreenH - h - 18.0)
                     local ty = math.max(minTy, math.min(maxTy, uiY - h))
-                    -- 避让左上角顶栏 + 任务追踪卡矩形区域（x < 276, y < 212）
-                    if tx < 276.0 and ty < 212.0 then
-                        ty = math.min(maxTy, 214.0)
+                    if tx < 304.0 and ty < 214.0 then
+                        ty = math.min(maxTy, 216.0)
                     end
 
                     local keyStr = tostring(b.key or "")
@@ -949,7 +1117,7 @@ function WorldOverlay:PostUpdate(dt, camera, cameraNode)
         end
     end
 
-    -- 3. 更新收益飘字池
+    -- 3. 更新收益飘字池（带弹性入场缩放曲线 0.80→1.12→1.0）
     for _, f in ipairs(self.floaters_) do
         if f.active then
             if not f.static then
@@ -971,12 +1139,26 @@ function WorldOverlay:PostUpdate(dt, camera, cameraNode)
                         f.shown = true
                         f.widget:SetVisible(true)
                     end
-                    if not f.static and ratio > 0.65 then
-                        f.widget.props.opacity = math.max(0.0, (1.0 - ratio) / 0.35)
-                    else
+                    if f.static then
                         f.widget.props.opacity = 1.0
+                        f.widget.props.scale = 1.0
+                    else
+                        if ratio < 0.14 then
+                            local k = ratio / 0.14
+                            f.widget.props.scale = 0.78 + 0.34 * k
+                        elseif ratio < 0.28 then
+                            local k = (ratio - 0.14) / 0.14
+                            f.widget.props.scale = 1.12 - 0.12 * k
+                        else
+                            f.widget.props.scale = 1.0
+                        end
+                        if ratio > 0.68 then
+                            f.widget.props.opacity = math.max(0.0, (1.0 - ratio) / 0.32)
+                        else
+                            f.widget.props.opacity = 1.0
+                        end
                     end
-                    applyProjectedTransform(f, uiX, uiY, 68.0, 26.0)
+                    applyProjectedTransform(f, uiX, uiY, 70.0, 26.0)
                 elseif f.shown then
                     f.shown = false
                     f.widget:SetVisible(false)
@@ -1015,19 +1197,21 @@ function WorldOverlay:PostUpdate(dt, camera, cameraNode)
             local scale = 1.0 / math.max(math.abs(rx) / halfW, math.abs(fy) / halfH, 0.001)
             local ex = math.max(18.0, math.min(uiScreenW - 136.0, cx + rx * scale - 54.0))
             local ey = math.max(edgeTop, math.min(uiScreenH - edgeBottom, cy - fy * scale - 14.0))
-            if ex < 276.0 and ey < 212.0 then
-                ey = 214.0
+            if ex < 304.0 and ey < 214.0 then
+                ey = 216.0
             end
-            local arrow = ">"
+            local arrow = "›"
             if math.abs(rx) >= math.abs(fy) then
-                arrow = (rx >= 0.0) and ">" or "<"
+                arrow = (rx >= 0.0) and "›" or "‹"
             else
-                arrow = (fy >= 0.0) and "^" or "v"
+                arrow = (fy >= 0.0) and "↑" or "↓"
             end
             local txt = string.format("%s %s %dm", arrow, (self.navTargetLabel_ ~= "" and self.navTargetLabel_ or "目标"), math.floor(dist + 0.5))
             if txt ~= self.offscreenLastText_ then
                 self.offscreenLastText_ = txt
-                self.offscreenLabel_:SetText(txt)
+                if self.offscreenLabel_ ~= nil then
+                    self.offscreenLabel_:SetText(txt)
+                end
             end
             if not self.offscreenShown_ then
                 self.offscreenShown_ = true
@@ -1042,6 +1226,37 @@ function WorldOverlay:PostUpdate(dt, camera, cameraNode)
         elseif self.offscreenShown_ then
             self.offscreenShown_ = false
             self.offscreenBox_:SetVisible(false)
+        end
+    end
+
+    -- 5. 更新 3D 铁板上方 120° 弧形火候环位置与脉冲相位
+    local arc = self.griddleArc_
+    if arc ~= nil then
+        if arc.visible then
+            arc.gauge.props.pulsePhase = self.elapsed_
+            local projPos = Vector3(arc.worldPos.x, arc.worldPos.y + 1.38, arc.worldPos.z)
+            local vis, uiX, uiY = projectToUI(camera, cameraNode, projPos, uiScale, screenW, screenH)
+            if vis then
+                if not arc.shown then
+                    arc.shown = true
+                    arc.widget:SetVisible(true)
+                end
+                local arcW, arcH = 180.0, 106.0
+                local tx = math.max(12.0, math.min(uiScreenW - arcW - 12.0, uiX - arcW * 0.5))
+                local ty = math.max(66.0, math.min(uiScreenH - arcH - 76.0, uiY - arcH * 0.85))
+                if math.abs(tx - arc.lastX) >= MOVE_EPSILON or math.abs(ty - arc.lastY) >= MOVE_EPSILON then
+                    arc.widget.props.translateX = tx
+                    arc.widget.props.translateY = ty
+                    arc.lastX = tx
+                    arc.lastY = ty
+                end
+            elseif arc.shown then
+                arc.shown = false
+                arc.widget:SetVisible(false)
+            end
+        elseif arc.shown then
+            arc.shown = false
+            arc.widget:SetVisible(false)
         end
     end
 end

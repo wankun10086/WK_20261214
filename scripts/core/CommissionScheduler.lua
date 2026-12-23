@@ -68,11 +68,11 @@ function CommissionScheduler.GetCandidates(state, ctx)
     if qStore.active_dynamic_id ~= nil and qStore.states[qStore.active_dynamic_id] == "ACTIVE" then
         return candidates
     end
-    -- 第一章高潮（MQ_06 阵雨前或 MQ_06/MQ_10 进行中）不插播动态委托，保护主线节奏
-    if not QuestManager.IsCompleted(state, "MQ_06") then
+    -- 第一章首夜高潮完成前或首夜危机/跨年任务进行中不插播动态委托，保护全四轨主线节奏（P0-07）
+    if not QuestManager.HasCompletedFirstNight(state) then
         return candidates
     end
-    if QuestManager.IsActive(state, "MQ_06") or QuestManager.IsActive(state, "MQ_10") then
+    if QuestManager.IsInFirstNightCrisis(state) or QuestManager.IsInEraTransitionQuest(state) then
         return candidates
     end
 
@@ -192,10 +192,10 @@ function CommissionScheduler.Tick(state, dt, ctx)
     if qStore.active_dynamic_id ~= nil and qStore.states[qStore.active_dynamic_id] == "ACTIVE" then
         return empty
     end
-    if not QuestManager.IsCompleted(state, "MQ_06") then
+    if not QuestManager.HasCompletedFirstNight(state) then
         return empty
     end
-    if QuestManager.IsActive(state, "MQ_06") or QuestManager.IsActive(state, "MQ_10") then
+    if QuestManager.IsInFirstNightCrisis(state) or QuestManager.IsInEraTransitionQuest(state) then
         return empty
     end
 
@@ -238,7 +238,7 @@ function CommissionScheduler.GetEraEventsForYear(year)
     local y = math.floor(GameState.SafeNum(year, 2015))
     local out = {}
     for i = 1, #QuestsData.dynamic_quests do
-        local def = QuestsData.dynamic_quests[i]
+        local def = QuestsData.dynamic_quests[i] --[[@as table]]
         if def.is_era_event == true then
             local minY = (type(def.year_range) == "table" and def.year_range[1]) or def.min_year or def.era_year or 2015
             local maxY = (type(def.year_range) == "table" and def.year_range[2]) or def.max_year or 2035

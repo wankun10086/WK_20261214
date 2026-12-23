@@ -1,9 +1,11 @@
----@class SaveManager
 --- 本地双备份存档（主档 + .bak + revision + schemaVersion）与可选 clientCloud 异步摘要同步
 --- 遵循 UrhoX 沙箱约束：不依赖标准 io 或文件删除库，无 File 环境自动降级为内存存储
+local EraData = require("data.era_2015_2035")
+
+---@class SaveManager
 local SaveManager = {}
 
-local SCHEMA_VERSION = 6
+local SCHEMA_VERSION = 7
 SaveManager.SCHEMA_VERSION = SCHEMA_VERSION
 local MAX_HISTORY_COUNT = 20
 local MAX_INT32 = 2147483647
@@ -14,12 +16,21 @@ local memoryStore = {}
 local lastBankByKey = {}
 local lastRevisionByKey = {}
 local forceDiskWriteFailForTest = false
+local memoryOnlyForTest = false
 
+--- 深拷贝并清洗 JSON 危险值（P2-01：NaN/±Inf 归零、稀疏整数表转字符串键防 cjson.encode 崩溃）
 ---@param val any
 ---@param seen? table
 ---@return any
 local function deepCopy(val, seen)
-    if type(val) ~= "table" then
+    local t = type(val)
+    if t == "number" then
+        if val ~= val or val == math.huge or val == -math.huge then
+            return 0.0
+        end
+        return val
+    end
+    if t ~= "table" then
         return val
     end
     seen = seen or {}
@@ -28,9 +39,40 @@ local function deepCopy(val, seen)
     end
     local copy = {}
     seen[val] = copy
+
+    -- 探测是否为可能触发 cjson "excessively sparse array" 的稀疏整数键表（如按年份 2015/2018 索引的表）
+    local intCount = 0
+    local strCount = 0
+    ---@type number
+    local maxIntKey = 0
+    ---@type number
+    local minIntKey = math.huge
+    for k in pairs(val) do
+        if type(k) == "number" and k == math.floor(k) and k >= 1 then
+            intCount = intCount + 1
+            if k > maxIntKey then maxIntKey = k end
+            if k < minIntKey then minIntKey = k end
+        else
+            strCount = strCount + 1
+        end
+    end
+    local stringifyIntKeys = (intCount > 0) and (
+        strCount > 0
+        or (maxIntKey > 32 and maxIntKey > intCount * 4)
+        or (minIntKey > 32)
+    )
+
     for k, v in pairs(val) do
-        local keyCopy = type(k) == "table" and deepCopy(k, seen) or k
-        if type(v) ~= "function" and type(v) ~= "userdata" and type(v) ~= "thread" then
+        local vt = type(v)
+        if vt ~= "function" and vt ~= "userdata" and vt ~= "thread" then
+            local keyCopy
+            if type(k) == "table" then
+                keyCopy = deepCopy(k, seen)
+            elseif stringifyIntKeys and type(k) == "number" then
+                keyCopy = tostring(k)
+            else
+                keyCopy = k
+            end
             copy[keyCopy] = deepCopy(v, seen)
         end
     end
@@ -68,6 +110,9 @@ end
 
 ---@return table|nil
 local function getFileApi()
+    if memoryOnlyForTest then
+        return nil
+    end
     local okFile, fileCtor = pcall(function() return File end)
     local okRead, readMode = pcall(function() return FILE_READ end)
     local okWrite, writeMode = pcall(function() return FILE_WRITE end)
@@ -203,7 +248,7 @@ local function mergeDefaults(target, defaults, seen)
     end
 end
 
---- 对旧版或缺失字段的局内存档执行就地迁移与一次性规范化（不再因 schemaVersion 不一致直接丢档）
+--- 对旧版或缺失关键子表的局内存档执行增量迁移（P2-01：最新 v6 完整存档不再无条件 mergeDefaults(GameState.New()) 避免幽灵回填污染）
 ---@param payload table
 ---@param fromVersion integer
 ---@return table
@@ -212,10 +257,31 @@ local function migrateRunState(payload, fromVersion)
         return payload
     end
     local srcVer = math.floor(tonumber(fromVersion) or tonumber(payload.schema_version) or 0)
+    local hadStoryTrack = (type(payload.story_track) == "string" and payload.story_track ~= "")
     local okGs, GameState = pcall(require, "core.GameState")
-    if okGs and type(GameState) == "table" and type(GameState.New) == "function" then
-        local defaults = GameState.New()
+
+    local missingCoreSections = (type(payload.world) ~= "table")
+        or (type(payload.resources) ~= "table")
+        or (type(payload.buildings) ~= "table")
+        or (type(payload.quests) ~= "table")
+        or (type(payload.startup) ~= "table")
+        or (type(payload.stats) ~= "table")
+        or (type(payload.profile) ~= "table")
+
+    if (srcVer < 6 or missingCoreSections)
+        and okGs and type(GameState) == "table" and type(GameState.New) == "function" then
+        local defaults = GameState.New({ start_year = tonumber(payload.start_year) or tonumber(payload.year) or 2015 })
+        -- 避免回填覆盖玩家原有空数组/空记录（如 timeline / visited_routes）
+        if type(payload.stats) == "table" and type(payload.stats.timeline) == "table" then
+            defaults.stats.timeline = {}
+        end
+        if type(payload.route) == "table" and type(payload.route.visited_routes) == "table" then
+            defaults.route.visited_routes = {}
+        end
         mergeDefaults(payload, defaults)
+    end
+    if okGs and type(GameState) == "table" and type(GameState.EnsureNarrativeState) == "function" then
+        GameState.EnsureNarrativeState(payload)
     end
 
     local normalized = false
@@ -281,12 +347,20 @@ local function migrateRunState(payload, fromVersion)
         normalized = true
     end
     if type(payload.era_archetype) ~= "string" or payload.era_archetype == "" then
-        local okEra, EraData = pcall(require, "data.era_2015_2035")
-        if okEra and type(EraData) == "table" and type(EraData.getEraArchetype) == "function" then
+        if type(EraData) == "table" and type(EraData.getEraArchetype) == "function" then
             local arch = EraData.getEraArchetype(payload.year or payload.start_year or 2015)
             payload.era_archetype = (type(arch) == "table" and arch.id) or "era_mobile_boom"
         else
             payload.era_archetype = "era_mobile_boom"
+        end
+        normalized = true
+    end
+    if not hadStoryTrack then
+        payload.story_track = nil
+        if okGs and type(GameState) == "table" and type(GameState.EnsureStoryTrack) == "function" then
+            GameState.EnsureStoryTrack(payload)
+        else
+            payload.story_track = payload.era_archetype or "era_mobile_boom"
         end
         normalized = true
     end
@@ -335,6 +409,52 @@ local function migrateRunState(payload, fromVersion)
         normalized = true
     end
 
+    -- 4. v7 Sprint 2 词条盘 / AI 替回 / 动态犹大 / 黑天鹅 / 永久伤疤 / 毒舌账单增量迁移（绝不触发完整重开）
+    if type(payload.synergy_deck) ~= "table" then
+        payload.synergy_deck = {
+            max_slots = 4,
+            slots = { false, false, false, false, false, false },
+            unlocked_cards = {},
+            equipped_map = {},
+        }
+        normalized = true
+    end
+    if type(payload.ai_reply) ~= "table" then
+        payload.ai_reply = {
+            enabled = false,
+            count = 0,
+            targets = {},
+            samples = {},
+            exposed_2030 = false,
+        }
+        normalized = true
+    end
+    if type(payload.judas_state) ~= "table" then
+        payload.judas_state = {
+            risk_score = 0,
+            triggered = false,
+            resolved = false,
+            choice_id = nil,
+            trigger_year = 0,
+            betrayed_npc = "chen_xiaoman",
+        }
+        normalized = true
+    end
+    if type(payload.black_swan_done) ~= "table" then
+        payload.black_swan_done = {}
+        normalized = true
+    end
+    if type(payload.memory) == "table" then
+        if type(payload.memory.scars) ~= "table" then
+            payload.memory.scars = {}
+            normalized = true
+        end
+        if type(payload.memory.receipt_deeds) ~= "table" then
+            payload.memory.receipt_deeds = {}
+            normalized = true
+        end
+    end
+
     payload.schema_version = SCHEMA_VERSION
     if srcVer ~= SCHEMA_VERSION or normalized then
         print(string.format("[SaveManager] Migrated run save schemaVersion %d -> %d", srcVer, SCHEMA_VERSION))
@@ -365,6 +485,7 @@ local function decodeEnvelope(fileApi, raw)
         schemaVersion = sv,
         revision = rev,
         savedAt = tonumber(decoded.savedAt) or 0,
+        tombstone = decoded.tombstone == true,
         payload = decoded.payload,
     }
 end
@@ -395,6 +516,9 @@ local function readDualSlot(baseKey)
     end
 
     if not fileApi then
+        if type(mem) == "table" and mem.tombstone == true then
+            return nil, memRev, 1, memSchema
+        end
         if memPayload ~= nil then
             return deepCopy(memPayload), memRev, 1, memSchema
         end
@@ -425,16 +549,28 @@ local function readDualSlot(baseKey)
 
     if bestDisk ~= nil then
         -- 若写盘失败曾降级落入 memoryStore 且版本更新，优先回读内存最新副本
-        if memPayload ~= nil and memRev > bestDisk.revision then
+        if type(mem) == "table" and memRev > bestDisk.revision then
             lastRevisionByKey[baseKey] = memRev
-            return deepCopy(memPayload), memRev, bestBank, memSchema
+            if mem.tombstone == true then
+                return nil, memRev, bestBank, memSchema
+            end
+            if memPayload ~= nil then
+                return deepCopy(memPayload), memRev, bestBank, memSchema
+            end
         end
         lastBankByKey[baseKey] = bestBank
         lastRevisionByKey[baseKey] = bestDisk.revision
+        if bestDisk.tombstone == true then
+            return nil, bestDisk.revision, bestBank, math.floor(tonumber(bestDisk.schemaVersion) or 0)
+        end
         return bestDisk.payload, bestDisk.revision, bestBank, math.floor(tonumber(bestDisk.schemaVersion) or 0)
     end
 
     -- 磁盘主/备文件均不存在或读取失败时，回读 memoryStore 兜底副本
+    if type(mem) == "table" and mem.tombstone == true then
+        lastRevisionByKey[baseKey] = memRev
+        return nil, memRev, nil, memSchema
+    end
     if memPayload ~= nil then
         lastRevisionByKey[baseKey] = memRev
         return deepCopy(memPayload), memRev, nil, memSchema
@@ -453,12 +589,20 @@ local function writeDualSlot(baseKey, payload)
     local fileApi = getFileApi()
     local nextRev = (lastRevisionByKey[baseKey] or 0) + 1
     if not fileApi then
-        memoryStore[baseKey] = {
+        local envelope = {
             schemaVersion = SCHEMA_VERSION,
             revision = nextRev,
             savedAt = os.time(),
             payload = deepCopy(payload),
         }
+        local jsonLib = getJsonLib()
+        if jsonLib then
+            local okEnc, encoded = pcall(jsonLib.encode, envelope)
+            if not okEnc or type(encoded) ~= "string" then
+                return false, "json_encode_failed"
+            end
+        end
+        memoryStore[baseKey] = envelope
         lastRevisionByKey[baseKey] = nextRev
         lastBankByKey[baseKey] = 1
         return true, "memory"
@@ -510,18 +654,51 @@ end
 
 ---@param baseKey string
 local function clearDualSlot(baseKey)
+    local prevRev = math.floor(tonumber(lastRevisionByKey[baseKey]) or 0)
+    local fileApi = getFileApi()
+    if fileApi and prevRev <= 0 then
+        local _, existingRev = readDualSlot(baseKey)
+        prevRev = existingRev
+    end
+    local tombRev = prevRev + 1
+
     memoryStore[baseKey] = nil
     lastBankByKey[baseKey] = nil
     lastRevisionByKey[baseKey] = nil
 
-    local fileApi = getFileApi()
     if not fileApi then
         return
     end
     local primaryPath, backupPath = getSlotPaths(baseKey)
+    local stillExists = false
     if fileApi.fileSystem and type(fileApi.fileSystem.Delete) == "function" then
         pcall(function() fileApi.fileSystem:Delete(primaryPath) end)
         pcall(function() fileApi.fileSystem:Delete(backupPath) end)
+        if type(fileApi.fileSystem.FileExists) == "function" then
+            local ok1, ex1 = pcall(function() return fileApi.fileSystem:FileExists(primaryPath) end)
+            local ok2, ex2 = pcall(function() return fileApi.fileSystem:FileExists(backupPath) end)
+            stillExists = (ok1 and ex1 == true) or (ok2 and ex2 == true)
+        end
+    else
+        stillExists = true
+    end
+
+    -- P2-01：若受限文件系统删除失败或无 Delete API，写入递增版本号的墓碑信封，根治删档后僵尸旧档复活
+    if stillExists then
+        local tombEnvelope = {
+            schemaVersion = SCHEMA_VERSION,
+            revision = tombRev,
+            savedAt = os.time(),
+            tombstone = true,
+            payload = {},
+        }
+        local okEnc, encoded = pcall(fileApi.cjson.encode, tombEnvelope)
+        if okEnc and type(encoded) == "string" then
+            writeRawFile(fileApi, primaryPath, encoded)
+            writeRawFile(fileApi, backupPath, encoded)
+        end
+        memoryStore[baseKey] = tombEnvelope
+        lastRevisionByKey[baseKey] = tombRev
     end
 end
 
@@ -583,15 +760,17 @@ function SaveManager.LoadRun(slotId)
     return payload, nil
 end
 
---- 判断指定槽位是否存在有效 3D 存档
+--- 判断指定槽位是否存在有效 3D 存档（P2-01：轻量头检查，不再每次构造 GameState.New() 执行重度迁移）
 ---@param slotId? integer 默认 1
 ---@return boolean
 function SaveManager.HasRun(slotId)
-    local state = SaveManager.LoadRun(slotId)
-    if type(state) ~= "table" or state.finished == true then
+    local slot = math.max(1, math.floor(tonumber(slotId) or 1))
+    local baseKey = string.format("run_slot_%d", slot)
+    local payload = readDualSlot(baseKey)
+    if type(payload) ~= "table" or payload.finished == true then
         return false
     end
-    return type(state.world) == "table" or type(state.year) == "number" or type(state.quests) == "table"
+    return type(payload.world) == "table" or type(payload.year) == "number" or type(payload.quests) == "table"
 end
 
 --- 清除指定槽位的当前局存档
@@ -863,16 +1042,22 @@ function SaveManager.LoadSettings()
         return defaults
     end
     local vol = tonumber(payload.master_volume)
-    if vol == nil or vol ~= vol then vol = defaults.master_volume end
-    vol = math.max(0.0, math.min(1.0, vol))
+    local volNum = defaults.master_volume
+    if vol ~= nil and vol == vol then
+        volNum = vol
+    end
+    volNum = math.max(0.0, math.min(1.0, volNum))
 
     local sens = tonumber(payload.camera_sensitivity)
-    if sens == nil or sens ~= sens then sens = defaults.camera_sensitivity end
-    sens = math.max(0.3, math.min(2.5, sens))
+    local sensNum = defaults.camera_sensitivity
+    if sens ~= nil and sens == sens then
+        sensNum = sens
+    end
+    sensNum = math.max(0.3, math.min(2.5, sensNum))
 
     return {
-        master_volume = math.floor(vol * 100.0 + 0.5) / 100.0,
-        camera_sensitivity = math.floor(sens * 100.0 + 0.5) / 100.0,
+        master_volume = math.floor(volNum * 100.0 + 0.5) / 100.0,
+        camera_sensitivity = math.floor(sensNum * 100.0 + 0.5) / 100.0,
         invert_y = payload.invert_y == true,
     }
 end
@@ -914,6 +1099,12 @@ end
 ---@param enabled boolean
 function SaveManager._SetForceDiskWriteFailForTest(enabled)
     forceDiskWriteFailForTest = (enabled == true)
+end
+
+--- 切换纯内存测试模式（跳过磁盘落盘但保留 cjson 编码校验，避免压测污染玩家真实存档）
+---@param enabled boolean
+function SaveManager._SetMemoryOnlyForTest(enabled)
+    memoryOnlyForTest = (enabled == true)
 end
 
 return SaveManager

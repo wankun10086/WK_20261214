@@ -15,11 +15,11 @@ local StallService = require("core.StallService")
 local EraChoiceService = require("core.EraChoiceService")
 local TimeCycleManager = require("core.TimeCycleManager")
 local LifeDimensionService = require("core.LifeDimensionService")
+local NarrativeTheaterService = require("core.NarrativeTheaterService")
 local WorldLayout = require("data.world_layout")
 local NpcsData = require("data.npcs_m0")
 
 local CUSTOMER_SPAWN_INTERVAL = 3.2
-local RAIN_SPAWN_INTERVAL = 5.4
 local BASE_SPAWN_BY_LEVEL = {
     [1] = 3.2,
     [2] = 2.6,
@@ -29,9 +29,15 @@ local BASE_SPAWN_BY_LEVEL = {
 local MAX_NORMAL_QUEUE = 4
 local CRIT_WINDOW_START = 0.62
 local CRIT_WINDOW_END = 0.98
+local TOPPING_STAGE_END = 0.32
+local SAUCE_STAGE_END = 0.58
 local FLIP_COOLDOWN = 0.40
 local FLIP_PRE_CRIT_CAP = 0.58
 local FLIP_SPEED_BOOST = 0.35
+local FEVER_DURATION = 15.0
+local FEVER_COMBO_THRESHOLD = 3
+local FEVER_SPEED_MULT = 1.45
+local HITSTOP_PERFECT_FLIP = 0.045
 local DIALOGUE_CAM_DURATION = 2.2
 local VISUAL_BUBBLE_DIST_SQ = 28.0 * 28.0
 local DYNAMIC_COMM_MIN_INTERVAL = 45.0
@@ -51,6 +57,8 @@ local REGRET_IDS = { "REGRET_01", "REGRET_02", "REGRET_03", "REGRET_04", "REGRET
 ---@field openSupplyPicker? fun(packs: table[], cash: number, weather: string, onPick: fun(packId: string))
 ---@field openDaySettlement? fun(summary: table, onConfirm?: fun())
 ---@field openEraChoice? fun(eraKey: string, cfg: table, onChosen?: fun(opt: table))
+---@field onGriddleArcChanged? fun(arcState: table)
+---@field onSilentCookingDeed? fun(deedId: string, detail?: table)
 ---@field onStateChanged? fun(reason: string)
 
 ---@class StallGameplayContext
@@ -79,10 +87,19 @@ local REGRET_IDS = { "REGRET_01", "REGRET_02", "REGRET_03", "REGRET_04", "REGRET
 ---@field ui_ StallGameplayUIBridge
 ---@field cookElapsed_ number
 ---@field inCookRing_ boolean
+---@field cookStage_ string
+---@field dishToppingDone_ boolean
+---@field dishSauceDone_ boolean
+---@field pendingSilentDeedId_ string|nil
+---@field luCustomerActive_ boolean
+---@field feverTimer_ number
+---@field feverActive_ boolean
+---@field lastArcSig_ string
 ---@field flipCooldown_ number
 ---@field flipBoostUsed_ boolean
 ---@field spawnTimer_ number
 ---@field mq06RainStarted_ boolean
+---@field mq2005RainStarted_ boolean
 ---@field linMoActive_ boolean
 ---@field linMoRemaining_ integer
 ---@field linMoCustomerId_ integer|nil
@@ -153,15 +170,16 @@ local function calcSpawnInterval(state)
         buffMult = buffMult * 1.20
     end
     local onlineMult = GameState.Clamp(GameState.SafeNum(stall.online_order_mult, 1.0), 0.50, 3.00)
+    ---@type number
     local eraTrafficMult = 1.0
     if type(LifeDimensionService.GetEraArchetype) == "function" and (state.start_year or 2015) ~= 2015 then
         local arch = LifeDimensionService.GetEraArchetype(state.year or 2015)
         if type(arch) == "table" and type(arch.traffic_mult) == "number" then
-            eraTrafficMult = GameState.Clamp(arch.traffic_mult, 0.80, 1.25)
+            eraTrafficMult = GameState.Clamp(arch.traffic_mult, 0.80, 1.25) or 1.0
         end
     end
 
-    local totalMult = math.max(0.35, repMult * timeMult * weatherMult * buffMult * onlineMult * eraTrafficMult)
+    local totalMult = math.max(0.35, repMult * timeMult * weatherMult * buffMult * onlineMult * (eraTrafficMult or 1.0))
     return GameState.Clamp(baseInterval / totalMult, 0.85, 6.5)
 end
 
@@ -214,13 +232,17 @@ local function buildUiBridge(ctx)
     ui.openDaySettlement = raw.openDaySettlement or (modal and function(summary, onConfirm)
         modal:ShowDaySettlement(summary, onConfirm)
     end)
-    ui.openEraChoice = raw.openEraChoice or (modal and function(eraKey, cfg, onChosen)
+    ui.openEraChoice = raw.openEraChoice or (modal and function(_eraKey, cfg, onChosen)
         modal:ShowEraChoice(cfg, function(opt)
             if type(onChosen) == "function" then
                 onChosen(opt)
             end
         end)
     end)
+    ui.onGriddleArcChanged = raw.onGriddleArcChanged or (overlay and type(overlay.SetGriddleArcState) == "function" and function(arcState)
+        overlay:SetGriddleArcState(arcState)
+    end or nil)
+    ui.onSilentCookingDeed = raw.onSilentCookingDeed
     ui.onStateChanged = raw.onStateChanged
     return ui
 end
@@ -280,6 +302,130 @@ end
 local function isTrashCleaned(state, idx)
     local flags = state.quests and state.quests.flags
     return type(flags) == "table" and flags["trash_cleaned_" .. tostring(idx)] == true
+end
+
+--- 查询当前是否允许踩圈支起 Lv1 摊位（兼容 2015 / 2008 / 2020 / 2024 四条开局轨道）
+---@param state table
+---@return boolean
+local function isLv1BuildQuestUnlocked(state)
+    return QuestManager.IsActive(state, "MQ_04") or QuestManager.IsCompleted(state, "MQ_03")
+        or QuestManager.IsActive(state, "MQ08_03") or QuestManager.IsCompleted(state, "MQ08_02")
+        or QuestManager.IsActive(state, "MQ20_04") or QuestManager.IsCompleted(state, "MQ20_03")
+        or QuestManager.IsActive(state, "MQ24_07")
+end
+
+--- 查询是否已完成任意年代线的首夜核心试炼（优先走 QuestManager 跨轨接口，彻底解耦 MQ_06 硬编码）
+---@param state table
+---@return boolean
+local function hasCompletedFirstNight(state)
+    if type(QuestManager.HasCompletedFirstNight) == "function" then
+        return QuestManager.HasCompletedFirstNight(state) == true
+    end
+    return QuestManager.IsCompleted(state, "MQ_06")
+        or QuestManager.IsCompleted(state, "MQ08_04")
+        or QuestManager.IsCompleted(state, "MQ20_05")
+        or QuestManager.IsCompleted(state, "MQ24_03")
+end
+
+--- 查询是否已跨过首段时代门槛（兼容 2008 / 2015 / 2020 / 2024 四轨）
+---@param state table
+---@return boolean
+local function hasCrossedFirstEra(state)
+    if type(QuestManager.HasCrossedFirstEra) == "function" then
+        return QuestManager.HasCrossedFirstEra(state) == true
+    end
+    local curYear = math.floor(GameState.SafeNum(state and state.year, 2015))
+    local startYear = math.floor(GameState.SafeNum(state and state.start_year, 2015))
+    return QuestManager.IsCompleted(state, "MQ_10") or (curYear > startYear)
+end
+
+local blueprintSvcCached_ = nil
+local blueprintSvcChecked_ = false
+local synergySvcCached_ = nil
+local synergySvcChecked_ = false
+
+--- 安全延迟加载 EraSynergyService（兼容并行开发顺序，零报错）
+---@return table|nil
+local function getEraSynergyService()
+    if not synergySvcChecked_ then
+        synergySvcChecked_ = true
+        local okSyn, synMod = pcall(require, "core.EraSynergyService")
+        if okSyn and type(synMod) == "table" then
+            synergySvcCached_ = synMod
+        end
+    end
+    return synergySvcCached_
+end
+
+--- 检查某项铁板「以做代说」事迹是否已触发过（幂等防重）
+---@param state table|nil
+---@param deedId string
+---@return boolean
+local function hasRecordedSilentDeed(state, deedId)
+    if type(state) ~= "table" then
+        return false
+    end
+    local flags = state.quests and state.quests.flags
+    if type(flags) == "table" and flags["silent_deed_" .. deedId] == true then
+        return true
+    end
+    local mem = state.memory
+    local deeds = type(mem) == "table" and mem.receipt_deeds or nil
+    if type(deeds) == "table" then
+        if deeds[deedId] ~= nil then
+            return true
+        end
+        for i = 1, #deeds do
+            local d = deeds[i]
+            if type(d) == "table" and (d.id == deedId or d.deed_id == deedId) then
+                return true
+            end
+        end
+    end
+    return false
+end
+
+--- 安全计算当前铁板黄金火候区（支持蓝图树 crit_window_add 拓宽，默认保持 [0.62, 0.98] 兼容 Bot）
+---@param state table
+---@return number heatZoneMin, number heatZoneMax
+local function getCritWindowRange(state)
+    if not blueprintSvcChecked_ then
+        blueprintSvcChecked_ = true
+        local okBp, bpMod = pcall(require, "core.BlueprintTreeService")
+        if okBp and type(bpMod) == "table" then
+            blueprintSvcCached_ = bpMod
+        end
+    end
+    local add = 0.0
+    if blueprintSvcCached_ ~= nil and type(blueprintSvcCached_.GetBonus) == "function" then
+        local okVal, val = pcall(blueprintSvcCached_.GetBonus, state, "crit_window_add")
+        if okVal and type(val) == "number" and val > 0.0 then
+            add = math.min(0.12, val)
+        end
+    end
+    local minWin = math.max(0.50, CRIT_WINDOW_START - add)
+    return minWin, CRIT_WINDOW_END
+end
+
+--- 查询当前是否开放 Lv2 升级与帮工招募（兼容 2015 / 2008 / 2020 / 2024 四条开局轨道）
+---@param state table
+---@return boolean
+local function isLv2AndHelperUnlocked(state)
+    return hasCompletedFirstNight(state)
+        or QuestManager.IsActive(state, "MQ_07")
+        or QuestManager.IsActive(state, "MQ08_07") or QuestManager.IsCompleted(state, "MQ08_06")
+        or QuestManager.IsActive(state, "MQ20_07") or QuestManager.IsCompleted(state, "MQ20_06")
+        or QuestManager.IsCompleted(state, "MQ24_07")
+end
+
+--- 查询当前是否开放 Lv3 夜市网红大排档升级
+---@param state table
+---@return boolean
+local function isLv3StallUnlocked(state)
+    return (QuestManager.IsCompleted(state, "MQ_07") and QuestManager.IsCompleted(state, "MQ_09"))
+        or QuestManager.IsCompleted(state, "MQ08_09")
+        or QuestManager.IsCompleted(state, "MQ20_08")
+        or QuestManager.IsCompleted(state, "MQ24_08")
 end
 
 --- 安全检查是否满足老周赊账救济包条件
@@ -360,10 +506,30 @@ function StallGameplay3D.Create(ctx)
 
     self.cookElapsed_ = 0.0
     self.inCookRing_ = false
+    self.cookStage_ = "idle"
+    self.dishToppingDone_ = false
+    self.dishSauceDone_ = false
+    self.pendingSilentDeedId_ = nil
+    self.luCustomerActive_ = false
+    self.feverTimer_ = 0.0
+    self.feverActive_ = false
+    self.lastArcSig_ = ""
     self.flipCooldown_ = 0.0
     self.flipBoostUsed_ = false
     self.spawnTimer_ = 1.0
+
+    -- 若 VfxAudioManager 尚未绑定相机震动回调，自动桥接到 PlayerController
+    if self.vfx_ ~= nil and self.player_ ~= nil
+        and type(self.vfx_.SetCameraShakeHandler) == "function"
+        and type(self.player_.TriggerScreenShake) == "function"
+        and self.vfx_.cameraShakeHandler_ == nil then
+        local playerRef = self.player_
+        self.vfx_:SetCameraShakeHandler(function(intensity, duration)
+            playerRef:TriggerScreenShake(intensity, duration)
+        end)
+    end
     self.mq06RainStarted_ = false
+    self.mq2005RainStarted_ = false
     self.linMoActive_ = false
     self.linMoRemaining_ = 0
     self.linMoCustomerId_ = nil
@@ -374,6 +540,7 @@ function StallGameplay3D.Create(ctx)
     self.laoChenGreeted_ = false
     self.dialogueCamTimer_ = 0.0
     self.outOfStockWarnTimer_ = 0.0
+    self.ambientWhisperTimer_ = 12.0
     self.activeCustomerBubbleKeys_ = {}
 
     self:_registerRings()
@@ -433,7 +600,8 @@ end
 function StallGameplay3DInstance:_enterBriefDialogue(lookX, lookZ)
     if self.player_ ~= nil then
         self.player_:LookAtPoint(lookX, lookZ)
-        if self.player_:GetCameraMode() ~= "era_flyover" then
+        local curMode = self.player_:GetCameraMode()
+        if curMode ~= "era_flyover" and curMode ~= "theater" then
             self.player_:SetCameraMode("dialogue")
             self.dialogueCamTimer_ = DIALOGUE_CAM_DURATION
         end
@@ -484,6 +652,8 @@ function StallGameplay3DInstance:_registerPoints()
         getLabel = function()
             if QuestManager.IsActive(self.state_, "MQ_01") then
                 return "与老周交谈"
+            elseif QuestManager.IsActive(self.state_, "MQ08_01") then
+                return "找老周打听08行情"
             elseif (not QuestManager.IsActive(self.state_, "MQ_02")) and canUseRescueSupply(self.state_) then
                 return "向老周赊救济料"
             end
@@ -492,6 +662,8 @@ function StallGameplay3DInstance:_registerPoints()
         getSubLabel = function()
             if QuestManager.IsActive(self.state_, "MQ_01") then
                 return "领取二手推车线索"
+            elseif QuestManager.IsActive(self.state_, "MQ08_01") then
+                return "领市场行情手抄本 + 现钞 ¥350"
             elseif (not QuestManager.IsActive(self.state_, "MQ_02")) and canUseRescueSupply(self.state_) then
                 return "免费 +10份冷面料 · ¥0"
             end
@@ -538,6 +710,10 @@ function StallGameplay3DInstance:_registerPoints()
                 return "领老周赊账救济包"
             elseif QuestManager.IsActive(self.state_, "MQ_03") then
                 return "采买20份冷面料"
+            elseif QuestManager.IsActive(self.state_, "MQ08_02") then
+                return "老城现钞采买食材"
+            elseif QuestManager.IsActive(self.state_, "MQ20_03") then
+                return "采买保供食材包"
             end
             return "补给冷面食材"
         end,
@@ -554,7 +730,7 @@ function StallGameplay3DInstance:_registerPoints()
         end,
     })
 
-    -- 4. 踩圈支起 Lv1 烤冷面摊 (MQ_04)
+    -- 4. 踩圈支起 Lv1 烤冷面摊 (MQ_04 / MQ08_03 / MQ20_04 / MQ24_07)
     inter:RegisterPoint({
         id = "stall_pad_lv1",
         interactId = "stall_pad_lv1",
@@ -565,8 +741,26 @@ function StallGameplay3DInstance:_registerPoints()
         ringId = "ring_stall_lv1",
         priority = 32,
         actionKind = "build",
-        label = "支起烤冷面摊",
-        subLabel = "踩圈1秒或点击原地出摊",
+        getLabel = function()
+            if QuestManager.IsActive(self.state_, "MQ08_03") then
+                return "支起实业小吃摊"
+            elseif QuestManager.IsActive(self.state_, "MQ20_04") then
+                return "支起社区保供摊"
+            elseif QuestManager.IsActive(self.state_, "MQ24_07") then
+                return "支起AI快闪体验摊"
+            end
+            return "支起烤冷面摊"
+        end,
+        getSubLabel = function()
+            if QuestManager.IsActive(self.state_, "MQ08_03") then
+                return "2008 实体档口原地开张"
+            elseif QuestManager.IsActive(self.state_, "MQ20_04") then
+                return "2020 便民保供出餐点"
+            elseif QuestManager.IsActive(self.state_, "MQ24_07") then
+                return "2024 情绪消费夜市快闪联动"
+            end
+            return "踩圈1秒或点击原地出摊"
+        end,
         enabled = false,
         onTrigger = function()
             self:_onBuildLv1Stall()
@@ -670,7 +864,7 @@ function StallGameplay3DInstance:_registerPoints()
             return string.format("需 %s（还差 %s）", GameState.FormatMoney(cost), GameState.FormatMoney(need))
         end,
         canAutoTrigger = function()
-            if not QuestManager.IsCompleted(self.state_, "MQ_09") then
+            if not isLv3StallUnlocked(self.state_) then
                 return false
             end
             local ok = StallService.CanUpgradeStall(self.state_, 3)
@@ -760,12 +954,20 @@ function StallGameplay3DInstance:_registerPoints()
         getLabel = function()
             if QuestManager.IsActive(self.state_, "MQ_03_01") then
                 return "2020 社区保供对接"
+            elseif QuestManager.IsActive(self.state_, "MQ20_03") then
+                return "领2020保供通行证"
+            elseif QuestManager.IsActive(self.state_, "MQ24_07") then
+                return "对接AI快闪摊位"
             end
             return "与老陈交谈"
         end,
         getSubLabel = function()
             if QuestManager.IsActive(self.state_, "MQ_03_01") then
                 return "韧性大考 3 选 1 抉择"
+            elseif QuestManager.IsActive(self.state_, "MQ20_03") then
+                return "老陈协调便民保供与备货"
+            elseif QuestManager.IsActive(self.state_, "MQ24_07") then
+                return "2024 情绪消费夜市快闪联动"
             end
             local st = QuestManager.GetState(self.state_, "SQ_01")
             if st == "AVAILABLE" then
@@ -791,8 +993,16 @@ function StallGameplay3DInstance:_registerPoints()
         mode = "prompt",
         priority = 18,
         actionKind = "talk",
-        label = "找梅姐聊聊",
+        getLabel = function()
+            if QuestManager.IsActive(self.state_, "MQ08_05") then
+                return "向梅姐学秘制配方"
+            end
+            return "找梅姐聊聊"
+        end,
         getSubLabel = function()
+            if QuestManager.IsActive(self.state_, "MQ08_05") then
+                return "2008 实体高毛利秘制配方免费传授"
+            end
             local st = QuestManager.GetState(self.state_, "SQ_02")
             if st == "AVAILABLE" then
                 return "接取支线：秘制辣椒油"
@@ -824,12 +1034,16 @@ function StallGameplay3DInstance:_registerPoints()
         getLabel = function()
             if QuestManager.IsActive(self.state_, "MQ_05_01") then
                 return "与苏念重温十五载"
+            elseif QuestManager.IsActive(self.state_, "MQ20_01") then
+                return "与苏念聊2020云毕业"
             end
             return "与苏念聊聊"
         end,
         getSubLabel = function()
             if QuestManager.IsActive(self.state_, "MQ_05_01") then
                 return "十五载平行回信抉择"
+            elseif QuestManager.IsActive(self.state_, "MQ20_01") then
+                return "冷清南门 · 补拍2020云毕业照"
             elseif QuestManager.IsActive(self.state_, "MQ_06") and not self.state_.buildings.rain_awning_up then
                 return "快去撑起摊位防雨棚！"
             elseif QuestManager.GetState(self.state_, "SQ_03") == "AVAILABLE" then
@@ -842,7 +1056,7 @@ function StallGameplay3DInstance:_registerPoints()
         end,
     })
 
-    -- 10. SQ_03 南门拱门合影点
+    -- 10. SQ_03 / MQ20_01 南门拱门留念合影点
     inter:RegisterPoint({
         id = "LM_A1_photo",
         interactId = "LM_A1_photo",
@@ -853,11 +1067,21 @@ function StallGameplay3DInstance:_registerPoints()
         ringId = "ring_sq03_arch",
         priority = 24,
         actionKind = "interact",
-        label = "毕业拱门合影",
-        subLabel = "与苏念定格2015青春留念",
+        getLabel = function()
+            if QuestManager.IsActive(self.state_, "MQ20_01") then
+                return "补拍2020云毕业照"
+            end
+            return "毕业拱门合影"
+        end,
+        getSubLabel = function()
+            if QuestManager.IsActive(self.state_, "MQ20_01") then
+                return "与苏念在冷清南门定格2020青春"
+            end
+            return "与苏念定格2015青春留念"
+        end,
         enabled = false,
         onTrigger = function()
-            self:_onCompleteSq03Photo()
+            self:_onInteractSouthGatePhoto()
         end,
     })
 
@@ -900,28 +1124,43 @@ function StallGameplay3DInstance:SyncFromState()
 
     local mq02Active = QuestManager.IsActive(st, "MQ_02")
     local mq03Active = QuestManager.IsActive(st, "MQ_03")
-    local mq03Done = QuestManager.IsCompleted(st, "MQ_03")
-    local mq04Active = QuestManager.IsActive(st, "MQ_04")
     local mq06Active = QuestManager.IsActive(st, "MQ_06")
-    local mq06Done = QuestManager.IsCompleted(st, "MQ_06")
-    local mq07Active = QuestManager.IsActive(st, "MQ_07")
+    local mq0802Active = QuestManager.IsActive(st, "MQ08_02")
+    local mq0802Done = QuestManager.IsCompleted(st, "MQ08_02")
+    local mq2001Active = QuestManager.IsActive(st, "MQ20_01")
+    local mq2003Active = QuestManager.IsActive(st, "MQ20_03")
+    local mq2003Done = QuestManager.IsCompleted(st, "MQ20_03")
+    local mq2005Active = QuestManager.IsActive(st, "MQ20_05")
+    local mq2407Active = QuestManager.IsActive(st, "MQ24_07")
     local sq01Active = QuestManager.IsActive(st, "SQ_01")
     local sq03Active = QuestManager.IsActive(st, "SQ_03")
 
-    -- 严守任务阶段门禁：防止 MQ_03 提前建 Lv1 或 MQ_06 提前升 Lv2 导致永久软锁
+    if type(LifeDimensionService.SyncDistrictUnlocks) == "function" then
+        LifeDimensionService.SyncDistrictUnlocks(st)
+    end
+
+    -- 严守任务阶段门禁：防止提前建 Lv1 或提前升 Lv2 导致软锁，同时兼容 2008 / 2015 / 2020 / 2024 四轨
     local stallBuilt = (b.stall_level or 0) >= 1
     local dqRainActive = QuestManager.IsActive(st, "DQ_RAIN_AWNING")
-    local canBuildLv1 = (not stallBuilt) and (mq04Active or mq03Done)
-    local needRainAwning = (dqRainActive and stallBuilt and (not b.rain_awning_up))
+    local lv2Unlocked = isLv2AndHelperUnlocked(st)
+    local canBuildLv1 = (not stallBuilt) and isLv1BuildQuestUnlocked(st)
+    local needRainAwning = ((dqRainActive or mq2005Active) and stallBuilt and (not b.rain_awning_up))
         or ((mq06Active or st.world.weather == "rain") and stallBuilt and (b.stall_level == 1) and (not b.rain_awning_up))
-    local canShowLv2Pad = stallBuilt and (b.stall_level == 1) and (mq07Active or mq06Done)
+    local canShowLv2Pad = stallBuilt and (b.stall_level == 1) and lv2Unlocked
     local canShowLv3Pad = stallBuilt and (b.stall_level == 2) and (b.has_parttime_helper == true)
-        and QuestManager.IsCompleted(st, "MQ_07") and QuestManager.IsCompleted(st, "MQ_09")
+        and isLv3StallUnlocked(st)
     local canShowLv4Pad = stallBuilt and (b.stall_level == 3)
     local helperCount = math.floor(GameState.SafeNum(b.helper_count, b.has_parttime_helper and 1 or 0))
     local maxHelpers = StallService.GetMaxHelpers(st)
-    local canShowHelperPad = (b.stall_level >= 2) and (helperCount < maxHelpers) and (mq07Active or mq06Done)
-    local canUseSupply = QuestManager.IsCompleted(st, "MQ_02") or mq03Active or stallBuilt or canUseRescueSupply(st)
+    local canShowHelperPad = (b.stall_level >= 2) and (helperCount < maxHelpers) and lv2Unlocked
+    local canUseSupply = QuestManager.IsCompleted(st, "MQ_02")
+        or mq03Active
+        or mq0802Active or mq0802Done
+        or mq2003Active or mq2003Done
+        or mq2407Active
+        or stallBuilt
+        or canUseRescueSupply(st)
+    local canPhotoArch = sq03Active or mq2001Active
 
     if inter ~= nil then
         inter:SetPointEnabled("prop_laozhou_cart", mq02Active)
@@ -933,12 +1172,12 @@ function StallGameplay3DInstance:SyncFromState()
         inter:SetPointEnabled("stall_pad_lv3", canShowLv3Pad)
         inter:SetPointEnabled("stall_pad_lv4", canShowLv4Pad)
         inter:SetPointEnabled("stall_hire_helper", canShowHelperPad)
-        inter:SetPointEnabled("LM_A1_photo", sq03Active)
+        inter:SetPointEnabled("LM_A1_photo", canPhotoArch)
     end
 
     if guide ~= nil then
         guide:SetRingVisible("ring_laozhou_cart", mq02Active)
-        guide:SetRingVisible("ring_supply", mq03Active or (stallBuilt and (b.stall_stock or 0) <= 2) or canUseRescueSupply(st))
+        guide:SetRingVisible("ring_supply", mq03Active or mq0802Active or mq2003Active or (stallBuilt and (b.stall_stock or 0) <= 2) or canUseRescueSupply(st))
         guide:SetRingVisible("ring_stall_lv1", canBuildLv1)
         guide:SetRingVisible("ring_cook", stallBuilt)
         guide:SetRingVisible("ring_rain_awning", needRainAwning)
@@ -946,7 +1185,7 @@ function StallGameplay3DInstance:SyncFromState()
         guide:SetRingVisible("ring_stall_lv3", canShowLv3Pad)
         guide:SetRingVisible("ring_stall_lv4", canShowLv4Pad)
         guide:SetRingVisible("ring_stall_helper", canShowHelperPad)
-        guide:SetRingVisible("ring_sq03_arch", sq03Active)
+        guide:SetRingVisible("ring_sq03_arch", canPhotoArch)
     end
 
     if self.street_ ~= nil then
@@ -954,6 +1193,9 @@ function StallGameplay3DInstance:SyncFromState()
         self.street_:SetLaoZhouCartVisible(not stallBuilt and not GameState.HasUnlockedProp(st, "Prop_Stall_BuildPad_Lv1"))
         self.street_:SetRainAwning(b.rain_awning_up == true)
         self.street_:SetCashboxVisual(b.stall_cashbox or 0.0)
+        if type(self.street_.SyncDistrictUnlocks) == "function" and st.world and type(st.world.unlocked_districts) == "table" then
+            self.street_:SyncDistrictUnlocks(st.world.unlocked_districts)
+        end
         for i = 1, #WorldLayout.TRASH_SPOTS_SQ01 do
             local showTrash = sq01Active and (not isTrashCleaned(st, i))
             self.street_:SetTrashSpotVisible(i, showTrash)
@@ -967,6 +1209,9 @@ function StallGameplay3DInstance:SyncFromState()
 
     if self.player_ ~= nil then
         self.player_:SetCarryingBox(st.world.carrying_box == true)
+        if type(self.player_.SetUnlockedDistricts) == "function" and st.world and type(st.world.unlocked_districts) == "table" then
+            self.player_:SetUnlockedDistricts(st.world.unlocked_districts)
+        end
     end
 
     if self.npcs_ ~= nil then
@@ -994,6 +1239,15 @@ function StallGameplay3DInstance:SyncFromState()
         self.mq06RainStarted_ = false
     end
 
+    -- 2020 夜雨保供 (MQ20_05) 激活时若尚未下雨，自动切雨天营造夜雨保供氛围
+    if mq2005Active then
+        if not self.mq2005RainStarted_ then
+            self:_startMq2005NightRain()
+        end
+    else
+        self.mq2005RainStarted_ = false
+    end
+
     -- 立即标记顾客气泡下帧刷新，确保切档/出餐状态零滞后
     self.customerBubbleSyncTimer_ = CUSTOMER_BUBBLE_SYNC_INTERVAL
 end
@@ -1016,6 +1270,26 @@ function StallGameplay3DInstance:_onTalkLaoZhou()
         self:_handleQuestNotifyResults(out)
         self:SyncFromState()
         self:_notifyChanged("talk_laozhou")
+    elseif QuestManager.IsActive(st, "MQ08_01") then
+        local cashBefore = GameState.SafeNum(st.resources and st.resources.cash, 0.0)
+        local out = QuestManager.Notify(st, "talk", "lao_zhou", 1)
+        local cashAfter = GameState.SafeNum(st.resources and st.resources.cash, 0.0)
+        local rewardDelta = cashAfter - cashBefore
+        if rewardDelta < 350.0 then
+            local topUp = math.floor((350.0 - math.max(0.0, rewardDelta)) + 0.5)
+            st.resources.cash = cashAfter + topUp
+        end
+        GameState.SetFlag(st, "has_2008_market_notebook", true)
+        self:_bubble("npc_lao_zhou", headPos, "08年金融海啸外贸大厂都在缩招，靠实体手艺站稳最踏实！这本市场行情手抄本和350现钞拿去进货。", "老周", "amber", 5.2)
+        self:_floatText(headPos + Vector3(0.0, 0.35, 0.0), "行情手抄本 + 现钞 ¥350", "gold", 1.4)
+        if self.vfx_ ~= nil then
+            self.vfx_:PlayQuestComplete()
+        end
+        safeVibrate("light")
+        self:_notice("获得【市场行情手抄本 + 现钞 ¥350】！去西南补给点现钞采货（西区老城已开放）！", 3.8)
+        self:_handleQuestNotifyResults(out)
+        self:SyncFromState()
+        self:_notifyChanged("talk_laozhou_mq0801")
     elseif QuestManager.IsActive(st, "MQ_02") then
         self:_bubble("npc_lao_zhou", headPos, "推车就在旁边，踩圈拿走干吧！", "老周", "amber", 3.5)
     elseif canUseRescueSupply(st) then
@@ -1130,6 +1404,8 @@ function StallGameplay3DInstance:ClaimRescueSupplyNow(anchorPos)
     self:_floatText(pos + Vector3(0.0, 1.9, 0.0), string.format("老周赊账 +%d份 ¥0", qty), "green", 1.3)
 
     local wasMq03 = QuestManager.IsActive(st, "MQ_03")
+    local wasMq0802 = QuestManager.IsActive(st, "MQ08_02")
+    local wasMq2003 = QuestManager.IsActive(st, "MQ20_03")
     local sq2020WasPending = isSq2020Step1Pending(st)
     local out = QuestManager.Notify(st, "interact_prop", "LM_B2_supply", 1)
     self:_handleQuestNotifyResults(out)
@@ -1140,6 +1416,18 @@ function StallGameplay3DInstance:ClaimRescueSupplyNow(anchorPos)
             self.vfx_:PlayQuestComplete()
         end
         self:_notice("老周赊了 10 份救济冷面料！快端回夜市建造圈支摊翻身！", 3.6)
+    elseif wasMq0802 and QuestManager.IsCompleted(st, "MQ08_02") then
+        if self.vfx_ ~= nil then
+            self.vfx_:PlayQuestComplete()
+        end
+        self:_notice("首批现钞进货完成！端箱回夜市建造圈支起 2008 实业小吃摊！", 3.6)
+    elseif wasMq2003 and QuestManager.IsCompleted(st, "MQ20_03") then
+        if self.vfx_ ~= nil then
+            self.vfx_:PlayQuestComplete()
+        end
+        self:_notice("2020 社区保供食材已备齐！前往夜市发光圈支起便民保供摊！", 3.6)
+    elseif wasMq2003 and QuestManager.IsActive(st, "MQ20_03") then
+        self:_notice("食材已备好！别忘了先找老陈领 2020 社区保供通行证！", 3.4)
     elseif sq2020Step1Advanced then
         self:_notice("保供食材已备齐，回夜市出餐 5 份社区保供单！", 3.6)
     elseif not (type(out) == "table" and type(out.completed) == "table" and #out.completed > 0) then
@@ -1200,6 +1488,8 @@ function StallGameplay3DInstance:PurchaseSupply(packId)
     end
 
     local wasMq03 = QuestManager.IsActive(st, "MQ_03")
+    local wasMq0802 = QuestManager.IsActive(st, "MQ08_02")
+    local wasMq2003 = QuestManager.IsActive(st, "MQ20_03")
     local sq2020WasPending = isSq2020Step1Pending(st)
     local out = QuestManager.Notify(st, "interact_prop", "LM_B2_supply", 1)
     self:_handleQuestNotifyResults(out)
@@ -1210,6 +1500,18 @@ function StallGameplay3DInstance:PurchaseSupply(packId)
             self.vfx_:PlayQuestComplete()
         end
         self:_notice("端着货箱走到夜市发光建造圈，踩圈支起烤冷面摊！", 3.5)
+    elseif wasMq0802 and QuestManager.IsCompleted(st, "MQ08_02") then
+        if self.vfx_ ~= nil then
+            self.vfx_:PlayQuestComplete()
+        end
+        self:_notice("老城现钞进货完成！端着货箱走到夜市建造圈支起 2008 实业摊！", 3.6)
+    elseif wasMq2003 and QuestManager.IsCompleted(st, "MQ20_03") then
+        if self.vfx_ ~= nil then
+            self.vfx_:PlayQuestComplete()
+        end
+        self:_notice("2020 社区保供食材已备齐！走到夜市发光圈支起便民保供摊！", 3.6)
+    elseif wasMq2003 and QuestManager.IsActive(st, "MQ20_03") then
+        self:_notice("保供食材已采购！记得先找老陈领 2020 社区保供通行证！", 3.4)
     elseif sq2020Step1Advanced then
         self:_notice("保供食材已备齐，回夜市出餐 5 份社区保供单！", 3.6)
     elseif not (type(out) == "table" and type(out.completed) == "table" and #out.completed > 0) then
@@ -1227,19 +1529,27 @@ function StallGameplay3DInstance:BuildLv1StallNow()
     return self:_onBuildLv1Stall()
 end
 
---- MQ_04：踩圈支起 Lv1 烤冷面摊（严格要求 MQ_04 已激活或 MQ_03 已完成）
+--- 踩圈支起 Lv1 烤冷面摊（兼容 MQ_04 / MQ08_03 / MQ20_04 / MQ24_07）
 ---@return boolean ok, string msg
 function StallGameplay3DInstance:_onBuildLv1Stall()
     local st = self.state_
-    if (not QuestManager.IsActive(st, "MQ_04")) and (not QuestManager.IsCompleted(st, "MQ_03")) then
+    if not isLv1BuildQuestUnlocked(st) then
         local blockMsg = "请先去西南补给点采购 20 份冷面料，再回来踩圈支摊！"
         self:_notice(blockMsg, 2.8)
         return false, blockMsg
     end
+    local wasMq0803 = QuestManager.IsActive(st, "MQ08_03")
+    local wasMq2004 = QuestManager.IsActive(st, "MQ20_04")
+    local wasMq2407 = QuestManager.IsActive(st, "MQ24_07")
+
     local ok, msg = StallService.BuildLv1Cart(st)
     if not ok then
         self:_notice(msg, 2.5)
         return false, msg
+    end
+    -- 2024 AI 情绪消费快闪摊跳过了进货前置，自动配齐 10 份体验物料确保不卡出餐
+    if wasMq2407 and (st.buildings.stall_stock or 0) <= 0 then
+        st.buildings.stall_stock = 10
     end
 
     local stallPos = getPointVec3("stall_build_pad", -19.5, 3.0)
@@ -1263,7 +1573,15 @@ function StallGameplay3DInstance:_onBuildLv1Stall()
     end
     safeVibrate("light")
 
-    self:_floatText(stallPos + Vector3(0.0, 2.1, 0.0), "Lv1 烤冷面摊开张!", "gold", 1.3)
+    local buildFloat = "Lv1 烤冷面摊开张!"
+    if wasMq0803 then
+        buildFloat = "2008 实业小吃摊开张!"
+    elseif wasMq2004 then
+        buildFloat = "2020 社区保供摊开张!"
+    elseif wasMq2407 then
+        buildFloat = "2024 AI快闪体验摊开张!"
+    end
+    self:_floatText(stallPos + Vector3(0.0, 2.1, 0.0), buildFloat, "gold", 1.3)
 
     -- 隔壁梅姐头顶弹出 <=20 字教学气泡
     local meijieFallback = getNpcDataPos("mei_jie", false, -17.6, 10.5) + Vector3(0.0, 2.15, 0.0)
@@ -1272,6 +1590,16 @@ function StallGameplay3DInstance:_onBuildLv1Stall()
 
     local out = QuestManager.Notify(st, "build", "stall_pad_lv1", 1)
     self:_handleQuestNotifyResults(out)
+
+    if wasMq2004 and QuestManager.IsActive(st, "MQ20_04") then
+        self:_notice("保供便民摊已支起！前往西区老城社区保供驿站送达首批保供单！", 3.6)
+    elseif wasMq2407 then
+        if QuestManager.IsCompleted(st, "MQ24_07") then
+            self:_notice("AI 情绪消费快闪摊联动完成！回南门纪念碑迈向 2027 近未来！", 4.0)
+        else
+            self:_notice("AI 快闪体验摊已开张！再找陈小满或老陈完成快闪联动对接！", 3.6)
+        end
+    end
 
     -- 立即刷出首批 2 位顾客沿人行道走来排队，零冷场！
     self:_spawnNormalCustomer(false)
@@ -1282,14 +1610,251 @@ function StallGameplay3DInstance:_onBuildLv1Stall()
     return true, msg
 end
 
+--- 内部：获取当前有效单份烤制时长（含 night_owl 特质加成，Fever 加速直接作用在推进速率上保证进度不跳变）
+---@return number cookDur
+function StallGameplay3DInstance:_getEffectiveCookDuration()
+    local st = self.state_
+    local cookDur = StallService.GetCookDuration(st)
+    if type(LifeDimensionService.HasTrait) == "function"
+        and LifeDimensionService.HasTrait(st, "night_owl") then
+        local hourNow = GameState.SafeNum(st.world and st.world.hour, 18.0)
+        if hourNow >= 17.5 or hourNow < 4.0 then
+            cookDur = math.max(0.45, cookDur / 1.20)
+        end
+    end
+    return math.max(0.45, cookDur)
+end
+
+--- 查询当前烟火狂热（Fever）是否激活及剩余秒数
+---@return boolean active, number remainingSec
+function StallGameplay3DInstance:IsFeverActive()
+    return self.feverActive_ == true and self.feverTimer_ > 0.0, self.feverTimer_
+end
+
+--- 解析队首 VIP 剧情熟客对应的铁板「以做代说」特供高亮提示（林默暴雨夜加蛋免单 / 陆志远被裁夜狠刷两勺暴辣酱）
+---@param front table|nil
+---@return table|nil vipPrompt
+function StallGameplay3DInstance:_resolveFrontVipPrompt(front)
+    if type(front) ~= "table" then
+        return nil
+    end
+    local st = self.state_
+    local vipId = front.vipId or (type(front.order) == "table" and (front.order.vip_id or front.order.customer_id)) or nil
+    if (front.isLinMo == true or vipId == "lin_mo") and (not hasRecordedSilentDeed(st, "linmo_free_egg")) then
+        return {
+            npcId = "lin_mo",
+            actionKind = "topping",
+            label = "多加一颗蛋 · 免单",
+            subLabel = "余额 ¥11.4 · 悄悄多打一颗蛋",
+            deedId = "linmo_free_egg",
+        }
+    end
+    if vipId == "lu_zhiyuan" and (not hasRecordedSilentDeed(st, "lu_extra_spicy")) then
+        return {
+            npcId = "lu_zhiyuan",
+            actionKind = "sauce",
+            label = "狠刷两勺暴辣酱",
+            subLabel = "被裁雨夜 · 辣椒呛出体面眼泪",
+            deedId = "lu_extra_spicy",
+        }
+    end
+    return nil
+end
+
+--- 读取当前已激活的时代词条盘连乘飞轮徽标（供 HUD / 飘字展示）
+---@return string|nil comboText, number mult
+function StallGameplay3DInstance:_getActiveSynergyBadge()
+    local syn = getEraSynergyService()
+    if syn == nil then
+        return nil, 1.0
+    end
+    local st = self.state_
+    local mult = 1.0
+    if type(syn.ComputeMultipliers) == "function" then
+        local okM, mRes = pcall(syn.ComputeMultipliers, st)
+        if okM and type(mRes) == "table" then
+            mult = tonumber(mRes.stall_rev_mult or mRes.stall_revenue_mult or mRes.total_mult) or 1.0
+        end
+    end
+    if type(syn.GetActiveCombos) == "function" then
+        local okC, combos = pcall(syn.GetActiveCombos, st)
+        if okC and type(combos) == "table" and #combos > 0 then
+            local c1 = combos[1]
+            if type(c1) == "table" then
+                local cname = tostring(c1.name or c1.title or "时代飞轮")
+                local cm = tonumber(c1.mult or c1.multiplier) or mult
+                return string.format("%s ×%.2f", cname, cm), math.max(mult, cm)
+            end
+        end
+    end
+    if mult > 1.05 then
+        return string.format("词条飞轮 ×%.2f", mult), mult
+    end
+    return nil, 1.0
+end
+
+--- 执行一次铁板「以做代说」无弹窗实操记录（零打断，改写人物记忆与毒舌账单）
+---@param deedId string "linmo_free_egg"|"lu_extra_spicy"|"refuse_prefab"
+---@param grillPos Vector3
+function StallGameplay3DInstance:_triggerSilentCookingDeed(deedId, grillPos)
+    local st = self.state_
+    if hasRecordedSilentDeed(st, deedId) then
+        return
+    end
+    local flags = ensureQuestFlags(st)
+    flags["silent_deed_" .. deedId] = true
+    self.pendingSilentDeedId_ = deedId
+
+    local stallSvcAny = StallService --[[@as any]]
+    if type(stallSvcAny.RecordSilentCookingDeed) == "function" then
+        pcall(stallSvcAny.RecordSilentCookingDeed, st, deedId)
+    end
+
+    if self.vfx_ ~= nil then
+        if type(self.vfx_.PlayCookingSfx) == "function" then
+            self.vfx_:PlayCookingSfx("combo", 4, grillPos)
+        end
+        if type(self.vfx_.PlayUiSfx) == "function" then
+            self.vfx_:PlayUiSfx("wax_seal")
+        end
+        if type(self.vfx_.SpawnSizzleVfx) == "function" then
+            self.vfx_:SpawnSizzleVfx(grillPos, true)
+        end
+        if type(self.vfx_.TriggerScreenShake) == "function" then
+            self.vfx_:TriggerScreenShake(0.08, 0.16)
+        end
+    end
+    if self.player_ ~= nil and type(self.player_.TriggerSpatulaFlip) == "function" then
+        self.player_:TriggerSpatulaFlip(true)
+    end
+    safeVibrate("medium")
+
+    if deedId == "linmo_free_egg" then
+        self:_floatText(grillPos + Vector3(0.0, 0.92, 0.0), "偷偷多打一颗蛋 · 免单!", "crit", 1.6)
+        self:_notice("以做代说 · 看着林默余额 ¥11.4，你悄悄多打了一颗蛋并免了单。", 3.8)
+    elseif deedId == "lu_extra_spicy" then
+        self:_floatText(grillPos + Vector3(0.0, 0.92, 0.0), "两勺暴辣 · 体面落泪!", "crit", 1.6)
+        self:_notice("以做代说 · 两勺暴辣下去，西装陆志远边擦眼泪边说辣椒太呛。", 3.8)
+    else
+        self:_floatText(grillPos + Vector3(0.0, 0.92, 0.0), "手艺守底线!", "gold", 1.4)
+    end
+end
+
+--- 生成剧情 VIP 熟客到摊前排队（支持 2015 林默 / 2020 被裁夜西装陆志远，供正常触发与 DevTimeConsole 共用）
+---@param vipId "lin_mo"|"lu_zhiyuan"
+---@param instant? boolean
+---@return integer|nil customerId
+function StallGameplay3DInstance:SpawnVipCustomer(vipId, instant)
+    if self.npcs_ == nil then
+        return nil
+    end
+    local st = self.state_
+    local isLu = (vipId == "lu_zhiyuan")
+    local order = StallService.RollCustomerOrder(st, {
+        force_sku_id = isLu and "sku_egg" or "sku_deluxe",
+        is_rush = false,
+        customer_id = isLu and "lu_zhiyuan" or "lin_mo",
+    })
+    order.vip_id = isLu and "lu_zhiyuan" or "lin_mo"
+    order.customer_id = order.vip_id
+    order.is_lin_mo = not isLu
+    order.patience = 60.0
+    order.instant_at_slot = (instant == true)
+    if isLu then
+        order.short_label = "暴辣"
+        order.sku_label = "暴辣烤冷面"
+        order.price = 12
+        order.price_text = "¥12"
+    end
+    local cid = self.npcs_:SpawnCustomer(order)
+    if cid ~= nil then
+        if isLu then
+            self.luCustomerActive_ = true
+        else
+            self.linMoActive_ = true
+            self.linMoRemaining_ = math.max(1, self.linMoRemaining_)
+            self.linMoCustomerId_ = cid
+        end
+        self:_syncCustomerBubbles(self.player_ and self.player_:GetPosition() or nil)
+    end
+    return cid
+end
+
+--- 查询 3D 铁板世界空间弧形进度条与三拍子手感状态（供 WorldOverlay:SetGriddleArcState 与 HUD 消费）
+---@return table arcState
+function StallGameplay3DInstance:GetGriddleArcState()
+    local st = self.state_
+    local b = st and st.buildings or {}
+    local stallBuilt = (b.stall_level or 0) >= 1
+    local hasStock = (b.stall_stock or 0) > 0
+    local front = self.npcs_ and self.npcs_:GetFrontCustomer() or nil
+    local grillPos = (self.street_ and self.street_:GetGrillWorldPos()) or Vector3(-19.4, 1.35, 3.15)
+    local critMin, critMax = getCritWindowRange(st)
+    local curStreak = math.floor(GameState.SafeNum(st and st.stall and st.stall.crit_streak, 0))
+    local vipPrompt = self:_resolveFrontVipPrompt(front)
+    local synergyLabel = self:_getActiveSynergyBadge()
+
+    local visible = self.inCookRing_ and stallBuilt and hasStock and (front ~= nil)
+    local progress = 0.0
+    local stage = "idle"
+    if visible then
+        local cookDur = self:_getEffectiveCookDuration()
+        progress = math.max(0.0, math.min(1.0, self.cookElapsed_ / cookDur))
+        if progress >= critMin or self.dishSauceDone_ or progress >= (SAUCE_STAGE_END - 0.02) then
+            stage = "flip"
+        elseif self.dishToppingDone_ or progress >= TOPPING_STAGE_END then
+            stage = "sauce"
+        else
+            stage = "topping"
+        end
+    end
+    self.cookStage_ = stage
+
+    return {
+        visible = visible,
+        worldPos = grillPos,
+        progress = progress,
+        heatZoneMin = critMin,
+        heatZoneMax = critMax,
+        inGolden = visible and (progress >= critMin and progress <= critMax),
+        stage = stage,
+        toppingDone = self.dishToppingDone_ == true,
+        sauceDone = self.dishSauceDone_ == true,
+        combo = curStreak,
+        feverTimer = self.feverTimer_,
+        feverMax = FEVER_DURATION,
+        feverActive = self.feverActive_ == true and self.feverTimer_ > 0.0,
+        vipPrompt = visible and vipPrompt or nil,
+        synergyLabel = synergyLabel,
+    }
+end
+
+--- 内部：同步世界空间铁板弧形槽状态到 UI 桥接层（状态变化或强制刷新时派发）
+---@param force? boolean
+function StallGameplay3DInstance:_syncGriddleArcState(force)
+    if type(self.ui_.onGriddleArcChanged) ~= "function" then
+        return
+    end
+    local arc = self:GetGriddleArcState()
+    local pBucket = math.floor((arc.progress or 0.0) * 100.0 + 0.5)
+    local fBucket = math.floor((arc.feverTimer or 0.0) * 10.0 + 0.5)
+    local vipSig = (type(arc.vipPrompt) == "table" and tostring(arc.vipPrompt.deedId or "")) or ""
+    local sig = string.format("%s|%d|%s|%d|%d|%s", arc.visible and "1" or "0", pBucket, tostring(arc.stage), arc.combo or 0, fBucket, vipSig)
+    if force or sig ~= self.lastArcSig_ then
+        self.lastArcSig_ = sig
+        pcall(self.ui_.onGriddleArcChanged, arc)
+    end
+end
+
 --- 站在铁板烹饪圈时的自动推进逻辑（每帧由 InteractionSystem auto_cook 调用）
 ---@param dt number
 ---@return number progress, string|nil label, string|nil subLabel, number|nil goldenMin, number|nil goldenMax
 function StallGameplay3DInstance:_onCookAutoTick(dt)
     local st = self.state_
     local b = st.buildings
+    local grillPos = self.street_ and self.street_:GetGrillWorldPos() or Vector3(-19.4, 1.35, 3.15)
 
-    -- 进烹饪圈后自动卸下货箱并切至 stall_work 近景视角
+    -- 进烹饪圈后自动卸下货箱、切至 stall_work 近景视角并亮出右手铁铲
     if not self.inCookRing_ then
         self.inCookRing_ = true
         if st.world.carrying_box then
@@ -1299,15 +1864,26 @@ function StallGameplay3DInstance:_onCookAutoTick(dt)
             end
             self:_floatText(getPointVec3("stall_build_pad", -19.5, 3.0) + Vector3(0.0, 1.8, 0.0), "食材已卸货入摊!", "green", 1.0)
         end
-        if self.player_ ~= nil and self.player_:GetCameraMode() == "explore" then
-            self.player_:SetCameraMode("stall_work")
+        if self.player_ ~= nil then
+            if type(self.player_.SetSpatulaVisible) == "function" then
+                self.player_:SetSpatulaVisible(true)
+            end
+            if self.player_:GetCameraMode() == "explore" then
+                self.player_:SetCameraMode("stall_work")
+            end
         end
     end
 
     if (b.stall_stock or 0) <= 0 then
         self.cookElapsed_ = 0.0
         self.flipBoostUsed_ = false
+        self.dishToppingDone_ = false
+        self.dishSauceDone_ = false
         self:_removeBubble("grill_cook_prog")
+        if self.vfx_ ~= nil and type(self.vfx_.SetGrillSizzleLoopActive) == "function" then
+            self.vfx_:SetGrillSizzleLoopActive(false)
+        end
+        self:_syncGriddleArcState(false)
         return 0.0, "食材告急 · 补货", "点击立即选购冷面料", nil, nil
     end
 
@@ -1315,28 +1891,41 @@ function StallGameplay3DInstance:_onCookAutoTick(dt)
     if front == nil then
         self.cookElapsed_ = 0.0
         self.flipBoostUsed_ = false
+        self.dishToppingDone_ = false
+        self.dishSauceDone_ = false
         self:_removeBubble("grill_cook_prog")
+        if self.vfx_ ~= nil and type(self.vfx_.SetGrillSizzleLoopActive) == "function" then
+            self.vfx_:SetGrillSizzleLoopActive(false)
+        end
+        self:_syncGriddleArcState(false)
         return 0.0, "热锅待客中", string.format("库存 %d 份 · 顾客正走来", math.floor(b.stall_stock or 0)), nil, nil
     end
 
-    local cookDur = StallService.GetCookDuration(st)
-    if type(LifeDimensionService.HasTrait) == "function"
-        and LifeDimensionService.HasTrait(st, "night_owl") then
-        local hourNow = GameState.SafeNum(st.world and st.world.hour, 18.0)
-        if hourNow >= 17.5 or hourNow < 4.0 then
-            cookDur = math.max(0.45, cookDur / 1.20)
-        end
+    if self.vfx_ ~= nil and type(self.vfx_.SetGrillSizzleLoopActive) == "function" then
+        self.vfx_:SetGrillSizzleLoopActive(true, grillPos)
     end
-    self.cookElapsed_ = self.cookElapsed_ + dt
-    local progress = math.min(1.0, self.cookElapsed_ / cookDur)
 
-    local grillPos = self.street_ and self.street_:GetGrillWorldPos() or Vector3(-19.4, 1.35, 3.15)
-    local inCrit = (progress >= CRIT_WINDOW_START and progress <= CRIT_WINDOW_END)
+    local cookDur = self:_getEffectiveCookDuration()
+    local speedMult = (self.feverActive_ and self.feverTimer_ > 0.0) and FEVER_SPEED_MULT or 1.0
+    self.cookElapsed_ = self.cookElapsed_ + dt * speedMult
+    local progress = math.min(1.0, self.cookElapsed_ / cookDur)
+    local critMin, critMax = getCritWindowRange(st)
+
+    local inCrit = (progress >= critMin and progress <= critMax)
+    local stageHint = "铁板滋滋烤制中..."
+    if inCrit then
+        stageHint = self.feverActive_ and "烟火狂热 · 翻面双倍暴击!" or "火候正好！快点翻面出锅！"
+    elseif self.dishSauceDone_ or progress >= (SAUCE_STAGE_END - 0.02) then
+        stageHint = "酱香起泡 · 准备翻面!"
+    elseif self.dishToppingDone_ or progress >= TOPPING_STAGE_END then
+        stageHint = "蛋液定型 · 可刷秘制酱!"
+    end
+
     self:_bubble(
         "grill_cook_prog",
         grillPos + Vector3(0.0, 0.85, 0.0),
-        inCrit and "火候正好！快点翻面暴击！" or "铁板滋滋烤制中...",
-        inCrit and "暴击" or "烤制",
+        stageHint,
+        inCrit and (self.feverActive_ and "狂热" or "暴击") or "烤制",
         inCrit and "amber" or "stall",
         nil,
         progress
@@ -1345,40 +1934,66 @@ function StallGameplay3DInstance:_onCookAutoTick(dt)
     if self.cookElapsed_ >= cookDur then
         self.cookElapsed_ = 0.0
         self.flipBoostUsed_ = false
+        self.dishToppingDone_ = false
+        self.dishSauceDone_ = false
         self:_removeBubble("grill_cook_prog")
         self:_serveFrontCustomer(false)
-        return 0.0, "翻面撒酱", "出餐成功！", nil, nil
+        self:_syncGriddleArcState(true)
+        return 0.0, "翻面出锅", "出餐成功！", nil, nil
     end
+
+    self:_syncGriddleArcState(false)
 
     local curStreak = math.floor(GameState.SafeNum(st.stall and st.stall.crit_streak, 0))
     local streakTag = (curStreak >= 1) and string.format(" · 连击x%d", curStreak) or ""
+    local feverTag = (self.feverActive_ and self.feverTimer_ > 0.0)
+        and string.format(" · 狂热%.0fs", math.ceil(self.feverTimer_))
+        or ""
     if inCrit then
-        local mainLbl = (curStreak >= 1) and string.format("翻面暴击 [连击x%d!]", curStreak + 1) or "翻面撒酱 [暴击!]"
-        return progress, mainLbl, "黄金火候 · 售价+30%" .. streakTag, CRIT_WINDOW_START, CRIT_WINDOW_END
+        local mainLbl = (curStreak >= 1)
+            and string.format("翻面暴击 · 连击x%d", curStreak + 1)
+            or "翻面暴击"
+        local critSub = self.feverActive_
+            and ("烟火狂热 · 双倍焦香暴击" .. feverTag)
+            or ("黄金火候 · 售价+30%" .. streakTag)
+        return progress, mainLbl, critSub, critMin, critMax
     end
     if self.flipBoostUsed_ or progress >= FLIP_PRE_CRIT_CAP then
-        return progress, "翻面撒酱", "等待金色靶区翻面" .. streakTag, CRIT_WINDOW_START, CRIT_WINDOW_END
+        return progress, "翻面出锅", "等待金色靶区翻面" .. streakTag .. feverTag, critMin, critMax
     end
-    return progress, "翻面撒酱", string.format("点1次加速 · 库存%d份%s", math.floor(b.stall_stock or 0), streakTag), CRIT_WINDOW_START, CRIT_WINDOW_END
+    return progress, "翻面撒酱", string.format("点1次提温 · 库存%d份%s%s", math.floor(b.stall_stock or 0), streakTag, feverTag), critMin, critMax
 end
 
---- 离开铁板烹饪圈时复位进度、连击与视角
+--- 离开铁板烹饪圈时复位进度、连击、铁铲、音效循环与视角
 function StallGameplay3DInstance:_onLeaveCookRing()
     self.inCookRing_ = false
     self.cookElapsed_ = 0.0
     self.flipBoostUsed_ = false
+    self.dishToppingDone_ = false
+    self.dishSauceDone_ = false
+    self.cookStage_ = "idle"
     if self.state_ ~= nil and type(self.state_.stall) == "table" then
         self.state_.stall.crit_streak = 0
     end
     self:_removeBubble("grill_cook_prog")
-    if self.player_ ~= nil and self.player_:GetCameraMode() == "stall_work" then
-        self.player_:SetCameraMode("explore")
+    if self.vfx_ ~= nil and type(self.vfx_.SetGrillSizzleLoopActive) == "function" then
+        self.vfx_:SetGrillSizzleLoopActive(false)
     end
+    if self.player_ ~= nil then
+        if type(self.player_.SetSpatulaVisible) == "function" then
+            self.player_:SetSpatulaVisible(false)
+        end
+        if self.player_:GetCameraMode() == "stall_work" then
+            self.player_:SetCameraMode("explore")
+        end
+    end
+    self:_syncGriddleArcState(true)
 end
 
---- 玩家点击右下 [翻面撒酱] 大按钮：0.40s 冷却 + 黄金区前限 1 次加速封顶 58% + 黄金区 (62%–98%) 暴击出餐
+--- 三拍子手艺交互入口（"topping"=加蛋加肠 / "sauce"=秘制刷酱 / "flip"=翻面出锅 / "auto"=单键兼容与 Bot 路径）
+---@param actionKind? "topping"|"sauce"|"flip"|"auto"
 ---@return boolean triggered
-function StallGameplay3DInstance:TriggerFlipCrit()
+function StallGameplay3DInstance:TriggerCookAction(actionKind)
     local st = self.state_
     if (st.buildings.stall_stock or 0) <= 0 then
         self:_onInteractSupply()
@@ -1391,26 +2006,139 @@ function StallGameplay3DInstance:TriggerFlipCrit()
         return false
     end
 
-    -- 0.40s 防连点冷却，彻底堵死 0.1s 连点跳过烤制漏洞
+    -- 0.40s 防连点冷却，彻底堵死 0.1s 连点跳过烤制漏洞（保持 bot_edge_ui C1 契约）
     if self.flipCooldown_ > 0.0 then
         return false
     end
 
+    local kind = actionKind or "auto"
     local grillPos = self.street_ and self.street_:GetGrillWorldPos() or Vector3(-19.4, 1.35, 3.15)
-    local cookDur = StallService.GetCookDuration(st)
+    local cookDur = self:_getEffectiveCookDuration()
     local progress = self.cookElapsed_ / cookDur
+    local critMin, critMax = getCritWindowRange(st)
+    local curStreak = math.floor(GameState.SafeNum(st.stall and st.stall.crit_streak, 0))
+    local inFever = self.feverActive_ and (self.feverTimer_ > 0.0)
 
-    if progress >= CRIT_WINDOW_START and progress <= CRIT_WINDOW_END then
-        -- 命中黄金焦香暴击窗口 (62%–98%)：立刻触发暴击出餐！
+    -- 1. 显式第一拍：加蛋加肠（含林默暴雨夜「以做代说 · 多加一颗蛋免单」特供实操）
+    local vipPrompt = self:_resolveFrontVipPrompt(front)
+    if kind == "topping" then
+        local isVipLinMoEgg = (vipPrompt ~= nil and vipPrompt.deedId == "linmo_free_egg")
+        if isVipLinMoEgg then
+            self.flipCooldown_ = FLIP_COOLDOWN
+            self.dishToppingDone_ = true
+            self.cookElapsed_ = math.min(cookDur * FLIP_PRE_CRIT_CAP, math.max(self.cookElapsed_ + cookDur * 0.22, cookDur * TOPPING_STAGE_END))
+            self:_triggerSilentCookingDeed("linmo_free_egg", grillPos)
+            self:_syncGriddleArcState(true)
+            return true
+        end
+        if progress >= critMin then
+            self:_floatText(grillPos + Vector3(0.0, 0.72, 0.0), "火候已足 · 快点翻面出锅!", "amber", 0.75)
+            return false
+        end
+        if self.dishToppingDone_ or progress >= FLIP_PRE_CRIT_CAP then
+            self.flipCooldown_ = FLIP_COOLDOWN
+            self:_floatText(grillPos + Vector3(0.0, 0.72, 0.0), "已加蛋加肠 · 下一步刷酱!", "orange", 0.7)
+            return false
+        end
         self.flipCooldown_ = FLIP_COOLDOWN
+        self.dishToppingDone_ = true
+        self.cookElapsed_ = math.min(cookDur * FLIP_PRE_CRIT_CAP, math.max(self.cookElapsed_ + cookDur * 0.22, cookDur * TOPPING_STAGE_END))
         if self.vfx_ ~= nil then
-            self.vfx_:PlaySizzle(grillPos)
+            if type(self.vfx_.PlayCookingSfx) == "function" then
+                self.vfx_:PlayCookingSfx("topping", curStreak, grillPos)
+            else
+                self.vfx_:PlaySizzle(grillPos)
+            end
+            if type(self.vfx_.SpawnSizzleVfx) == "function" then
+                self.vfx_:SpawnSizzleVfx(grillPos, false)
+            end
+        end
+        if self.player_ ~= nil and type(self.player_.TriggerSpatulaFlip) == "function" then
+            self.player_:TriggerSpatulaFlip(inFever)
         end
         safeVibrate("light")
+        self:_floatText(grillPos + Vector3(0.0, 0.72, 0.0), "加蛋加肠 · 滋滋喷香!", "orange", 0.75)
+        self:_syncGriddleArcState(true)
+        return true
+    end
+
+    -- 2. 显式第二拍：秘制刷酱（含 2020 被裁夜西装陆志远「以做代说 · 狠刷两勺暴辣酱」特供实操）
+    if kind == "sauce" then
+        local isVipLuSpicy = (vipPrompt ~= nil and vipPrompt.deedId == "lu_extra_spicy")
+        if isVipLuSpicy then
+            self.flipCooldown_ = FLIP_COOLDOWN
+            self.dishSauceDone_ = true
+            self.flipBoostUsed_ = true
+            self.cookElapsed_ = math.min(cookDur * FLIP_PRE_CRIT_CAP, math.max(self.cookElapsed_ + cookDur * 0.24, cookDur * SAUCE_STAGE_END))
+            self:_triggerSilentCookingDeed("lu_extra_spicy", grillPos)
+            self:_syncGriddleArcState(true)
+            return true
+        end
+        if progress >= critMin then
+            self:_floatText(grillPos + Vector3(0.0, 0.72, 0.0), "火候已足 · 快点翻面出锅!", "amber", 0.75)
+            return false
+        end
+        if self.dishSauceDone_ or progress >= FLIP_PRE_CRIT_CAP then
+            self.flipCooldown_ = FLIP_COOLDOWN
+            self:_floatText(grillPos + Vector3(0.0, 0.72, 0.0), "酱香十足 · 等金色靶区翻面!", "amber", 0.7)
+            return false
+        end
+        self.flipCooldown_ = FLIP_COOLDOWN
+        self.dishSauceDone_ = true
+        self.flipBoostUsed_ = true
+        self.cookElapsed_ = math.min(cookDur * FLIP_PRE_CRIT_CAP, math.max(self.cookElapsed_ + cookDur * 0.24, cookDur * SAUCE_STAGE_END))
+        if self.vfx_ ~= nil then
+            if type(self.vfx_.PlayCookingSfx) == "function" then
+                self.vfx_:PlayCookingSfx("sauce", curStreak, grillPos)
+            else
+                self.vfx_:PlaySizzle(grillPos)
+            end
+            if type(self.vfx_.SpawnSizzleVfx) == "function" then
+                self.vfx_:SpawnSizzleVfx(grillPos, inFever)
+            end
+        end
+        if self.player_ ~= nil and type(self.player_.TriggerSpatulaFlip) == "function" then
+            self.player_:TriggerSpatulaFlip(inFever)
+        end
+        safeVibrate("light")
+        self:_floatText(grillPos + Vector3(0.0, 0.72, 0.0), "秘制刷酱 · 准备翻面!", "amber", 0.75)
+        self:_syncGriddleArcState(true)
+        return true
+    end
+
+    -- 3. 翻面出锅 / 单键 auto：黄金火候区 (62%–98%) 触发完美暴击出餐 + 45ms 顿帧 + 微震屏 + 铁铲翻飞
+    if progress >= critMin and progress <= critMax then
+        self.flipCooldown_ = FLIP_COOLDOWN
+        local nextStreak = curStreak + 1
+        local feverOrHot = inFever or (nextStreak >= FEVER_COMBO_THRESHOLD)
+        if self.vfx_ ~= nil then
+            if type(self.vfx_.PlayCookingSfx) == "function" then
+                self.vfx_:PlayCookingSfx("flip", nextStreak, grillPos)
+                self.vfx_:PlayCookingSfx("combo", nextStreak, grillPos)
+            else
+                self.vfx_:PlaySizzle(grillPos)
+            end
+            if type(self.vfx_.SpawnSizzleVfx) == "function" then
+                self.vfx_:SpawnSizzleVfx(grillPos, feverOrHot)
+            end
+            if type(self.vfx_.TriggerHitstop) == "function" then
+                self.vfx_:TriggerHitstop(HITSTOP_PERFECT_FLIP)
+            end
+            if type(self.vfx_.TriggerScreenShake) == "function" then
+                self.vfx_:TriggerScreenShake(feverOrHot and 0.11 or 0.06, 0.14)
+            end
+        end
+        if self.player_ ~= nil and type(self.player_.TriggerSpatulaFlip) == "function" then
+            self.player_:TriggerSpatulaFlip(feverOrHot)
+        end
+        safeVibrate(feverOrHot and "medium" or "light")
         self.cookElapsed_ = 0.0
         self.flipBoostUsed_ = false
+        self.dishToppingDone_ = false
+        self.dishSauceDone_ = false
         self:_removeBubble("grill_cook_prog")
         self:_serveFrontCustomer(true)
+        self:_syncGriddleArcState(true)
         return true
     end
 
@@ -1423,18 +2151,43 @@ function StallGameplay3DInstance:TriggerFlipCrit()
 
     self.flipCooldown_ = FLIP_COOLDOWN
     self.flipBoostUsed_ = true
+    local sfxKind = "topping"
+    if not self.dishToppingDone_ then
+        self.dishToppingDone_ = true
+        sfxKind = "topping"
+    else
+        self.dishSauceDone_ = true
+        sfxKind = "sauce"
+    end
     if self.vfx_ ~= nil then
-        self.vfx_:PlaySizzle(grillPos)
+        if type(self.vfx_.PlayCookingSfx) == "function" then
+            self.vfx_:PlayCookingSfx(sfxKind, curStreak, grillPos)
+        else
+            self.vfx_:PlaySizzle(grillPos)
+        end
+        if type(self.vfx_.SpawnSizzleVfx) == "function" then
+            self.vfx_:SpawnSizzleVfx(grillPos, false)
+        end
+    end
+    if self.player_ ~= nil and type(self.player_.TriggerSpatulaFlip) == "function" then
+        self.player_:TriggerSpatulaFlip(inFever)
     end
     safeVibrate("light")
 
     local capElapsed = cookDur * FLIP_PRE_CRIT_CAP
     self.cookElapsed_ = math.min(capElapsed, self.cookElapsed_ + cookDur * FLIP_SPEED_BOOST)
     self:_floatText(grillPos + Vector3(0.0, 0.7, 0.0), "翻面加速!", "orange", 0.65)
+    self:_syncGriddleArcState(true)
     return true
 end
 
---- 执行一次队首顾客出餐（兼容普通排队与林默 5 份加急双蛋批单）
+--- 玩家点击右下 [翻面撒酱] 大按钮（兼容既有接口与全部自动化 Bot）
+---@return boolean triggered
+function StallGameplay3DInstance:TriggerFlipCrit()
+    return self:TriggerCookAction("auto")
+end
+
+--- 执行一次队首顾客出餐（兼容普通排队、林默 5 份加急双蛋批单与 15 秒烟火狂热双倍暴击）
 ---@param isCrit boolean
 function StallGameplay3DInstance:_serveFrontCustomer(isCrit)
     local st = self.state_
@@ -1457,32 +2210,99 @@ function StallGameplay3DInstance:_serveFrontCustomer(isCrit)
         return
     end
 
-    -- 视觉与音效反馈：金币粒子 + 连击高光 + 飘字 + 钱箱堆高
+    -- 15 秒「烟火狂热 Fever」双倍焦香暴击加成
+    local wasFever = self.feverActive_ and (self.feverTimer_ > 0.0)
+    local feverDoubleApplied = false
+    if isCrit and wasFever and (tonumber(res.crit_bonus) or 0.0) > 0.0 then
+        local extra = math.floor((tonumber(res.crit_bonus) or 0.0) + 0.5)
+        if extra > 0 then
+            st.resources.cash = (st.resources.cash or 0.0) + extra
+            st.buildings.stall_cashbox = (st.buildings.stall_cashbox or 0.0) + extra
+            st.buildings.stall_today_revenue = (st.buildings.stall_today_revenue or 0.0) + extra
+            if type(st.stall) == "table" then
+                st.stall.total_profit = (st.stall.total_profit or 0.0) + extra
+            end
+            res.cashbox_total = st.buildings.stall_cashbox
+            res.revenue = (res.revenue or 0.0) + extra
+            res.revenue_text = GameState.FormatMoney(res.revenue, { with_sign = true })
+            feverDoubleApplied = true
+        end
+    end
+
+    -- 3+ 连击点燃或刷新 15 秒「烟火狂热」高潮段
+    local streakNow = math.floor(tonumber(res.crit_streak) or 0)
+    local justTriggeredFever = false
+    if isCrit and streakNow >= FEVER_COMBO_THRESHOLD then
+        justTriggeredFever = not self.feverActive_
+        self.feverTimer_ = FEVER_DURATION
+        self.feverActive_ = true
+        if self.vfx_ ~= nil and type(self.vfx_.SetFeverMode) == "function" then
+            self.vfx_:SetFeverMode(true)
+        end
+    end
+
+    -- 视觉与音效反馈：金币粒子 + 扫码入账声 + 狂热爆发 + 飘字 + 钱箱堆高
     if self.vfx_ ~= nil then
-        self.vfx_:PlayCoinBurst(popPos)
+        local goldenJuice = isCrit and (wasFever or self.feverActive_ or streakNow >= FEVER_COMBO_THRESHOLD)
+        if type(self.vfx_.SpawnCoinVfx) == "function" then
+            self.vfx_:SpawnCoinVfx(popPos, goldenJuice)
+        else
+            self.vfx_:PlayCoinBurst(popPos)
+        end
+        if type(self.vfx_.PlayCookingSfx) == "function" then
+            self.vfx_:PlayCookingSfx("pay_chime", streakNow, popPos)
+        end
         if isCrit then
-            self.vfx_:PlaySizzle(self.street_ and self.street_:GetGrillWorldPos() or popPos)
-            if (res.crit_streak or 0) >= 3 then
+            if type(self.vfx_.SpawnSizzleVfx) == "function" then
+                self.vfx_:SpawnSizzleVfx(self.street_ and self.street_:GetGrillWorldPos() or popPos, goldenJuice)
+            else
+                self.vfx_:PlaySizzle(self.street_ and self.street_:GetGrillWorldPos() or popPos)
+            end
+            if streakNow >= FEVER_COMBO_THRESHOLD then
                 self.vfx_:PlayCoinBurst(popPos + Vector3(0.0, 0.35, 0.0))
+            end
+        end
+        if justTriggeredFever then
+            if type(self.vfx_.PlayCookingSfx) == "function" then
+                self.vfx_:PlayCookingSfx("fever_burst", streakNow, popPos)
+            end
+            if type(self.vfx_.TriggerScreenShake) == "function" then
+                self.vfx_:TriggerScreenShake(0.13, 0.24)
             end
         end
     end
     if self.street_ ~= nil then
         self.street_:SetCashboxVisual(res.cashbox_total)
     end
-    safeVibrate(((res.crit_streak or 0) >= 3) and "medium" or "light")
+    safeVibrate((streakNow >= FEVER_COMBO_THRESHOLD) and "medium" or "light")
 
     local floatStr
-    if res.streak_label ~= nil and res.streak_label ~= "" then
+    if feverDoubleApplied then
+        floatStr = "狂热双倍暴击! " .. res.revenue_text
+    elseif res.streak_label ~= nil and res.streak_label ~= "" then
         floatStr = string.format("%s! %s", res.streak_label, res.revenue_text)
     elseif isCrit then
         floatStr = "暴击 " .. res.revenue_text
     else
         floatStr = res.revenue_text
     end
-    self:_floatText(popPos, floatStr, isCrit and "crit" or "gold", ((res.crit_streak or 0) >= 2) and 1.25 or 1.05)
+    self:_floatText(popPos, floatStr, isCrit and "crit" or "gold", (streakNow >= 2 or feverDoubleApplied) and 1.3 or 1.05)
 
-    -- 顾客出队逻辑：林默加急单做完第 5 份再离场，普通顾客做完即离场
+    if justTriggeredFever then
+        self:_floatText(popPos + Vector3(0.0, 0.52, 0.0), "烟火狂热 15s!", "crit", 1.45)
+        self:_notice("烟火狂热 15 秒！铁板提速 45% · 焦香暴击翻倍！", 3.4)
+    end
+
+    -- 时代风口词条盘连乘飞轮飘字反馈（如「烟火流量飞轮 ×1.65!」）
+    local synBadge, synMult = self:_getActiveSynergyBadge()
+    if synBadge ~= nil and synMult > 1.05 then
+        self:_floatText(popPos + Vector3(0.0, 0.85, 0.0), synBadge .. "!", "blue", 1.25)
+    end
+
+    -- 顾客出队逻辑：林默加急单做完第 5 份再离场，普通/VIP 顾客做完即离场
+    if front.vipId == "lu_zhiyuan" then
+        self.luCustomerActive_ = false
+    end
     if isLinMoBatch then
         self.linMoRemaining_ = math.max(0, self.linMoRemaining_ - 1)
         if self.linMoRemaining_ <= 0 then
@@ -1493,6 +2313,16 @@ function StallGameplay3DInstance:_serveFrontCustomer(isCrit)
         end
     else
         self.npcs_:CompleteFrontCustomer()
+    end
+
+    -- 铁板「以做代说」事迹递餐落地回调（安全派发给 main.lua 衔接极简剧情回响）
+    local completedDeed = self.pendingSilentDeedId_
+    self.pendingSilentDeedId_ = nil
+    if completedDeed ~= nil and type(self.ui_.onSilentCookingDeed) == "function" then
+        pcall(self.ui_.onSilentCookingDeed, completedDeed, {
+            npcId = front.vipId or (front.isLinMo and "lin_mo" or nil),
+            worldPos = popPos,
+        })
     end
 
     -- 推进任务系统（MQ_05 普通出餐 + MQ_06/DQ_LINMO_RUSH/REGRET_05 林默 + DQ_AQI_SHOOT 探店拍片）
@@ -1549,6 +2379,33 @@ function StallGameplay3DInstance:_startMq06RainCrisis()
     -- 仅在林默尚有剩余急单份数时生成（读档 remain <= 0 不再重复强刷！）
     self:_spawnLinMoRushOrder()
     self:SyncFromState()
+end
+
+--- MQ20_05 启动：2020 夜雨保供自动切雨天营造夜雨保供氛围并补客流
+function StallGameplay3DInstance:_startMq2005NightRain()
+    if self.mq2005RainStarted_ then
+        return
+    end
+    self.mq2005RainStarted_ = true
+
+    local st = self.state_
+    if st.world.weather ~= "rain" then
+        TimeCycleManager.SetWeather(st, "rain")
+        if self.atmosphere_ ~= nil then
+            self.atmosphere_:SetWeather("rain")
+        end
+        if self.vfx_ ~= nil then
+            self.vfx_:SetRainActive(true)
+        end
+    end
+    if (st.buildings.stall_level or 0) >= 1 and self.npcs_ ~= nil and self.npcs_:GetActiveCustomerCount() < 2 then
+        self:_spawnNormalCustomer(false)
+    end
+    if st.buildings.rain_awning_up then
+        self:_notice("2020 夜雨保供进行中！继续平价出餐完成 5 份保供单！", 4.0)
+    else
+        self:_notice("2020 夜雨袭来！快去摊北侧拉起防雨棚，并坚持平价保供 5 单！", 4.2)
+    end
 end
 
 --- 生成林默双蛋加急批单顾客（MQ_06 剩余份数或 DQ_LINMO_RUSH 指定份数）
@@ -1626,9 +2483,12 @@ function StallGameplay3DInstance:ToggleRainAwningNow(on)
             end
         end
         local wasDqRain = QuestManager.IsActive(st, "DQ_RAIN_AWNING")
+        local wasMq2005 = QuestManager.IsActive(st, "MQ20_05")
         local out = QuestManager.Notify(st, "interact_prop", "stall_rain_switch", 1)
         self:_handleQuestNotifyResults(out)
-        if wasDqRain and not QuestManager.IsActive(st, "DQ_RAIN_AWNING") and not QuestManager.IsActive(st, "MQ_06") then
+        if wasDqRain and not QuestManager.IsActive(st, "DQ_RAIN_AWNING")
+            and not QuestManager.IsActive(st, "MQ_06")
+            and not QuestManager.IsActive(st, "MQ20_05") then
             TimeCycleManager.SetWeather(st, "clear")
             if self.atmosphere_ ~= nil then
                 self.atmosphere_:SetWeather("clear")
@@ -1636,6 +2496,8 @@ function StallGameplay3DInstance:ToggleRainAwningNow(on)
             if self.vfx_ ~= nil then
                 self.vfx_:SetRainActive(false)
             end
+        elseif wasMq2005 and QuestManager.IsActive(st, "MQ20_05") then
+            self:_notice("防雨棚已稳稳撑起！继续出餐完成 5 份 2020 平价保供单！", 3.6)
         end
         -- 同步推进 REGRET_03（雨夜错过送伞的人）第一步：雨夜撑棚实绩
         local outRegret = QuestManager.Notify(st, "survive", "rain_awning", 1)
@@ -1650,10 +2512,12 @@ function StallGameplay3DInstance:ToggleRainAwningNow(on)
     return true, msg
 end
 
---- MQ_06 完成（含超时兜底）：停雨、触发首夜日结并解封毕业积蓄至 ~¥14,800
-function StallGameplay3DInstance:_triggerFirstNightSettlement()
+--- MQ_06 / MQ08_04 / MQ20_05 完成（含超时兜底）：停雨、触发首夜日结并解封启动金（不低于 ¥14,800）
+---@param sourceQuestId? string
+function StallGameplay3DInstance:_triggerFirstNightSettlement(sourceQuestId)
     local st = self.state_
     self.mq06RainStarted_ = false
+    self.mq2005RainStarted_ = false
     self.linMoActive_ = false
     self.linMoRemaining_ = 0
 
@@ -1675,10 +2539,25 @@ function StallGameplay3DInstance:_triggerFirstNightSettlement()
         return
     end
 
+    local isTrack2008 = (sourceQuestId == "MQ08_04") or (st.story_track == "era_cash_physical")
+    local isTrack2020 = (sourceQuestId == "MQ20_05") or (st.story_track == "era_traffic_resilience")
+
     local report = TimeCycleManager.FinishDay(st, {
         unlock_graduation_savings = true,
         next_hour = 18.0,
     })
+
+    -- 2008 / 2020 首阶段启动金兜底：确保现金不低于 ¥14,800（满足后续 Lv2+帮工/轻资产 101 需求，不卡经济）
+    if (isTrack2008 or isTrack2020) and GameState.SafeNum(st.resources and st.resources.cash, 0.0) < 14800.0 then
+        local extraTopUp = math.floor(14800.0 - GameState.SafeNum(st.resources and st.resources.cash, 0.0) + 0.5)
+        if extraTopUp > 0 then
+            st.resources.cash = st.resources.cash + extraTopUp
+            report.graduation_unseal = GameState.SafeNum(report.graduation_unseal, 0.0) + extraTopUp
+            report.personal_cash_delta = GameState.SafeNum(report.personal_cash_delta, 0.0) + extraTopUp
+            report.total_gained = GameState.SafeNum(report.total_gained, 0.0) + extraTopUp
+            report.cash_after = st.resources.cash
+        end
+    end
 
     if self.atmosphere_ ~= nil then
         self.atmosphere_:SetTimeOfDay(st.world.hour or 18.0)
@@ -1686,7 +2565,21 @@ function StallGameplay3DInstance:_triggerFirstNightSettlement()
 
     local stallPos = getPointVec3("stall_build_pad", -19.5, 3.0)
     local exactCashText = formatExactMoney(report.cash_after or st.resources.cash or 0.0)
-    self:_floatText(stallPos + Vector3(0.0, 2.2, 0.0), "毕业积蓄解封 " .. exactCashText, "gold", 1.6)
+    local floatTitle = "毕业积蓄解封 " .. exactCashText
+    local modalNote = string.format("首夜站稳脚跟！毕业启动积蓄已解封至 %s，快踩圈升 Lv2 霓虹棚与雇帮工！", exactCashText)
+    local fallbackNotice = "首夜日结完成！可用资金跃升至 " .. exactCashText .. "！"
+
+    if isTrack2008 then
+        floatTitle = "家人汇来实业底金 " .. exactCashText
+        modalNote = string.format("第一把皱巴巴的现钞落袋！家人汇来的实业底金已到账，可用资金达 %s，快去西区老城社区对接批单并向梅姐学秘制配方！", exactCashText)
+        fallbackNotice = "首桶现钞落袋！家人汇来的实业底金已到账，可用资金跃升至 " .. exactCashText .. "！"
+    elseif isTrack2020 then
+        floatTitle = "保供补贴与团购回款 " .. exactCashText
+        modalNote = string.format("2020 夜雨稳价保供过关！社区保供稳价补贴与首笔团购回款已到账，可用资金达 %s，快去西区驿站洽谈保供供应链定价！", exactCashText)
+        fallbackNotice = "夜雨保供过关！社区保供稳价补贴与首笔团购回款到账，可用资金跃升至 " .. exactCashText .. "！"
+    end
+
+    self:_floatText(stallPos + Vector3(0.0, 2.2, 0.0), floatTitle, "gold", 1.6)
 
     if self.ui_.openDaySettlement ~= nil then
         local modalView = {
@@ -1712,12 +2605,12 @@ function StallGameplay3DInstance:_triggerFirstNightSettlement()
             totalNetGain = report.total_gained,
             cash_after = report.cash_after,
             cashAfter = report.cash_after,
-            note = string.format("首夜站稳脚跟！毕业启动积蓄已解封至 %s，快踩圈升 Lv2 霓虹棚与雇帮工！", exactCashText),
+            note = modalNote,
             autoCloseSeconds = 4.0,
         }
         self.ui_.openDaySettlement(modalView)
     else
-        self:_notice("首夜日结完成！可用资金跃升至 " .. exactCashText .. "！", 4.0)
+        self:_notice(fallbackNotice, 4.0)
     end
 
     self:SyncFromState()
@@ -1730,8 +2623,8 @@ end
 function StallGameplay3DInstance:UpgradeStallNow(targetLevel)
     local st = self.state_
     local lv = targetLevel or ((st.buildings.stall_level or 1) + 1)
-    if lv == 2 and (not QuestManager.IsCompleted(st, "MQ_06")) and (not QuestManager.IsActive(st, "MQ_07")) then
-        local blockMsg = "请先完成首夜阵雨考验（MQ_06），再升级 Lv2 霓虹防雨棚！"
+    if lv == 2 and not isLv2AndHelperUnlocked(st) then
+        local blockMsg = "请先完成前置主线考验，再升级 Lv2 霓虹防雨棚！"
         self:_notice(blockMsg, 2.8)
         return false, blockMsg
     end
@@ -1789,8 +2682,8 @@ end
 ---@return boolean ok, string msg
 function StallGameplay3DInstance:HireHelperNow()
     local st = self.state_
-    if (not QuestManager.IsCompleted(st, "MQ_06")) and (not QuestManager.IsActive(st, "MQ_07")) then
-        local blockMsg = "请先完成首夜阵雨考验并升级 Lv2 霓虹棚后再雇帮工！"
+    if not isLv2AndHelperUnlocked(st) then
+        local blockMsg = "请先完成前置考验并升级 Lv2 霓虹棚后再雇帮工！"
         self:_notice(blockMsg, 2.8)
         return false, blockMsg
     end
@@ -1833,13 +2726,15 @@ function StallGameplay3DInstance:HireHelperNow()
     return true, msg
 end
 
---- 夜市支线与 2020 保供 NPC 交互：老陈 (SQ_01 / MQ_03_01)
+--- 夜市支线与多轨保供/快闪 NPC 交互：老陈 (SQ_01 / MQ_03_01 / MQ20_03 / MQ24_07)
 function StallGameplay3DInstance:_onTalkLaoChen()
     local st = self.state_
     local headPos = (self.npcs_ and self.npcs_:GetNpcHeadWorldPos("lao_chen")) or (getNpcDataPos("lao_chen", false, -9.4, -7.0) + Vector3(0.0, 2.15, 0.0))
     self:_enterBriefDialogue(headPos.x, headPos.z)
 
     local wasMq0301 = QuestManager.IsActive(st, "MQ_03_01")
+    local wasMq2003 = QuestManager.IsActive(st, "MQ20_03")
+    local wasMq2407 = QuestManager.IsActive(st, "MQ24_07")
     local out = QuestManager.Notify(st, "talk", "lao_chen", 1)
     self:_handleQuestNotifyResults(out)
     local sq01State = QuestManager.GetState(st, "SQ_01")
@@ -1853,6 +2748,35 @@ function StallGameplay3DInstance:_onTalkLaoChen()
         self:SyncFromState()
         self:_notifyChanged("mq_03_01")
         self:_promptEraChoice("era_2020_resilience")
+    elseif wasMq2003 then
+        GameState.SetFlag(st, "has_2020_supply_pass", true)
+        if self.vfx_ ~= nil then
+            self.vfx_:PlayQuestComplete()
+        end
+        safeVibrate("light")
+        self:_bubble("npc_lao_chen", headPos, "街道特批了2020便民保供通行证！快去补给点备货，西区老城社区居民都在等米下锅呢。", "老陈", "green", 5.0)
+        self:_floatText(headPos + Vector3(0.0, 0.35, 0.0), "领到2020保供通行证!", "green", 1.3)
+        if QuestManager.IsCompleted(st, "MQ20_03") then
+            self:_notice("已领社区保供通行证并备齐食材！前往夜市发光建造圈支起便民保供摊！", 3.8)
+        else
+            self:_notice("领到【2020 便民保供通行证】！前往西南补给点采购首批保供食材！", 3.8)
+        end
+        self:SyncFromState()
+        self:_notifyChanged("mq20_03_laochen")
+    elseif wasMq2407 then
+        if self.vfx_ ~= nil then
+            self.vfx_:PlayQuestComplete()
+        end
+        safeVibrate("light")
+        self:_bubble("npc_lao_chen", headPos, "好家伙，AI 超级个体也来夜市办情绪消费快闪摊啦？老地方黄线位给你留着，科技配烟火最聚人气！", "老陈", "blue", 5.0)
+        self:_floatText(headPos + Vector3(0.0, 0.35, 0.0), "AI快闪摊位联动批复!", "blue", 1.3)
+        if QuestManager.IsCompleted(st, "MQ24_07") then
+            self:_notice("完成【回归烟火：情绪消费快闪联动】！回南门纪念碑迈向 2027 近未来！", 4.0)
+        else
+            self:_notice("老陈已联动批复快闪摊位！前往夜市发光建造圈支起 2024 AI 情绪快闪摊！", 3.8)
+        end
+        self:SyncFromState()
+        self:_notifyChanged("mq24_07_laochen")
     elseif #out.accepted_sides > 0 or sq01State == "ACTIVE" then
         self:_bubble("npc_lao_chen", headPos, getNpcBubble("lao_chen", "quest", "把地扫净、码摆正，给你贴红旗！"), "老陈", "blue", 4.5)
         self:_notice("支线【老陈的合规小红旗】：清理摊位周边 3 处散落纸袋！", 3.5)
@@ -1892,12 +2816,13 @@ function StallGameplay3DInstance:_onCleanTrashSpot(idx, tid, worldPos)
     self:SyncFromState()
 end
 
---- 夜市支线 NPC 交互：梅姐 (SQ_02)
+--- 夜市支线与 2008 秘制配方 NPC 交互：梅姐 (SQ_02 / MQ08_05)
 function StallGameplay3DInstance:_onTalkMeiJie()
     local st = self.state_
     local headPos = (self.npcs_ and self.npcs_:GetNpcHeadWorldPos("mei_jie")) or (getNpcDataPos("mei_jie", false, -17.6, 10.5) + Vector3(0.0, 2.15, 0.0))
     self:_enterBriefDialogue(headPos.x, headPos.z)
 
+    local wasMq0805 = QuestManager.IsActive(st, "MQ08_05")
     local out = QuestManager.Notify(st, "talk", "mei_jie", 1)
     local completedSq02 = false
     for i = 1, #out.completed do
@@ -1906,7 +2831,25 @@ function StallGameplay3DInstance:_onTalkMeiJie()
         end
     end
 
-    if completedSq02 then
+    if wasMq0805 then
+        StallService.UnlockSku(st, "sku_secret", { free = true })
+        GameState.SetFlag(st, "meijie_2008_secret_recipe", true)
+        if self.vfx_ ~= nil then
+            self.vfx_:PlayQuestComplete()
+        end
+        safeVibrate("light")
+        self:_bubble("npc_mei_jie", headPos, "08年做实体全靠手艺毛利！姐这套秘制双蛋辣油配方免费教给你，一份多赚三块，早日盘下临街铺！", "梅姐", "green", 5.0)
+        self:_floatText(headPos + Vector3(0.0, 0.35, 0.0), "免费解锁·梅姐秘制双蛋款!", "gold", 1.4)
+        if QuestManager.IsCompleted(st, "MQ08_05") then
+            self:_notice("秘制高毛利配方与老城社区批单齐活！前往西区铺面洽谈 2008 民间合伙！", 4.0)
+        else
+            self:_notice("梅姐免费传授了【实体高毛利秘制配方】！别忘了去西区老城社区对接批单！", 3.8)
+        end
+        self:_handleQuestNotifyResults(out)
+        self:SyncFromState()
+        self:_notifyChanged("mq08_05_meijie")
+        return
+    elseif completedSq02 then
         StallService.UnlockSku(st, "sku_secret", { free = true })
         if self.vfx_ ~= nil then
             self.vfx_:PlayQuestComplete()
@@ -1923,11 +2866,29 @@ function StallGameplay3DInstance:_onTalkMeiJie()
     self:SyncFromState()
 end
 
---- 同窗苏念交互 (MQ_06 / SQ_03)
+--- 同窗苏念交互 (MQ_06 / SQ_03 / MQ_05_01 / MQ20_01)
 function StallGameplay3DInstance:_onTalkSuNian()
     local st = self.state_
     local headPos = (self.npcs_ and self.npcs_:GetNpcHeadWorldPos("su_nian")) or (getNpcDataPos("su_nian", false, -7.5, -12.5) + Vector3(0.0, 2.15, 0.0))
     self:_enterBriefDialogue(headPos.x, headPos.z)
+
+    if QuestManager.IsActive(st, "MQ20_01") then
+        local out20 = QuestManager.Notify(st, "talk", "su_nian", 1)
+        self:_handleQuestNotifyResults(out20)
+        if self.vfx_ ~= nil then
+            self.vfx_:PlayQuestComplete()
+        end
+        safeVibrate("light")
+        self:_bubble("npc_su_nian", headPos, "2020届连毕业典礼都缺席了，南门冷清得像按了暂停键…陪我去红砖拱门下补拍张云毕业照吧？", "苏念", "amber", 5.2)
+        if QuestManager.IsCompleted(st, "MQ20_01") then
+            self:_notice("2020 云毕业留念达成！快点底栏 [消息] 拉起第一个南门团购接龙群！", 4.0)
+        else
+            self:_notice("主线推进：前往南门红砖拱门下，与苏念补拍 2020 云毕业照！", 3.6)
+        end
+        self:SyncFromState()
+        self:_notifyChanged("mq20_01_sunian")
+        return
+    end
 
     if QuestManager.IsActive(st, "MQ_06") and not st.buildings.rain_awning_up then
         self:_bubble("npc_su_nian", headPos, getNpcBubble("su_nian", "quest", "下雨啦！快去按开关撑防雨棚！"), "苏念", "urgent", 4.0)
@@ -1956,12 +2917,24 @@ function StallGameplay3DInstance:_onTalkSuNian()
     end
 end
 
---- 完成 SQ_03 南门拱门留念照（同步推进 REGRET_03 合影心愿，并让苏念站到拱门旁双人留念）
-function StallGameplay3DInstance:_onCompleteSq03Photo()
+--- 完成 SQ_03 / MQ20_01 南门拱门留念照（同步推进 REGRET_03 合影心愿，并让苏念站到拱门旁双人留念）
+function StallGameplay3DInstance:_onInteractSouthGatePhoto()
     local st = self.state_
-    if not QuestManager.IsActive(st, "SQ_03") then
+    local isSq03 = QuestManager.IsActive(st, "SQ_03")
+    local isMq2001 = QuestManager.IsActive(st, "MQ20_01")
+    if (not isSq03) and (not isMq2001) then
         return
     end
+    -- MQ20_01 为顺序复合目标：若尚未先和苏念交谈，温柔引导先找苏念
+    if isMq2001 then
+        local prog = QuestManager.GetProgress(st, "MQ20_01")
+        local sub1 = prog and type(prog.sub_objectives) == "table" and prog.sub_objectives[1] or nil
+        if sub1 ~= nil and sub1.objective_type == "talk" and sub1.done ~= true then
+            self:_notice("先去南门纪念碑旁找苏念聊聊，再一起来红砖拱门下补拍 2020 云毕业照！", 3.4)
+            return
+        end
+    end
+
     local archPos = Vector3(0.0, 1.8, -26.0)
     -- 让苏念来到南门拱门旁 (1.8, 0, -24.5) 面向主角共同留念，告别空气合影
     if self.npcs_ ~= nil then
@@ -1972,7 +2945,10 @@ function StallGameplay3DInstance:_onCompleteSq03Photo()
         self.npcs_:SetNpcEnabled("su_nian", true)
         self.npcs_:SetNpcPosition("su_nian", 1.8, -24.5, faceYaw)
         self.suNianPhotoResetTimer_ = SUNIAN_PHOTO_HOLD_DURATION
-        self:_bubble("npc_su_nian", Vector3(1.8, 2.15, -24.5), "咔嚓！这一瞬，我们会记一辈子。", "苏念", "amber", 5.0)
+        local photoLine = isMq2001
+            and "咔嚓！缺席的 2020 毕业典礼，就用这张南门云合照补上吧。"
+            or "咔嚓！这一瞬，我们会记一辈子。"
+        self:_bubble("npc_su_nian", Vector3(1.8, 2.15, -24.5), photoLine, "苏念", "amber", 5.0)
     end
     local out = QuestManager.Notify(st, "move", "LM_A1_photo", 1)
     local outRegret = QuestManager.Notify(st, "interact_prop", "south_gate_photo", 1)
@@ -1980,13 +2956,22 @@ function StallGameplay3DInstance:_onCompleteSq03Photo()
         self.vfx_:PlayBuildUpgrade(archPos)
         self.vfx_:PlayQuestComplete()
     end
-    self:_floatText(archPos, "2015 毕业合影留念!", "gold", 1.5)
-    self:_notice("心态 +15！与苏念在南门拱门下定格 2015 青春留念！", 3.4)
+    safeVibrate("light")
+    if isMq2001 then
+        self:_floatText(archPos, "2020 云毕业留念照!", "gold", 1.5)
+        self:_notice("2020 云毕业照定格完成！点击底栏 [消息] 拉起第一个 2020 南门团购接龙群！", 4.2)
+    else
+        self:_floatText(archPos, "2015 毕业合影留念!", "gold", 1.5)
+        self:_notice("心态 +15！与苏念在南门拱门下定格 2015 青春留念！", 3.4)
+    end
     self:_handleQuestNotifyResults(out)
     self:_handleQuestNotifyResults(outRegret)
     self:SyncFromState()
-    self:_notifyChanged("sq03_photo")
+    self:_notifyChanged(isMq2001 and "mq20_01_photo" or "sq03_photo")
 end
+
+-- 保留旧内部函数名别名以兼容既有调用
+StallGameplay3DInstance._onCompleteSq03Photo = StallGameplay3DInstance._onInteractSouthGatePhoto
 
 --- 响应 QuestManager.Notify 返回的新解锁与完成事件
 ---@param out table|nil
@@ -2007,8 +2992,8 @@ function StallGameplay3DInstance:_handleQuestNotifyResults(out)
                 end
                 self:_notice("完成【短视频探店爆单】！奖金 +¥3,500，2018 风口抉择已开启！", 4.0)
                 self:_promptEraChoice("era_2018_viral")
-            elseif rec.quest_id == "MQ_06" or rec.triggers_first_night_unlock then
-                self:_triggerFirstNightSettlement()
+            elseif rec.quest_id == "MQ_06" or rec.quest_id == "MQ08_04" or rec.quest_id == "MQ20_05" or rec.triggers_first_night_unlock then
+                self:_triggerFirstNightSettlement(rec.quest_id)
             elseif rec.quest_id == "SQ_01" then
                 if self.vfx_ ~= nil then
                     self.vfx_:PlayQuestComplete()
@@ -2051,6 +3036,8 @@ function StallGameplay3DInstance:_handleQuestNotifyResults(out)
         for i = 1, #out.unlocked do
             if out.unlocked[i] == "MQ_06" then
                 self:_startMq06RainCrisis()
+            elseif out.unlocked[i] == "MQ20_05" then
+                self:_startMq2005NightRain()
             end
         end
     end
@@ -2096,10 +3083,10 @@ function StallGameplay3DInstance:_spawnNormalCustomer(instant)
         return
     end
 
-    -- MQ_06 完成后，夜晚时段概率刷出熟客林默复访点双蛋烤冷面
+    -- 首夜试炼完成后，夜晚时段概率刷出熟客林默复访点双蛋烤冷面（支持多轨与 REGRET_05）
     local hour = tonumber(st.world and st.world.hour) or 18.0
     local isNight = (hour >= 18.0 or hour < 4.0)
-    if (not instant) and isNight and (not self.linMoActive_) and QuestManager.IsCompleted(st, "MQ_06") then
+    if (not instant) and isNight and (not self.linMoActive_) and hasCompletedFirstNight(st) then
         local linMoChance = QuestManager.IsActive(st, "REGRET_05") and 0.42 or 0.25
         if GameState.Rand(st) < linMoChance then
             local linOrder = StallService.RollCustomerOrder(st, {
@@ -2116,6 +3103,17 @@ function StallGameplay3DInstance:_spawnNormalCustomer(instant)
                 self.linMoCustomerId_ = cid
                 return
             end
+        end
+    end
+
+    -- 2020+ 被裁夜西装陆志远现身夜市摊（触发铁板「以做代说 · 狠刷两勺暴辣酱」）
+    if (not instant) and isNight and (not self.luCustomerActive_)
+        and (tonumber(st.year) or 2015) >= 2020
+        and (not hasRecordedSilentDeed(st, "lu_extra_spicy"))
+        and GameState.Rand(st) < 0.30 then
+        local luCid = self:SpawnVipCustomer("lu_zhiyuan", false)
+        if luCid ~= nil then
+            return
         end
     end
 
@@ -2150,7 +3148,11 @@ function StallGameplay3DInstance:_syncCustomerBubbles(playerPos)
             local text = ord.price_text or "¥8"
             local tone = "stall"
 
-            if c.isLinMo then
+            if c.vipId == "lu_zhiyuan" then
+                tag = "陆志远"
+                text = "西装雨夜 · 老板多刷辣 ¥12"
+                tone = ratio < 0.30 and "urgent" or "amber"
+            elseif c.isLinMo then
                 local isRush = (self.linMoRemaining_ > 1)
                     or QuestManager.IsActive(self.state_, "MQ_06")
                     or QuestManager.IsActive(self.state_, "DQ_LINMO_RUSH")
@@ -2252,7 +3254,7 @@ function StallGameplay3DInstance:_tickDynamicCommissionScheduler(dt, playerPos)
     if (b.stall_level or 0) < 1 or TimeCycleManager.IsPaused(st) then
         return
     end
-    if not QuestManager.IsCompleted(st, "MQ_06") then
+    if not hasCompletedFirstNight(st) then
         return
     end
     if QuestManager.IsActive(st, "MQ_06") or QuestManager.IsActive(st, "MQ_10") then
@@ -2296,7 +3298,7 @@ function StallGameplay3DInstance:_tickDynamicCommissionScheduler(dt, playerPos)
         end
 
         -- 构造未冷却的动态委托候选池（接入 DQ_RAIN_AWNING，配合委托冷却与连续完成衰减防无限刷取）
-        local is2018Ready = ((st.year or 2015) >= 2018) and QuestManager.IsCompleted(st, "MQ_10")
+        local is2018Ready = ((st.year or 2015) >= 2018) and hasCrossedFirstEra(st)
         local rainReady = not QuestManager.IsDynamicOnCooldown(st, "DQ_RAIN_AWNING")
         local linMoReady = not QuestManager.IsDynamicOnCooldown(st, "DQ_LINMO_RUSH")
         local aqiReady = is2018Ready and (not QuestManager.IsDynamicOnCooldown(st, "DQ_AQI_SHOOT"))
@@ -2336,6 +3338,9 @@ function StallGameplay3DInstance:_tickDynamicCommissionScheduler(dt, playerPos)
             end
         end
 
+        if type(chosenId) ~= "string" then
+            return
+        end
         local ok = QuestManager.TryTriggerDynamicCommission(st, chosenId)
         if not ok then
             return
@@ -2383,9 +3388,9 @@ function StallGameplay3DInstance:OnQuestTickResult(questTickResult)
     if type(questTickResult.completed_fallback) == "table" then
         for i = 1, #questTickResult.completed_fallback do
             local rec = questTickResult.completed_fallback[i]
-            if rec.quest_id == "MQ_06" or rec.triggers_first_night_unlock then
+            if rec.quest_id == "MQ_06" or rec.quest_id == "MQ08_04" or rec.quest_id == "MQ20_05" or rec.triggers_first_night_unlock then
                 self:_notice("阵雨渐停！虽错过急单奖金，但首夜顺利过关！", 3.8)
-                self:_triggerFirstNightSettlement()
+                self:_triggerFirstNightSettlement(rec.quest_id)
             end
         end
     end
@@ -2420,9 +3425,19 @@ function StallGameplay3DInstance:Update(dt, playerPos)
     local st = self.state_
     local b = st.buildings
 
-    -- 0. 翻面防连点冷却递减与林默离队兜底巡检
+    -- 0. 翻面防连点冷却递减、15s 烟火狂热倒计时与林默离队兜底巡检
     if self.flipCooldown_ > 0.0 then
         self.flipCooldown_ = math.max(0.0, self.flipCooldown_ - step)
+    end
+    if self.feverTimer_ > 0.0 and not TimeCycleManager.IsPaused(st) then
+        self.feverTimer_ = math.max(0.0, self.feverTimer_ - step)
+        if self.feverTimer_ <= 0.0 and self.feverActive_ then
+            self.feverActive_ = false
+            if self.vfx_ ~= nil and type(self.vfx_.SetFeverMode) == "function" then
+                self.vfx_:SetFeverMode(false)
+            end
+            self:_syncGriddleArcState(true)
+        end
     end
     if self.linMoActive_ and self.npcs_ ~= nil then
         local foundLinMo = false
@@ -2463,6 +3478,12 @@ function StallGameplay3DInstance:Update(dt, playerPos)
         if self.dialogueCamTimer_ <= 0.0 and self.player_ ~= nil and self.player_:GetCameraMode() == "dialogue" then
             self.player_:SetCameraMode("explore")
         end
+    end
+
+    -- 1.5 2020 夜雨保供 (MQ20_05) 外部激活兜底：若从外扩区完成 MQ20_04 自动进入 MQ20_05，立刻切雨天并亮起防雨棚开关
+    if (not self.mq2005RainStarted_) and QuestManager.IsActive(st, "MQ20_05") then
+        self:_startMq2005NightRain()
+        self:SyncFromState()
     end
 
     -- 2. MQ_03 路过老陈岗亭时触发暖心环境气泡（零打断）
@@ -2552,6 +3573,44 @@ function StallGameplay3DInstance:Update(dt, playerPos)
     if self.customerBubbleSyncTimer_ >= CUSTOMER_BUBBLE_SYNC_INTERVAL then
         self.customerBubbleSyncTimer_ = 0.0
         self:_syncCustomerBubbles(playerPos)
+    end
+
+    -- 7. 分年代与蝴蝶效应 3D 街头环境闲聊（低频非侵入，绝不干扰排队/耐心与 Bot 断言）
+    if (b.stall_level or 0) >= 1 and (not TimeCycleManager.IsPaused(st)) and (not NarrativeTheaterService.IsFastStoryMode(st)) then
+        self.ambientWhisperTimer_ = (self.ambientWhisperTimer_ or 12.0) - step
+        if self.ambientWhisperTimer_ <= 0.0 then
+            self.ambientWhisperTimer_ = GameState.RandFloat(st, 16.0, 24.0)
+            local anchorPos = nil
+            if self.npcs_ ~= nil then
+                local waiting = self.npcs_:GetWaitingCustomers()
+                if type(waiting) == "table" and #waiting >= 2 then
+                    local c = waiting[#waiting]
+                    if type(c) == "table" and not c.isLinMo and c.node ~= nil then
+                        anchorPos = c.node.position + Vector3(0.0, 2.25, 0.0)
+                    end
+                end
+                if anchorPos == nil then
+                    for _, nid in ipairs({ "mei_jie", "lao_zhou", "lao_chen" }) do
+                        local hPos = self.npcs_:GetNpcHeadWorldPos(nid)
+                        if hPos ~= nil and (playerPos == nil or distSqXZ(playerPos, hPos) <= VISUAL_BUBBLE_DIST_SQ) then
+                            anchorPos = hPos + Vector3(0.0, 0.25, 0.0)
+                            break
+                        end
+                    end
+                end
+            end
+            if anchorPos ~= nil and (playerPos == nil or distSqXZ(playerPos, anchorPos) <= VISUAL_BUBBLE_DIST_SQ) then
+                local whisperText, isMem = NarrativeTheaterService.GetAmbientStreetWhisper(st)
+                self:_bubble(
+                    "ambient_street_whisper",
+                    anchorPos,
+                    whisperText,
+                    isMem and "街坊口碑" or "街头闲聊",
+                    isMem and "amber" or "blue",
+                    4.2
+                )
+            end
+        end
     end
 end
 

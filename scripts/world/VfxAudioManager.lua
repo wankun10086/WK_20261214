@@ -1,8 +1,12 @@
 -- ============================================================================
 -- scripts/world/VfxAudioManager.lua
--- CascadeParticleSystem 5 套 3D 特效（铁板炊烟、翻面油花、金币爆发、升级星环、阵雨）
--- + SoundSynth/SoundPlayer 零资产合成烟火音效（滋滋声、钱袋/微讯收款叮咚、升级、雨声）
--- 全部安全判空与对象池回收，杜绝 [CascadeParticle] 与无音频设备报错
+-- 1. CascadeParticleSystem 5 套 3D 特效（铁板炊烟、翻面油花、金币爆发、升级星环、阵雨）
+-- 2. 多层次年代音频引擎：
+--    - 优先加载 assets/audio/bgm/* 与 assets/audio/sfx/*（.ogg > .mp3 > .wav 自动探测）
+--    - 内置升级版多和声 SoundSynth 兜底，无论外部资产或 --nosound 环境均零报错
+--    - 4 首年代无缝循环 BGM 平滑淡入淡出（SetEraBgm）、15 秒烟火 Fever 提速增益、
+--      3 键烹饪与五声音阶连击音效（PlayCookingSfx）、界面/合同拟物音效（PlayUiSfx）
+-- 3. 打击感 Juice：微顿帧（TriggerHitstop / ConsumeHitstop）与镜头震动（TriggerScreenShake）
 -- ============================================================================
 
 local GameConfig = require("config.GameConfig")
@@ -28,14 +32,32 @@ local GameConfig = require("config.GameConfig")
 ---@field rainAnchorNode_ Node|nil
 ---@field rainInst_ CascadeParticleSystemInstance|nil
 ---@field rainActive_ boolean
----@field rainLoop_ table|nil
+---@field rainLoop_ SoundPlayerLoop|nil
+---@field sizzleLoop_ SoundPlayerLoop|nil
+---@field sizzleLoopActive_ boolean
+---@field bgmLoop_ SoundPlayerLoop|nil
+---@field currentBgmKey_ string|nil
+---@field currentEraYear_ integer
+---@field feverActive_ boolean
+---@field bgmBaseGain_ number
 ---@field soundReady_ boolean
 ---@field soundPlayer_ table|nil
+---@field registeredSounds_ table<string, boolean>
+---@field pendingDwpSpecs_ AudioCueSpec[]
+---@field dwpPollTimer_ number
+---@field dwpElapsed_ number
+---@field hitstopRemaining_ number
+---@field shakeIntensity_ number
+---@field shakeDuration_ number
+---@field shakeRemaining_ number
+---@field shakeOffset_ Vector3
+---@field shakeHandler_ (fun(intensity: number, sec: number))|nil
 ---@field elapsed_ number
 local VfxAudioManagerInstance = {}
 VfxAudioManagerInstance.__index = VfxAudioManagerInstance
 
 local RAIN_ANCHOR_HEIGHT = 6.5
+local DEFAULT_BGM_GAIN = 0.42
 
 local PARTICLE_MATERIAL_PATHS = {
     "Effects/Materials/SparkAdd.material",
@@ -49,13 +71,153 @@ local ONESHOT_POOL_SPECS = {
     { key = "BuildUpgrade", count = 2, ttl = 1.5 },
 }
 
+-- 音频资源探测顺序：可选覆盖（.ogg / .mp3）优先查 cache:Exists，随包 20 个 .wav 走 DWP 白名单直载
+local OPTIONAL_AUDIO_EXTENSIONS = { ".ogg", ".mp3" }
+
+-- 已确认随包发布的 20 个本地 WAV 资产白名单（跳过 cache:Exists 以便 UrhoX DWP 按需下载直接生效）
+---@type table<string, boolean>
+local BUNDLED_WAV_PATHS = {
+    ["audio/bgm/bgm_2015.wav"] = true,
+    ["audio/bgm/bgm_2018.wav"] = true,
+    ["audio/bgm/bgm_2020.wav"] = true,
+    ["audio/bgm/bgm_2023.wav"] = true,
+    ["audio/sfx/sfx_griddle_sizzle.wav"] = true,
+    ["audio/sfx/sfx_egg_crack.wav"] = true,
+    ["audio/sfx/sfx_sauce_brush.wav"] = true,
+    ["audio/sfx/sfx_spatula_flip.wav"] = true,
+    ["audio/sfx/sfx_combo_1.wav"] = true,
+    ["audio/sfx/sfx_combo_2.wav"] = true,
+    ["audio/sfx/sfx_combo_3.wav"] = true,
+    ["audio/sfx/sfx_combo_4.wav"] = true,
+    ["audio/sfx/sfx_combo_5.wav"] = true,
+    ["audio/sfx/sfx_pay_chime.wav"] = true,
+    ["audio/sfx/sfx_wax_seal.wav"] = true,
+    ["audio/sfx/sfx_red_strike.wav"] = true,
+    ["audio/sfx/sfx_rain_night.wav"] = true,
+    ["audio/sfx/sfx_fever_burst.wav"] = true,
+    ["audio/sfx/sfx_era_rewind.wav"] = true,
+    ["audio/sfx/sfx_ui_tick.wav"] = true,
+}
+
+-- 五声音阶连击兜底频率（C5, D5, E5, G5, C6）
+local PENTATONIC_FREQS = { 523.25, 587.33, 659.25, 783.99, 1046.50 }
+
+---@class AudioCueSpec
+---@field key string
+---@field basePath string
+---@field bus string
+---@field synth string
+---@field max? integer
+---@field priority? number
+---@field gain? number
+---@field pitchJitter? number
+---@field gainJitter? number
+---@field nearDistance? number
+---@field rolloff? number
+---@field loop? boolean
+
+---@type AudioCueSpec[]
+local AUDIO_CUE_SPECS = {
+    -- 4 首分年代循环 BGM
+    { key = "bgm_2015", basePath = "audio/bgm/bgm_2015", bus = "Music", synth = "bgm_2015_loop", max = 1, priority = 10, gain = 1.0, pitchJitter = 0.0, gainJitter = 0.0, loop = true },
+    { key = "bgm_2018", basePath = "audio/bgm/bgm_2018", bus = "Music", synth = "bgm_2018_loop", max = 1, priority = 10, gain = 1.0, pitchJitter = 0.0, gainJitter = 0.0, loop = true },
+    { key = "bgm_2020", basePath = "audio/bgm/bgm_2020", bus = "Music", synth = "bgm_2020_loop", max = 1, priority = 10, gain = 1.0, pitchJitter = 0.0, gainJitter = 0.0, loop = true },
+    { key = "bgm_2023", basePath = "audio/bgm/bgm_2023", bus = "Music", synth = "bgm_2023_loop", max = 1, priority = 10, gain = 1.0, pitchJitter = 0.0, gainJitter = 0.0, loop = true },
+
+    -- 烹饪与铁板核心 SFX
+    { key = "griddle_sizzle", basePath = "audio/sfx/sfx_griddle_sizzle", bus = "Ambient", synth = "grill_sizzle_loop", max = 2, priority = 4, gain = 0.45, pitchJitter = 0.0, gainJitter = 0.0, nearDistance = 4.5, rolloff = 0.8, loop = true },
+    { key = "grill_sizzle", basePath = "audio/sfx/sfx_spatula_flip", bus = "World", synth = "grill_sizzle", max = 3, priority = 5, gain = 0.68, nearDistance = 4.5, rolloff = 0.8 },
+    { key = "egg_crack", basePath = "audio/sfx/sfx_egg_crack", bus = "Near", synth = "egg_crack", max = 3, priority = 7, gain = 0.78, pitchJitter = 0.04 },
+    { key = "sauce_brush", basePath = "audio/sfx/sfx_sauce_brush", bus = "Near", synth = "sauce_brush", max = 3, priority = 7, gain = 0.72, pitchJitter = 0.05 },
+    { key = "spatula_flip", basePath = "audio/sfx/sfx_spatula_flip", bus = "Near", synth = "spatula_flip", max = 3, priority = 8, gain = 0.82, pitchJitter = 0.03 },
+    { key = "combo_1", basePath = "audio/sfx/sfx_combo_1", bus = "Near", synth = "combo_1", max = 3, priority = 8, gain = 0.76, pitchJitter = 0.01 },
+    { key = "combo_2", basePath = "audio/sfx/sfx_combo_2", bus = "Near", synth = "combo_2", max = 3, priority = 8, gain = 0.78, pitchJitter = 0.01 },
+    { key = "combo_3", basePath = "audio/sfx/sfx_combo_3", bus = "Near", synth = "combo_3", max = 3, priority = 9, gain = 0.82, pitchJitter = 0.01 },
+    { key = "combo_4", basePath = "audio/sfx/sfx_combo_4", bus = "Near", synth = "combo_4", max = 3, priority = 9, gain = 0.84, pitchJitter = 0.01 },
+    { key = "combo_5", basePath = "audio/sfx/sfx_combo_5", bus = "Near", synth = "combo_5", max = 3, priority = 9, gain = 0.88, pitchJitter = 0.01 },
+
+    -- 收款、界面、拟物合同、Fever 与雨夜环境音
+    { key = "pay_chime", basePath = "audio/sfx/sfx_pay_chime", bus = "Near", synth = "coin_ding", max = 4, priority = 8, gain = 0.78, pitchJitter = 0.015 },
+    { key = "coin_ding", basePath = "audio/sfx/sfx_pay_chime", bus = "Near", synth = "coin_ding", max = 4, priority = 8, gain = 0.76, pitchJitter = 0.015 },
+    { key = "wax_seal", basePath = "audio/sfx/sfx_wax_seal", bus = "Near", synth = "wax_seal", max = 2, priority = 9, gain = 0.88, pitchJitter = 0.02 },
+    { key = "red_strike", basePath = "audio/sfx/sfx_red_strike", bus = "Near", synth = "red_strike", max = 3, priority = 7, gain = 0.72, pitchJitter = 0.04 },
+    { key = "rain_loop", basePath = "audio/sfx/sfx_rain_night", bus = "Ambient", synth = "rain_loop", max = 1, priority = 6, gain = 0.36, pitchJitter = 0.0, gainJitter = 0.0, loop = true },
+    { key = "fever_burst", basePath = "audio/sfx/sfx_fever_burst", bus = "Near", synth = "fever_burst", max = 2, priority = 10, gain = 0.90, pitchJitter = 0.0 },
+    { key = "era_rewind", basePath = "audio/sfx/sfx_era_rewind", bus = "Near", synth = "era_rewind", max = 1, priority = 10, gain = 0.84, pitchJitter = 0.0 },
+    { key = "ui_tick", basePath = "audio/sfx/sfx_ui_tick", bus = "Near", synth = "ui_click", max = 4, priority = 4, gain = 0.50, pitchJitter = 0.03 },
+    { key = "ui_click", basePath = "audio/sfx/sfx_ui_tick", bus = "Near", synth = "ui_click", max = 4, priority = 4, gain = 0.48, pitchJitter = 0.03 },
+    { key = "build_upgrade", basePath = "audio/sfx/sfx_fever_burst", bus = "Near", synth = "build_upgrade", max = 2, priority = 9, gain = 0.82, pitchJitter = 0.01 },
+    { key = "quest_complete", basePath = "audio/sfx/sfx_combo_5", bus = "Near", synth = "quest_complete", max = 2, priority = 9, gain = 0.80, pitchJitter = 0.01 },
+}
+
 ---@class VfxAudioManager
 local VfxAudioManager = {}
 
 ---@type boolean
 local synthRecipesRegistered_ = false
 
---- 注册零资产自定义合成音效配方
+--- 按 .ogg > .mp3 > .wav 优先顺序加载音频资源：
+---   - 可选 .ogg / .mp3 覆盖层先查 cache:Exists 避免缺资源报错
+---   - 白名单内随包 20 个 .wav 跳过 cache:Exists 直调 cache:GetResource("Sound", path)，兼容 UrhoX DWP 按需下载
+---@param basePathNoExt string
+---@return Sound|nil
+local function tryLoadSoundAsset(basePathNoExt)
+    if cache == nil or type(basePathNoExt) ~= "string" or basePathNoExt == "" then
+        return nil
+    end
+    -- 1. 优先探测可选 .ogg / .mp3 高压缩覆盖文件
+    for _, ext in ipairs(OPTIONAL_AUDIO_EXTENSIONS) do
+        local fullPath = basePathNoExt .. ext
+        local okExists, exists = pcall(function()
+            return cache:Exists(fullPath) == true
+        end)
+        if okExists and exists then
+            local okRes, snd = pcall(function()
+                return cache:GetResource("Sound", fullPath)
+            end)
+            if okRes and snd ~= nil then
+                return snd --[[@as Sound]]
+            end
+        end
+    end
+    -- 2. 加载随包 .wav（白名单跳过 cache:Exists 兼容 DWP loopback_manifest；非白名单仍先查 Exists）
+    local wavPath = basePathNoExt .. ".wav"
+    if BUNDLED_WAV_PATHS[wavPath] then
+        local okRes, snd = pcall(function()
+            return cache:GetResource("Sound", wavPath)
+        end)
+        if okRes and snd ~= nil then
+            return snd --[[@as Sound]]
+        end
+        return nil
+    end
+    local okExists, exists = pcall(function()
+        return cache:Exists(wavPath) == true
+    end)
+    if okExists and exists then
+        local okRes, snd = pcall(function()
+            return cache:GetResource("Sound", wavPath)
+        end)
+        if okRes and snd ~= nil then
+            return snd --[[@as Sound]]
+        end
+    end
+    return nil
+end
+
+--- 安全定义单条 SoundSynth 兜底配方（避免重复注册报错）
+---@param SoundSynth table
+---@param name string
+---@param def table
+local function safeDefineSynth(SoundSynth, name, def)
+    local okHas, exists = pcall(SoundSynth.Has, name)
+    if okHas and exists then
+        return
+    end
+    pcall(SoundSynth.Define, name, def)
+end
+
+--- 注册多和声乐器感 SoundSynth 兜底配方（外部 WAV 缺失时自动无缝兜底）
 ---@param SoundSynth table
 local function registerCustomSynthRecipes(SoundSynth)
     if synthRecipesRegistered_ then
@@ -63,77 +225,237 @@ local function registerCustomSynthRecipes(SoundSynth)
     end
     synthRecipesRegistered_ = true
 
-    -- 1. 铁板烤冷面滋滋声（高频带通滤波噪声 + 柔和起止）
-    pcall(function()
-        SoundSynth.Define("grill_sizzle", {
-            sampleRate = 32000,
-            variants = 2,
-            peak = 0.55,
-            build = function(ctx)
-                local T = ctx.toolbox
-                return T.Burst(ctx.sampleRate, ctx.rng, 0.34, 0.14, {
-                    highpass = 2400,
-                    lowpass = 8200,
-                    attack = 0.02,
-                })
-            end,
-        })
-    end)
+    -- 1. 铁板滋滋短声 & 连续油声循环
+    safeDefineSynth(SoundSynth, "grill_sizzle", {
+        sampleRate = 22050,
+        variants = 2,
+        peak = 0.58,
+        build = function(ctx)
+            local T = ctx.toolbox
+            local out = AudioBuffer(ctx.sampleRate, 0.36)
+            out:Mix(T.Burst(ctx.sampleRate, ctx.rng, 0.34, 0.14, { highpass = 2300, lowpass = 7800, attack = 0.015 }), 0.0, 0.85)
+            out:Mix(T.Grains(ctx.sampleRate, ctx.rng, 0.28, 12, { highpass = 3200, minLength = 0.002, maxLength = 0.006 }), 0.02, 0.45)
+            return out
+        end,
+    })
 
-    -- 2. 钱袋/微讯扫码收款双音“叮咚”
-    pcall(function()
-        SoundSynth.Define("coin_ding", {
-            sampleRate = 32000,
-            variants = 2,
-            peak = 0.65,
-            build = function(ctx)
-                local T = ctx.toolbox
-                local rate = ctx.sampleRate
-                local dur = 0.36
-                local out = AudioBuffer(rate, dur)
-                local tone1 = T.Chirp(rate, 0.14, 1318.5, 1318.5)
-                local tone2 = T.Chirp(rate, 0.22, 1760.0, 1760.0)
-                out:Mix(tone1, 0.0, 0.8)
-                out:Mix(tone2, 0.11, 1.0)
-                return out
-            end,
-        })
-    end)
+    safeDefineSynth(SoundSynth, "grill_sizzle_loop", {
+        sampleRate = 22050,
+        variants = 1,
+        peak = 0.42,
+        loop = true,
+        build = function(ctx)
+            local T = ctx.toolbox
+            return T.NoiseLoop(ctx.sampleRate, 2.2, ctx.rng, function(buf)
+                T.Filter(buf, { highpass = 2200, lowpass = 7400 })
+            end, 0.35)
+        end,
+    })
 
-    -- 3. 踩圈建造/升级欢快三连音
-    pcall(function()
-        SoundSynth.Define("build_upgrade", {
-            sampleRate = 32000,
+    -- 2. 敲蛋 / 刷酱 / 铁铲翻面
+    safeDefineSynth(SoundSynth, "egg_crack", {
+        sampleRate = 22050,
+        variants = 2,
+        peak = 0.72,
+        build = function(ctx)
+            local T = ctx.toolbox
+            local out = AudioBuffer(ctx.sampleRate, 0.32)
+            out:Mix(T.Burst(ctx.sampleRate, ctx.rng, 0.06, 0.016, { bandpass = 3200, q = 1.8 }), 0.0, 0.95)
+            out:Mix(T.Chirp(ctx.sampleRate, 0.075, 420.0, 165.0), 0.05, 0.55)
+            out:Mix(T.Burst(ctx.sampleRate, ctx.rng, 0.22, 0.09, { highpass = 2500, lowpass = 7400 }), 0.08, 0.48)
+            return out
+        end,
+    })
+
+    safeDefineSynth(SoundSynth, "sauce_brush", {
+        sampleRate = 22050,
+        variants = 2,
+        peak = 0.68,
+        build = function(ctx)
+            local T = ctx.toolbox
+            local out = AudioBuffer(ctx.sampleRate, 0.36)
+            out:Mix(T.Burst(ctx.sampleRate, ctx.rng, 0.24, 0.11, { bandpass = 1650, q = 1.2, attack = 0.03 }), 0.0, 0.85)
+            out:Mix(T.Burst(ctx.sampleRate, ctx.rng, 0.22, 0.10, { bandpass = 3000, q = 1.4, attack = 0.03 }), 0.10, 0.60)
+            return out
+        end,
+    })
+
+    safeDefineSynth(SoundSynth, "spatula_flip", {
+        sampleRate = 22050,
+        variants = 2,
+        peak = 0.78,
+        build = function(ctx)
+            local T = ctx.toolbox
+            local out = AudioBuffer(ctx.sampleRate, 0.36)
+            out:Mix(T.Modes(ctx.sampleRate, 0.18, {
+                { 1680.0, 0.055, 0.65 },
+                { 2740.0, 0.042, 0.45 },
+                { 4320.0, 0.030, 0.30 },
+            }, ctx.rng), 0.0, 0.85)
+            out:Mix(T.Burst(ctx.sampleRate, ctx.rng, 0.24, 0.09, { highpass = 2400, lowpass = 7200, attack = 0.02 }), 0.08, 0.52)
+            return out
+        end,
+    })
+
+    -- 3. 5 阶大调五声音阶连击铃音（C5 - D5 - E5 - G5 - C6）
+    for idx, freq in ipairs(PENTATONIC_FREQS) do
+        local f = freq
+        local lv = idx
+        safeDefineSynth(SoundSynth, "combo_" .. tostring(lv), {
+            sampleRate = 22050,
             variants = 1,
-            peak = 0.7,
+            peak = 0.76,
             build = function(ctx)
                 local T = ctx.toolbox
-                local rate = ctx.sampleRate
-                local out = AudioBuffer(rate, 0.48)
-                out:Mix(T.Chirp(rate, 0.14, 523.25, 587.33), 0.0, 0.75)
-                out:Mix(T.Chirp(rate, 0.16, 659.25, 783.99), 0.11, 0.85)
-                out:Mix(T.Chirp(rate, 0.24, 1046.5, 1046.5), 0.22, 1.0)
+                local dur = 0.38 + lv * 0.025
+                local out = T.Bell(ctx.sampleRate, f, dur)
+                if lv >= 4 then
+                    out:Mix(T.Bell(ctx.sampleRate, f * 1.5, 0.26), 0.06, 0.40)
+                end
                 return out
             end,
         })
-    end)
+    end
 
-    -- 4. 任务完成确认音
-    pcall(function()
-        SoundSynth.Define("quest_complete", {
-            sampleRate = 32000,
+    -- 4. 暖双音扫码收款叮咚（E5 -> A5 谐波铃声）
+    safeDefineSynth(SoundSynth, "coin_ding", {
+        sampleRate = 22050,
+        variants = 1,
+        peak = 0.74,
+        build = function(ctx)
+            local T = ctx.toolbox
+            local out = AudioBuffer(ctx.sampleRate, 0.48)
+            out:Mix(T.Bell(ctx.sampleRate, 659.25, 0.30), 0.0, 0.85)
+            out:Mix(T.Bell(ctx.sampleRate, 880.00, 0.35), 0.115, 1.0)
+            return out
+        end,
+    })
+
+    -- 5. 火漆重锤 / 纸面红杠 / 烟火 Fever / 磁带倒带 / 建造 / 任务完成
+    safeDefineSynth(SoundSynth, "wax_seal", {
+        sampleRate = 22050,
+        variants = 1,
+        peak = 0.84,
+        build = function(ctx)
+            local T = ctx.toolbox
+            local out = AudioBuffer(ctx.sampleRate, 0.44)
+            out:Mix(T.Thump(ctx.sampleRate, 0.32, 155.0, 44.0, 0.038, 0.11), 0.0, 1.0)
+            out:Mix(T.Burst(ctx.sampleRate, ctx.rng, 0.12, 0.04, { lowpass = 1100 }), 0.01, 0.45)
+            return out
+        end,
+    })
+
+    safeDefineSynth(SoundSynth, "red_strike", {
+        sampleRate = 22050,
+        variants = 2,
+        peak = 0.68,
+        build = function(ctx)
+            local T = ctx.toolbox
+            return T.Burst(ctx.sampleRate, ctx.rng, 0.30, 0.13, { bandpass = 2300, q = 1.4, attack = 0.02 })
+        end,
+    })
+
+    safeDefineSynth(SoundSynth, "fever_burst", {
+        sampleRate = 22050,
+        variants = 1,
+        peak = 0.82,
+        build = function(ctx)
+            local T = ctx.toolbox
+            local out = AudioBuffer(ctx.sampleRate, 0.72)
+            out:Mix(T.Burst(ctx.sampleRate, ctx.rng, 0.60, 0.25, { highpass = 300, lowpass = 2800, attack = 0.08 }), 0.0, 0.35)
+            out:Mix(T.Bell(ctx.sampleRate, 523.25, 0.34), 0.0, 0.75)
+            out:Mix(T.Bell(ctx.sampleRate, 659.25, 0.34), 0.08, 0.82)
+            out:Mix(T.Bell(ctx.sampleRate, 783.99, 0.36), 0.16, 0.90)
+            out:Mix(T.Bell(ctx.sampleRate, 1046.50, 0.46), 0.24, 1.0)
+            return out
+        end,
+    })
+
+    safeDefineSynth(SoundSynth, "era_rewind", {
+        sampleRate = 22050,
+        variants = 1,
+        peak = 0.74,
+        build = function(ctx)
+            local T = ctx.toolbox
+            local out = AudioBuffer(ctx.sampleRate, 0.78)
+            out:Mix(T.Chirp(ctx.sampleRate, 0.45, 340.0, 1480.0), 0.0, 0.48)
+            out:Mix(T.Bell(ctx.sampleRate, 523.25, 0.38), 0.38, 0.72)
+            out:Mix(T.Bell(ctx.sampleRate, 659.25, 0.38), 0.40, 0.60)
+            return out
+        end,
+    })
+
+    safeDefineSynth(SoundSynth, "build_upgrade", {
+        sampleRate = 22050,
+        variants = 1,
+        peak = 0.76,
+        build = function(ctx)
+            local T = ctx.toolbox
+            local out = AudioBuffer(ctx.sampleRate, 0.54)
+            out:Mix(T.Bell(ctx.sampleRate, 523.25, 0.28), 0.0, 0.75)
+            out:Mix(T.Bell(ctx.sampleRate, 659.25, 0.30), 0.11, 0.85)
+            out:Mix(T.Bell(ctx.sampleRate, 1046.50, 0.36), 0.22, 1.0)
+            return out
+        end,
+    })
+
+    safeDefineSynth(SoundSynth, "quest_complete", {
+        sampleRate = 22050,
+        variants = 1,
+        peak = 0.74,
+        build = function(ctx)
+            local T = ctx.toolbox
+            local out = AudioBuffer(ctx.sampleRate, 0.48)
+            out:Mix(T.Bell(ctx.sampleRate, 783.99, 0.28), 0.0, 0.82)
+            out:Mix(T.Bell(ctx.sampleRate, 1046.50, 0.36), 0.12, 1.0)
+            return out
+        end,
+    })
+
+    -- 6. 4 套柔和和弦循环年代 BGM 兜底（仅在外部音频缺失时惰性合成）
+    local bgmChords = {
+        { name = "bgm_2015_loop", notes = { 60, 64, 67, 72 } },
+        { name = "bgm_2018_loop", notes = { 65, 69, 72, 76 } },
+        { name = "bgm_2020_loop", notes = { 57, 60, 64, 71 } },
+        { name = "bgm_2023_loop", notes = { 62, 65, 69, 72 } },
+    }
+    for _, spec in ipairs(bgmChords) do
+        local s = spec
+        safeDefineSynth(SoundSynth, s.name, {
+            sampleRate = 22050,
             variants = 1,
-            peak = 0.68,
+            peak = 0.45,
+            loop = true,
             build = function(ctx)
                 local T = ctx.toolbox
-                local rate = ctx.sampleRate
-                local out = AudioBuffer(rate, 0.40)
-                out:Mix(T.Chirp(rate, 0.14, 783.99, 783.99), 0.0, 0.8)
-                out:Mix(T.Chirp(rate, 0.24, 1174.66, 1318.5), 0.12, 1.0)
+                local sr = ctx.sampleRate
+                local loopSec = 4.0
+                local out = AudioBuffer(sr, loopSec)
+                for idx, midiNote in ipairs(s.notes) do
+                    local f = T.LoopFrequency(T.Hz(midiNote), loopSec)
+                    out:Mix(T.PadVoice(sr, f, 2.8, 0.5, 1.2, 0.004, ctx.rng), 0.0, 0.22)
+                    out:Mix(T.Bell(sr, T.Hz(midiNote + 12), 0.85), (idx - 1) * 0.95, 0.20)
+                end
+                out:Biquad(BIQUAD_LOWPASS, 1900.0, 0.707)
                 return out
             end,
         })
-    end)
+    end
+end
+
+--- 根据年份映射 4 首年代 BGM 键名
+---@param year integer|nil
+---@return string
+local function resolveEraBgmKey(year)
+    local y = math.floor(tonumber(year) or 2015)
+    if y >= 2023 then
+        return "bgm_2023"
+    elseif y >= 2020 then
+        return "bgm_2020"
+    elseif y >= 2018 then
+        return "bgm_2018"
+    end
+    return "bgm_2015"
 end
 
 --- 安全加载单份 CascadeParticleSystem 模板
@@ -153,7 +475,7 @@ local function loadParticleTemplate(path)
     return nil
 end
 
---- 创建 3D 粒子与合成音效管理器
+--- 创建 3D 粒子、多层次年代音频与打击感 Juice 管理器
 ---@param scene Scene
 ---@param cameraNode? Node
 ---@return VfxAudioManagerInstance
@@ -167,7 +489,26 @@ function VfxAudioManager.Create(scene, cameraNode)
     self.prewarmInsts_ = {}
     self.prewarmFrames_ = 0
     self.rainActive_ = false
+    self.rainLoop_ = nil
+    self.sizzleLoop_ = nil
+    self.sizzleLoopActive_ = false
+    self.bgmLoop_ = nil
+    self.currentBgmKey_ = nil
+    self.currentEraYear_ = 2015
+    self.feverActive_ = false
+    self.bgmBaseGain_ = DEFAULT_BGM_GAIN
     self.soundReady_ = false
+    self.soundPlayer_ = nil
+    self.registeredSounds_ = {}
+    self.pendingDwpSpecs_ = {}
+    self.dwpPollTimer_ = 0.0
+    self.dwpElapsed_ = 0.0
+    self.hitstopRemaining_ = 0.0
+    self.shakeIntensity_ = 0.0
+    self.shakeDuration_ = 0.0
+    self.shakeRemaining_ = 0.0
+    self.shakeOffset_ = Vector3.ZERO
+    self.shakeHandler_ = nil
     self.elapsed_ = 0.0
 
     -- 预加载全部 3 份粒子材质与 5 套 CascadeParticle 模板
@@ -204,7 +545,7 @@ function VfxAudioManager.Create(scene, cameraNode)
     end
     self.rainAnchorNode_:SetDeepEnabled(false)
 
-    -- 预分配常驻一次性粒子对象池（绕过 15s 空闲回收，消除 MQ_05 首次出餐并发实例化卡顿；闲置时关闭节点不占 Octree）
+    -- 预分配常驻一次性粒子对象池
     for _, spec in ipairs(ONESHOT_POOL_SPECS) do
         local tpl = self.templates_[spec.key]
         local slots = {}
@@ -241,7 +582,7 @@ function VfxAudioManager.Create(scene, cameraNode)
         self.oneShotPools_[spec.key] = { slots = slots, cursor = 0 }
     end
 
-    -- 启动阶段视锥内微缩预热全部 5 套粒子 Shader 管线（2 帧后自动移除，彻底根除首次出餐 936ms 同步编译大卡顿）
+    -- 启动阶段视锥内微缩预热全部 5 套粒子 Shader 管线（2 帧后自动移除）
     if CascadeParticle ~= nil then
         local prewarmRoot = scene:CreateChild("VfxShaderPrewarm")
         prewarmRoot:AddTag(GameConfig.NO_STATIC_MERGE_TAG)
@@ -270,7 +611,7 @@ function VfxAudioManager.Create(scene, cameraNode)
         end
     end
 
-    -- 初始化零资产程序化音频（含 rain_loop 全量预合成 + 静音 2D/3D 声道预热）
+    -- 初始化多层次音频（优先 WAV/OGG/MP3 资产 + SoundSynth 兜底，--nosound 零报错）
     self:_initSound(cameraNode)
     return self
 end
@@ -290,42 +631,58 @@ function VfxAudioManagerInstance:_initSound(cameraNode)
             local listener = cameraNode:GetOrCreateComponent("SoundListener") --[[@as SoundListener]]
             audio:SetListener(listener)
         end
+        if SoundPlayer.IsInitialized() then
+            SoundPlayer.Shutdown()
+        end
         SoundPlayer.Init({
             scene = self.scene_,
-            voices = { World = 10, Near = 8, Ambient = 4 },
+            voices = { World = 10, Near = 10, Ambient = 4, Music = 2 },
         })
-        SoundPlayer.Register("grill_sizzle", { bus = "World", max = 3, priority = 5, nearDistance = 4.0, rolloff = 0.8, gain = 0.65 })
-        SoundPlayer.Register("coin_ding", { bus = "Near", max = 4, priority = 8, gain = 0.75 })
-        SoundPlayer.Register("build_upgrade", { bus = "Near", max = 2, priority = 9, gain = 0.85 })
-        SoundPlayer.Register("quest_complete", { bus = "Near", max = 2, priority = 9, gain = 0.8 })
-        SoundPlayer.Register("ui_click", { bus = "Near", max = 3, priority = 4, gain = 0.45 })
-        SoundPlayer.Register("rain_loop", { bus = "Ambient", gain = 0.35 })
-        -- 同步预构建全部合成音效（含全部变体与 rain_loop 立体声循环），彻底消除运行期出餐与阵雨卡顿
-        local synthSpecs = {
-            { name = "grill_sizzle", variants = 2 },
-            { name = "coin_ding", variants = 2 },
-            { name = "build_upgrade", variants = 1 },
-            { name = "quest_complete", variants = 1 },
-            { name = "ui_click", variants = 1 },
-            { name = "rain_loop", variants = 1 },
-        }
-        for _, spec in ipairs(synthSpecs) do
-            for v = 1, spec.variants do
-                pcall(SoundSynth.Get, spec.name, v)
+
+        for _, spec in ipairs(AUDIO_CUE_SPECS) do
+            local assetSound = tryLoadSoundAsset(spec.basePath)
+            local regOpts = {
+                bus = spec.bus,
+                max = spec.max or 3,
+                priority = spec.priority or 5,
+                gain = spec.gain or 0.75,
+                pitchJitter = spec.pitchJitter,
+                gainJitter = spec.gainJitter,
+                nearDistance = spec.nearDistance,
+                rolloff = spec.rolloff,
+            }
+            if assetSound ~= nil then
+                if spec.loop == true then
+                    pcall(function()
+                        assetSound:SetLooped(true)
+                    end)
+                end
+                regOpts.sound = assetSound
+            else
+                regOpts.synth = spec.synth
+                if BUNDLED_WAV_PATHS[spec.basePath .. ".wav"] then
+                    table.insert(self.pendingDwpSpecs_, spec)
+                end
+            end
+            local okReg = pcall(SoundPlayer.Register, spec.key, regOpts)
+            if okReg then
+                self.registeredSounds_[spec.key] = true
             end
         end
-        -- 静音预热 2D/3D SoundSource 组件，消除首次 PlaySizzle + PlayCoinBurst 同步组件分配尖刺
+
+        -- 静音预热 2D/3D SoundSource 组件（若对应音效走 WAV 则零合成开销）
         pcall(SoundPlayer.Play, "grill_sizzle", { position = Vector3(0.0, -100.0, 0.0), gain = 0.0 })
-        pcall(SoundPlayer.Play, "coin_ding", { gain = 0.0 })
+        pcall(SoundPlayer.Play, "pay_chime", { gain = 0.0 })
     end)
 
     if okInit then
         self.soundReady_ = true
         self.soundPlayer_ = SoundPlayer
+        self:SetEraBgm(self.currentEraYear_)
     end
 end
 
---- 安全播放一次性池化 CascadeParticle 特效（优先复用预热常驻环形池，零运行期分配）
+--- 安全播放一次性池化 CascadeParticle 特效
 ---@param key string
 ---@param worldPos Vector3
 function VfxAudioManagerInstance:_spawnOneShot(key, worldPos)
@@ -362,16 +719,217 @@ function VfxAudioManagerInstance:_spawnOneShot(key, worldPos)
     end)
 end
 
---- 安全播放合成音效
+--- 安全播放音效（--nosound 与缺失注册键均静默兜底）
 ---@param name string
 ---@param opts? table
 function VfxAudioManagerInstance:_playSound(name, opts)
-    if not self.soundReady_ or self.soundPlayer_ == nil then
+    if not self.soundReady_ or self.soundPlayer_ == nil or not self.registeredSounds_[name] then
         return
     end
     pcall(function()
         self.soundPlayer_.Play(name, opts)
     end)
+end
+
+--- 切换并平滑淡入淡出分年代循环 BGM（2015 / 2018 / 2020 / 2023+）
+---@param year integer|nil
+function VfxAudioManagerInstance:SetEraBgm(year)
+    local targetYear = math.floor(tonumber(year) or self.currentEraYear_ or 2015)
+    self.currentEraYear_ = targetYear
+    local bgmKey = resolveEraBgmKey(targetYear)
+
+    if not self.soundReady_ or self.soundPlayer_ == nil or not self.registeredSounds_[bgmKey] then
+        return
+    end
+    if self.currentBgmKey_ == bgmKey and self.bgmLoop_ ~= nil and self.bgmLoop_:IsAlive() then
+        return
+    end
+
+    local oldLoop = self.bgmLoop_
+    if oldLoop ~= nil then
+        pcall(function()
+            oldLoop:Stop(1.1)
+        end)
+        self.bgmLoop_ = nil
+    end
+
+    local targetGain = self.bgmBaseGain_ * (self.feverActive_ and 1.18 or 1.0)
+    local targetPitch = self.feverActive_ and 1.05 or 1.0
+    local okLoop, loopHandle = pcall(function()
+        return self.soundPlayer_.Loop(bgmKey, {
+            bus = "Music",
+            gain = targetGain,
+            pitch = targetPitch,
+            smoothing = 1.6,
+            offset = 0.0,
+        })
+    end)
+    if okLoop and type(loopHandle) == "table" then
+        self.bgmLoop_ = loopHandle --[[@as SoundPlayerLoop]]
+        self.currentBgmKey_ = bgmKey
+    end
+end
+
+--- 开关 15 秒烟火 Fever 音乐提速与增益脉冲
+---@param active boolean
+function VfxAudioManagerInstance:SetFeverMode(active)
+    local enable = (active == true)
+    if self.feverActive_ == enable then
+        return
+    end
+    self.feverActive_ = enable
+    if self.bgmLoop_ ~= nil and self.bgmLoop_:IsAlive() then
+        pcall(function()
+            self.bgmLoop_:SetPitch(enable and 1.05 or 1.0)
+            self.bgmLoop_:SetGain(self.bgmBaseGain_ * (enable and 1.18 or 1.0))
+        end)
+    end
+end
+
+--- 开关铁板持续滋滋油声环境循环（站进烹饪圈有客烤制时开启）
+---@param active boolean
+---@param worldPos? Vector3
+function VfxAudioManagerInstance:SetGrillSizzleLoopActive(active, worldPos)
+    local enable = (active == true)
+    if self.sizzleLoopActive_ == enable then
+        if enable and worldPos ~= nil and self.sizzleLoop_ ~= nil and self.sizzleLoop_:IsAlive() then
+            pcall(function()
+                self.sizzleLoop_:SetPosition(worldPos)
+            end)
+        end
+        return
+    end
+    self.sizzleLoopActive_ = enable
+    if not self.soundReady_ or self.soundPlayer_ == nil then
+        return
+    end
+    if enable then
+        if self.sizzleLoop_ == nil and self.registeredSounds_.griddle_sizzle then
+            local okLoop, handle = pcall(function()
+                return self.soundPlayer_.Loop("griddle_sizzle", {
+                    position = worldPos,
+                    gain = 0.34,
+                    smoothing = 4.0,
+                })
+            end)
+            if okLoop and type(handle) == "table" then
+                self.sizzleLoop_ = handle --[[@as SoundPlayerLoop]]
+            end
+        end
+    else
+        if self.sizzleLoop_ ~= nil then
+            local old = self.sizzleLoop_
+            self.sizzleLoop_ = nil
+            pcall(function()
+                old:Stop(0.28)
+            end)
+        end
+    end
+end
+
+--- 播放 3 键烹饪、连击五声音阶与收款专属音效
+---@param kind string "topping"|"egg_crack"|"sauce"|"sauce_brush"|"flip"|"spatula_flip"|"sizzle"|"combo"|"fever"|"fever_burst"|"pay"|"pay_chime"
+---@param combo? integer 连击数 (1..5+)
+---@param worldPos? Vector3
+function VfxAudioManagerInstance:PlayCookingSfx(kind, combo, worldPos)
+    local k = tostring(kind or "")
+    local opts = (worldPos ~= nil) and { position = worldPos } or nil
+    if k == "topping" or k == "egg_crack" then
+        self:_playSound("egg_crack")
+    elseif k == "sauce" or k == "sauce_brush" then
+        self:_playSound("sauce_brush")
+    elseif k == "flip" or k == "spatula_flip" then
+        self:_playSound("spatula_flip")
+    elseif k == "sizzle" then
+        self:_playSound("grill_sizzle", opts)
+    elseif k == "combo" then
+        local lv = math.max(1, math.min(5, math.floor(tonumber(combo) or 1)))
+        self:_playSound("combo_" .. tostring(lv))
+    elseif k == "fever" or k == "fever_burst" then
+        self:_playSound("fever_burst")
+    elseif k == "pay" or k == "pay_chime" then
+        self:_playSound("pay_chime")
+    else
+        self:_playSound("ui_tick")
+    end
+end
+
+--- 播放 UI、合同划杠、火漆盖章、跨年倒带等拟物音效
+---@param kind string "tick"|"click"|"ui_tick"|"wax_seal"|"red_strike"|"era_rewind"|"pay_chime"|"quest_complete"|"build_upgrade"|"fever_burst"
+function VfxAudioManagerInstance:PlayUiSfx(kind)
+    local k = tostring(kind or "ui_tick")
+    if k == "click" or k == "tick" or k == "ui_tick" then
+        self:_playSound("ui_tick")
+    elseif k == "wax_seal" then
+        self:_playSound("wax_seal")
+    elseif k == "red_strike" then
+        self:_playSound("red_strike")
+    elseif k == "era_rewind" then
+        self:_playSound("era_rewind")
+    elseif k == "pay_chime" or k == "coin_ding" then
+        self:_playSound("pay_chime")
+    elseif k == "quest_complete" then
+        self:_playSound("quest_complete")
+    elseif k == "build_upgrade" then
+        self:_playSound("build_upgrade")
+    elseif k == "fever_burst" then
+        self:_playSound("fever_burst")
+    else
+        self:_playSound("ui_tick")
+    end
+end
+
+--- 注册外部镜头震动处理器（如 PlayerController:TriggerScreenShake）
+---@param handler (fun(intensity: number, sec: number))|nil
+function VfxAudioManagerInstance:SetCameraShakeHandler(handler)
+    self.shakeHandler_ = handler
+end
+
+--- 触发短促打击微顿帧（推荐 0.045s，自动限制在 [0, 0.12] 秒防卡死）
+---@param sec number
+function VfxAudioManagerInstance:TriggerHitstop(sec)
+    local d = math.max(0.0, math.min(0.12, tonumber(sec) or 0.045))
+    if d > self.hitstopRemaining_ then
+        self.hitstopRemaining_ = d
+    end
+end
+
+---@return boolean
+function VfxAudioManagerInstance:IsHitstopActive()
+    return self.hitstopRemaining_ > 0.0
+end
+
+--- 消费一帧顿帧时长并返回有效逻辑 dt（顿帧期保持 8% 极微慢动作防止动画生硬卡帧）
+---@param dt number
+---@return number effectiveDt
+function VfxAudioManagerInstance:ConsumeHitstop(dt)
+    local step = math.max(0.0, tonumber(dt) or 0.0)
+    if self.hitstopRemaining_ <= 0.0 then
+        return step
+    end
+    self.hitstopRemaining_ = math.max(0.0, self.hitstopRemaining_ - step)
+    return step * 0.08
+end
+
+--- 触发阻尼镜头微震（默认同步转发至已绑定的相机震动处理器）
+---@param intensity number 震幅（推荐 0.04..0.16）
+---@param sec number 持续秒数（推荐 0.10..0.28）
+function VfxAudioManagerInstance:TriggerScreenShake(intensity, sec)
+    local mag = math.max(0.0, math.min(0.28, tonumber(intensity) or 0.06))
+    local dur = math.max(0.04, math.min(0.45, tonumber(sec) or 0.14))
+    if mag >= self.shakeIntensity_ or self.shakeRemaining_ <= 0.0 then
+        self.shakeIntensity_ = mag
+        self.shakeDuration_ = dur
+        self.shakeRemaining_ = dur
+    end
+    if type(self.shakeHandler_) == "function" then
+        pcall(self.shakeHandler_, mag, dur)
+    end
+end
+
+---@return Vector3
+function VfxAudioManagerInstance:GetScreenShakeOffset()
+    return self.shakeOffset_
 end
 
 --- 绑定主角烤冷面铁板炊烟挂点
@@ -451,11 +1009,23 @@ function VfxAudioManagerInstance:PlaySizzle(worldPos)
     self:_playSound("grill_sizzle", { position = worldPos })
 end
 
+--- 仅触发铁板火花粒子（配合专属烹饪音效避免叠音）
+---@param worldPos Vector3
+function VfxAudioManagerInstance:SpawnSizzleVfx(worldPos)
+    self:_spawnOneShot("GrillSizzle", worldPos)
+end
+
+--- 仅触发金币爆发粒子（配合五声音阶/收款音避免叠音）
+---@param worldPos Vector3
+function VfxAudioManagerInstance:SpawnCoinVfx(worldPos)
+    self:_spawnOneShot("CoinBurst", worldPos)
+end
+
 --- 出餐/成交金币爆发 + 钱袋/微讯收款叮咚
 ---@param worldPos Vector3
 function VfxAudioManagerInstance:PlayCoinBurst(worldPos)
     self:_spawnOneShot("CoinBurst", worldPos)
-    self:_playSound("coin_ding")
+    self:_playSound("pay_chime")
 end
 
 --- 支摊/升级/建工位星环光效 + 欢快三连音
@@ -472,7 +1042,7 @@ end
 
 --- UI 轻量点击反馈音
 function VfxAudioManagerInstance:PlayUiClick()
-    self:_playSound("ui_click")
+    self:_playSound("ui_tick")
 end
 
 --- 开关 3D 阵雨雨丝与雨声循环（停雨时彻底 SetDeepEnabled(false) 移除 Octree 包围盒拦截）
@@ -508,12 +1078,12 @@ function VfxAudioManagerInstance:SetRainActive(active)
     if self.soundReady_ and self.soundPlayer_ ~= nil then
         pcall(function()
             if enable then
-                if self.rainLoop_ == nil then
-                    self.rainLoop_ = self.soundPlayer_.Loop("rain_loop", { gain = 0.32 })
+                if self.rainLoop_ == nil and self.registeredSounds_.rain_loop then
+                    self.rainLoop_ = self.soundPlayer_.Loop("rain_loop", { gain = 0.34, smoothing = 2.0 })
                 end
             else
                 if self.rainLoop_ ~= nil then
-                    self.rainLoop_:Stop(0.4)
+                    self.rainLoop_:Stop(0.5)
                     self.rainLoop_ = nil
                 end
             end
@@ -521,13 +1091,99 @@ function VfxAudioManagerInstance:SetRainActive(active)
     end
 end
 
---- 每帧推进预热清理、回收一次性特效池并让阵雨局部发射盒紧贴玩家/相机前景（y=6.5m）
+--- 每帧推进预热清理、顿帧/震屏阻尼、回收一次性特效池并让阵雨紧贴玩家前景
 ---@param dt number
 ---@param focusPos Vector3|nil
 function VfxAudioManagerInstance:Update(dt, focusPos)
     local step = tonumber(dt) or 0.0
     if step > 0.0 then
         self.elapsed_ = self.elapsed_ + step
+    end
+
+    -- 0. 震屏阻尼衰减与顿帧自然回落（即使外部未显式调 ConsumeHitstop 也不永久锁死）
+    if self.hitstopRemaining_ > 0.0 and step > 0.0 then
+        self.hitstopRemaining_ = math.max(0.0, self.hitstopRemaining_ - step)
+    end
+
+    -- 0.5 DWP 音频热升级：按需下载完成后将 SoundSynth 兜底无缝切换为随包真实 WAV 资产
+    if self.soundReady_ and self.soundPlayer_ ~= nil and #self.pendingDwpSpecs_ > 0 and step > 0.0 then
+        self.dwpElapsed_ = self.dwpElapsed_ + step
+        self.dwpPollTimer_ = self.dwpPollTimer_ + step
+        if self.dwpPollTimer_ >= 0.25 then
+            self.dwpPollTimer_ = 0.0
+            local remaining = {}
+            local upgradedAny = false
+            for _, spec in ipairs(self.pendingDwpSpecs_) do
+                local assetSound = tryLoadSoundAsset(spec.basePath)
+                if assetSound ~= nil then
+                    upgradedAny = true
+                    if spec.loop == true then
+                        pcall(function()
+                            assetSound:SetLooped(true)
+                        end)
+                    end
+                    local okReReg = pcall(self.soundPlayer_.Register, spec.key, {
+                        bus = spec.bus,
+                        max = spec.max or 3,
+                        priority = spec.priority or 5,
+                        gain = spec.gain or 0.75,
+                        pitchJitter = spec.pitchJitter,
+                        gainJitter = spec.gainJitter,
+                        nearDistance = spec.nearDistance,
+                        rolloff = spec.rolloff,
+                        sound = assetSound,
+                    })
+                    if okReReg then
+                        self.registeredSounds_[spec.key] = true
+                        -- 若当前正在播放的年代 BGM 完成热下载，立即从兜底无缝切至真实 WAV
+                        if spec.key == self.currentBgmKey_ then
+                            if self.bgmLoop_ ~= nil then
+                                local oldBgm = self.bgmLoop_
+                                self.bgmLoop_ = nil
+                                pcall(function()
+                                    oldBgm:Stop(0.35)
+                                end)
+                            end
+                            local targetGain = self.bgmBaseGain_ * (self.feverActive_ and 1.18 or 1.0)
+                            local targetPitch = self.feverActive_ and 1.05 or 1.0
+                            local okLoop, loopHandle = pcall(function()
+                                return self.soundPlayer_.Loop(spec.key, {
+                                    bus = "Music",
+                                    gain = targetGain,
+                                    pitch = targetPitch,
+                                    smoothing = 1.6,
+                                    offset = 0.0,
+                                })
+                            end)
+                            if okLoop and type(loopHandle) == "table" then
+                                self.bgmLoop_ = loopHandle --[[@as SoundPlayerLoop]]
+                            end
+                        end
+                    end
+                else
+                    table.insert(remaining, spec)
+                end
+            end
+            self.pendingDwpSpecs_ = remaining
+            if upgradedAny and #remaining == 0 then
+                print("[VfxAudioManager] All bundled WAV audio assets hot-loaded via DWP")
+            elseif self.dwpElapsed_ >= 12.0 then
+                self.pendingDwpSpecs_ = {}
+            end
+        end
+    end
+    if self.shakeRemaining_ > 0.0 and step > 0.0 then
+        self.shakeRemaining_ = math.max(0.0, self.shakeRemaining_ - step)
+        local ratio = self.shakeRemaining_ / math.max(0.001, self.shakeDuration_)
+        local amp = self.shakeIntensity_ * ratio * ratio
+        local t = self.elapsed_ * 46.0
+        self.shakeOffset_ = Vector3(
+            math.sin(t) * amp,
+            math.cos(t * 1.37) * amp * 0.72,
+            math.sin(t * 0.83) * amp * 0.35
+        )
+    else
+        self.shakeOffset_ = Vector3.ZERO
     end
 
     -- 1. 启动视锥内 Shader 预热满 2 帧后彻底移除，绝不残留于 Octree
@@ -559,7 +1215,7 @@ function VfxAudioManagerInstance:Update(dt, focusPos)
         end
     end
 
-    -- 3. 阵雨局部体积紧贴主角与前景相机（y=6.5m，radius=7.5m，保证近景/探索视角雨丝密集清晰）
+    -- 3. 阵雨局部体积紧贴主角与前景相机（y=6.5m，保证近景/探索视角雨丝密集清晰）
     if self.rainActive_ and self.rainAnchorNode_ ~= nil and focusPos ~= nil then
         local ax = focusPos.x
         local az = focusPos.z
@@ -581,6 +1237,15 @@ end
 --- 场景退出时清理循环音与粒子引用
 function VfxAudioManagerInstance:Shutdown()
     self:SetRainActive(false)
+    self:SetGrillSizzleLoopActive(false)
+    if self.bgmLoop_ ~= nil then
+        local oldBgm = self.bgmLoop_
+        self.bgmLoop_ = nil
+        pcall(function()
+            oldBgm:Stop(0.0)
+        end)
+    end
+    self.currentBgmKey_ = nil
     if self.prewarmNode_ ~= nil then
         self.prewarmNode_:Remove()
         self.prewarmNode_ = nil
@@ -594,6 +1259,8 @@ function VfxAudioManagerInstance:Shutdown()
             end
         end)
     end
+    self.soundReady_ = false
+    self.soundPlayer_ = nil
     self.playerSmokeInst_ = nil
     self.meijieSmokeInst_ = nil
     self.rainInst_ = nil

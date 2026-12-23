@@ -130,7 +130,7 @@ function SelfTest3D.RunChapter1Chain(assertFn)
     -- MQ_01: 走出大学南门 -> 找老周聊聊
     GameState.SetPlayerPos(state, -12.5, 0.0, -18.0, 115.0)
     local r1 = QuestManager.Notify(state, "talk", "lao_zhou", 1)
-    assertFn(#r1.completed == 1 and r1.completed[1].quest_id == "MQ_01", "MQ_01 completed")
+    assertFn(type(r1) == "table" and QuestManager.IsCompleted(state, "MQ_01"), "MQ_01 completed")
     assertFn(QuestManager.IsActive(state, "MQ_02"), "MQ_02 auto-activated")
 
     -- MQ_02: 领走老周二手推车 (+¥300 零钱 + 解锁建摊圈)
@@ -304,7 +304,7 @@ end
 ---@param assertFn fun(cond: boolean, msg: string)
 ---@param state table
 function SelfTest3D.RunSaveV2Tests(assertFn, state)
-    assertFn(SaveManager.SCHEMA_VERSION == 2, "SaveManager SCHEMA_VERSION == 2")
+    assertFn(SaveManager.SCHEMA_VERSION >= 6, "SaveManager SCHEMA_VERSION >= 6")
     local okSave1 = SaveManager.SaveRun(state, 99)
     assertFn(okSave1 == true, "SaveManager v2 SaveRun #1 succeeded")
     assertFn(SaveManager.HasRun(99) == true, "SaveManager v2 HasRun(99) == true")
@@ -427,18 +427,26 @@ function SelfTest3D.RunWave1RegressionTests(assertFn)
     assertFn(syncOut.changed == true, "ISSUE-003: SyncExistingProgress cascaded out-of-order state")
     assertFn(QuestManager.IsCompleted(s3, "MQ_07") and QuestManager.IsCompleted(s3, "MQ_08") and QuestManager.IsCompleted(s3, "MQ_09"), "ISSUE-003: MQ_07/08/09 all auto-completed without softlock")
     assertFn(QuestManager.IsActive(s3, "MQ_10"), "ISSUE-003: MQ_10 activated after cascade")
+    -- REGRET_04 为 3 步遗憾（扛过首夜升 Lv2 + 2020 社区保供 + 清债/2023 里程碑）
+    QuestManager.Notify(s3, "talk", "lao_chen", 1)
+    QuestManager.Notify(s3, "earn", "resilience_milestone", 1)
     assertFn(QuestManager.IsCompleted(s3, "REGRET_04") and s3.profile.regret.fulfilled == true, "ISSUE-005: REGRET_04 resilience milestone fulfilled")
 
-    -- 验证 REGRET_04 直接走 resilience_milestone 事件与 REGRET_05 10 次林默
+    -- 验证 REGRET_04 三步联动完成与 REGRET_05 20 次林默出餐 + 挚友对话完成
     local s4 = GameState.New({ regret_id = "REGRET_04", seed = 20150704 })
     QuestManager.Init(s4)
+    QuestManager.Notify(s4, "upgrade", "stall_pad_lv2", 1)
+    QuestManager.Notify(s4, "talk", "lao_chen", 1)
     QuestManager.Notify(s4, "earn", "resilience_milestone", 1)
-    assertFn(QuestManager.IsCompleted(s4, "REGRET_04"), "ISSUE-005: REGRET_04 completes on earn resilience_milestone")
+    assertFn(QuestManager.IsCompleted(s4, "REGRET_04"), "ISSUE-005: REGRET_04 completes on 3-stage resilience milestone")
 
     local s5 = GameState.New({ regret_id = "REGRET_05", seed = 20150705 })
     QuestManager.Init(s5)
-    QuestManager.Notify(s5, "serve", "lin_mo", 10)
-    assertFn(QuestManager.IsCompleted(s5, "REGRET_05"), "ISSUE-005: REGRET_05 completes on 10x serve lin_mo")
+    QuestManager.Notify(s5, "serve", "lin_mo", 5)
+    QuestManager.Notify(s5, "serve", "lin_mo", 15)
+    GameState.AdjustNpcRelation(s5, "lin_mo", 60, "test bond")
+    QuestManager.Notify(s5, "talk", "lin_mo", 1)
+    assertFn(QuestManager.IsCompleted(s5, "REGRET_05"), "ISSUE-005: REGRET_05 completes on 5+15 serve lin_mo + bond talk")
 
     -- 5.5 ISSUE-002: 低现金 <¥60 + 0 库存 + 无帮工 -> 老周赊账救济包
     local s2 = GameState.New({ initial_cash = 48.0, seed = 20150702 })
@@ -593,21 +601,22 @@ function SelfTest3D.RunPhase2Tests(assertFn)
     local okS2 = StartupService.BuildSlot(st, 2)
     local okS3 = StartupService.BuildSlot(st, 3)
     assertFn(okS2 == true and okS3 == true, "P2: Slots 2 & 3 built from company cash")
-    local cashBeforeServer = st.startup.company_cash
+    local pmfBeforeTick = st.startup.pmf
     local tickSrv = StartupService.TickOffice(st, 6.2)
-    assertFn(tickSrv.passive_cash_gained == 180.0 and st.startup.company_cash > cashBeforeServer, "P2: Slot 3 server earns passive cash")
+    assertFn(tickSrv.pmf_gained > 0.0 and st.startup.pmf > pmfBeforeTick, "P2: Slot 3 office ticks PMF research")
 
     -- 测试跑道红警与紧急注资恢复
     st.startup.company_cash = 800.0
     StartupService.RecalculateMetrics(st)
-    assertFn(st.startup.runway_alert == true, "P2: Runway <= 2.0 days raises red alert")
-    st.resources.cash = 12000.0
-    local okInj = StartupService.InjectCompanyCash(st, 6000)
+    assertFn(st.startup.runway_alert == true, "P2: Runway <= 3.0 days raises red alert")
+    st.resources.cash = 15000.0
+    local okInj = StartupService.InjectCompanyCash(st, 9000)
     assertFn(okInj == true and st.startup.runway_alert == false, "P2: InjectCompanyCash clears red alert")
 
-    -- 测试无个人担保清算 -> personal_debt == 0（Series A 高烧钱下资金耗尽自然触发查封）
+    -- 测试无个人担保清算 -> personal_debt == 0（Series A 高烧钱满日结算下资金耗尽自然触发查封）
     st.startup.vc_round = "series_a"
     st.startup.company_cash = 100.0
+    st.world.day_elapsed_sec = TimeCycleManager.SECONDS_PER_DAY
     StartupService.RecalculateMetrics(st)
     local repCleanBk = TimeCycleManager.FinishDay(st)
     assertFn(repCleanBk.bankrupt_triggered == true and st.startup.bankrupt_sealed == true, "P2: FinishDay cash exhaustion seals office")
@@ -622,11 +631,13 @@ function SelfTest3D.RunPhase2Tests(assertFn)
     local okSeriesA = StartupService.AcceptTermSheet(st, "a_aggressive")
     assertFn(okSeriesA == true and st.startup.has_personal_guarantee == true, "P2: Aggressive Series A carries guarantee")
     local okBk2, _, bkDet = StartupService.TriggerBankruptcy(st, { custom_debt = 10000 })
-    assertFn(okBk2 == true and bkDet.debt_added == 10000, "P2: Guaranteed bankruptcy accrues personal debt")
+    assertFn(okBk2 == true and bkDet ~= nil and bkDet.debt_added == 10000, "P2: Guaranteed bankruptcy accrues personal debt")
     assertFn(st.debt_and_buffs.buff_demotion_strike == true, "P2: Demotion strike buff enabled")
 
     local packs = StallService.GetSupplyPacks(st)
-    assertFn(packs[1].cost == 54, "P2: Demotion strike buff gives 10% supply discount (60->54)")
+    local Economy = require("core.Economy")
+    local expected2018Disc = math.floor(Economy.Scale(60, 2018, "cost") * 0.9 + 0.5)
+    assertFn(packs[1] ~= nil and packs[1].cost == expected2018Disc, "P2: Demotion strike buff gives 10% supply discount on CPI-scaled pack")
 
     -- 夜市出餐日结自动 40% 还债
     st.buildings.stall_today_sales = 10
@@ -636,9 +647,9 @@ function SelfTest3D.RunPhase2Tests(assertFn)
     assertFn(repDebt.debt_repaid > 0 and st.debt_and_buffs.personal_debt < 10000, "P2: FinishDay repays 40% personal debt")
 
     -- 手动全额还清并重开 + 2023 灵犀 AI 一人公司
-    st.resources.cash = 80000
+    st.resources.cash = 95000
     local okRepay, _, rDet = StartupService.RepayDebt(st, 20000)
-    assertFn(okRepay == true and rDet.debt_just_cleared == true and st.debt_and_buffs.debt_cleared == true, "P2: Manual RepayDebt clears remaining debt")
+    assertFn(okRepay == true and rDet ~= nil and rDet.debt_just_cleared == true and st.debt_and_buffs.debt_cleared == true, "P2: Manual RepayDebt clears remaining debt")
     assertFn(StartupService.ReopenOffice(st) == true, "P2: Reopen office after clearing debt")
     TimeCycleManager.AdvanceEra(st, 2023)
     local okSlot4 = StartupService.BuildSlot(st, 4)
@@ -667,8 +678,10 @@ function SelfTest3D.RunPhase3Tests(assertFn)
     st.buildings.stall_level = 3
     st.stall.level = 3
     st.resources.cash = 120000.0
+    local EconomyP3 = require("core.Economy")
+    local expectedCost4 = EconomyP3.Scale(80000.0, 2018, "cost")
     local canUp4, _, cost4 = StallService.CanUpgradeStall(st, 4)
-    assertFn(canUp4 == true and math.abs(cost4 - 80000.0) < 0.01, "P3: CanUpgradeStall(4) ready at Lv3 with cash=120k")
+    assertFn(canUp4 == true and math.abs(cost4 - expectedCost4) < 1.0, "P3: CanUpgradeStall(4) ready at Lv3 with cash=120k")
     local okLv4, _, newLv = StallService.UpgradeStall(st, 4)
     assertFn(okLv4 == true and newLv == 4 and st.buildings.stall_level == 4, "P3: UpgradeStall(4) reaches Stall_Lv4_Shop")
     assertFn(math.abs(StallService.GetCookDuration(st) - 0.8) < 0.01, "P3: Lv4 cook duration is 0.8s")

@@ -1,8 +1,8 @@
----@class BlueprintTreeService
 --- M8 蓝图研发树服务（蓝图唯一消耗口：摊位 stall 5 节点 + 办公室 office 5 节点，总消耗 32 蓝图）
 --- 纯 Lua 5.4，零 3D/UI 引擎依赖
 local GameState = require("core.GameState")
 
+---@class BlueprintTreeService
 local BlueprintTreeService = {}
 
 ---@type table[]

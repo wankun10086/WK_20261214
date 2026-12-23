@@ -1,10 +1,24 @@
----@class Economy
 --- 统一跨年代经济缩放模块（2015 年恒为 1.0，后续年代平滑跟随 era_2015_2035.lua CPI 曲线）
 --- 供 StallService、StartupService、QuestManager、CommissionScheduler 与 UI 动态价格共用
 --- 纯 Lua 5.4，零 3D/UI 引擎依赖
 local GameState = require("core.GameState")
 
+---@class Economy
 local Economy = {}
+
+--- 平滑压平的跨年代日结折算倍率（2015 年保持 6.0，抑制 2030+ 原 80x 通胀至合理 22x，同时保留时代跃迁感）
+---@param year integer|nil
+---@return number
+function Economy.GetDaySettlementMult(year)
+    local y = math.floor(GameState.SafeNum(year, GameState.START_YEAR))
+    if y <= 2011 then return 4.5 end
+    if y <= 2014 then return 5.2 end
+    if y <= 2017 then return 6.0 end
+    if y <= 2019 then return 9.5 end
+    if y <= 2022 then return 12.0 end
+    if y <= 2029 then return 16.0 end
+    return 22.0
+end
 
 --- 获取指定年份的 CPI 基准系数（2015 年恒为 1.0）
 ---@param year integer|nil

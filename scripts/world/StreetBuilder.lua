@@ -57,6 +57,7 @@ local PropFactory = require("world.PropFactory")
 ---@field barrierColliders_ table<string, Node>
 ---@field districtLights_ table<string, Node>
 ---@field unlockedDistricts_ { west: boolean, east: boolean, north: boolean }
+---@field coreDistrictFocus_ boolean
 ---@field fastTravelHubNode_ Node|nil
 ---@field anchors_ table<string, Vector3>
 ---@field currentEra_ integer
@@ -244,6 +245,7 @@ function StreetBuilder.Build(scene, layoutData)
     self.barrierColliders_ = {}
     self.districtLights_ = {}
     self.unlockedDistricts_ = { west = false, east = false, north = false }
+    self.coreDistrictFocus_ = true
     self.fastTravelHubNode_ = nil
     self.anchors_ = {}
     self.currentEra_ = 2015
@@ -1249,6 +1251,18 @@ function StreetBuilderInstance:_buildEraVisualAtmosphereGroups()
     self.eraVisualGroups_.ai_2023 = vAi
 end
 
+--- 切换核心 60m×60m 烟火街区聚焦模式（Sprint 2 Kill List：隐藏外扩三区高调发光诱饵拱门，把动线聚回南门核心区，同时保留解锁状态与碰撞）
+---@param enabled boolean
+function StreetBuilderInstance:SetCoreDistrictFocusMode(enabled)
+    self.coreDistrictFocus_ = (enabled ~= false)
+    for _, key in ipairs({ "west", "east", "north" }) do
+        local lightPack = self.districtLights_[key]
+        if lightPack ~= nil then
+            lightPack:SetDeepEnabled((self.unlockedDistricts_[key] == true) and (not self.coreDistrictFocus_))
+        end
+    end
+end
+
 --- 动态开关外扩 3 区施工围挡与对应街区路灯导视牌
 ---@param unlockedTable table|nil { west?: boolean, east?: boolean, north?: boolean }
 function StreetBuilderInstance:SyncDistrictUnlocks(unlockedTable)
@@ -1269,7 +1283,8 @@ function StreetBuilderInstance:SyncDistrictUnlocks(unlockedTable)
         end
         local lightPack = self.districtLights_[key]
         if lightPack ~= nil then
-            lightPack:SetDeepEnabled(isOpen)
+            -- 核心街区聚焦模式下保持外扩三区诱饵灯拱关闭，避免分散玩家离开 60m×60m 南门主舞台
+            lightPack:SetDeepEnabled(isOpen and (not self.coreDistrictFocus_))
         end
     end
 end
@@ -1536,6 +1551,33 @@ function StreetBuilderInstance:SetOfficeBankruptSeal(sealed)
     end
 end
 
+--- 按公司成长阶段自动演进孵化楼 101 实景（Sprint 2 Kill List：免去繁琐踩圈放桌子杂务，自动随阶段亮灯/扩建/挂法院红白封条）
+---@param state table|nil
+function StreetBuilderInstance:SyncOfficeStageVisuals(state)
+    if type(state) ~= "table" then
+        return
+    end
+    local bld = state.buildings or {}
+    local su = state.startup or {}
+    local slots = bld.office_slots or {}
+    local rented = (bld.office_rented == true)
+    local protoDone = (bld.office_prototype_done == true)
+    local sealed = (su.bankrupt_sealed == true)
+    local pmf = tonumber(su.pmf) or 0.0
+    local yr = math.floor(tonumber(state.year) or 2015)
+
+    local show1 = rented or (slots[1] == true)
+    local show2 = (slots[2] == true) or (rented and protoDone and (not sealed) and (pmf >= 35.0 or yr >= 2018))
+    local show3 = (slots[3] == true) or (rented and protoDone and (not sealed) and (pmf >= 60.0 or yr >= 2020))
+    local show4 = (slots[4] == true) or (su.pivoted_to_opc == true)
+
+    self:SetOfficeSlotBuilt(1, show1)
+    self:SetOfficeSlotBuilt(2, show2)
+    self:SetOfficeSlotBuilt(3, show3)
+    self:SetOfficeSlotBuilt(4, show4)
+    self:SetOfficeBankruptSeal(sealed)
+end
+
 --- 点亮/关闭平行人生纪念碑顶部光环
 ---@param lit boolean
 function StreetBuilderInstance:SetMonumentLit(lit)
@@ -1584,12 +1626,7 @@ function StreetBuilderInstance:SyncFromState(state)
     self:SetRainAwning(bld.rain_awning_up == true)
     self:SetCashboxVisual(tonumber(bld.stall_cashbox) or 0.0)
 
-    local slots = bld.office_slots or {}
-    for i = 1, 4 do
-        local isBuilt = (slots[i] == true) or (i == 1 and bld.office_rented == true)
-        self:SetOfficeSlotBuilt(i, isBuilt)
-    end
-    self:SetOfficeBankruptSeal(state.startup ~= nil and state.startup.bankrupt_sealed == true)
+    self:SyncOfficeStageVisuals(state)
     self:SetMonumentLit((world.era_year or state.year or 2015) >= 2018)
     self:SetRedFlagVisible(state.stall ~= nil and state.stall.has_red_flag == true and stallLv >= 1)
 

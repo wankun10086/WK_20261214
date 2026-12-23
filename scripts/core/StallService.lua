@@ -4,6 +4,9 @@ local GameState = require("core.GameState")
 local Economy = require("core.Economy")
 local BlueprintTreeService = require("core.BlueprintTreeService")
 local LifeDimensionService = require("core.LifeDimensionService")
+local QuestManager = require("core.QuestManager")
+local MemoryService = require("core.MemoryService")
+local EraSynergyService = require("core.EraSynergyService")
 
 ---@param state table|nil
 ---@param key string
@@ -66,24 +69,29 @@ local function getLevelCfg(level)
     return levels[lv] or FALLBACK_LEVELS[lv] or FALLBACK_LEVELS[1]
 end
 
---- 获取补给点三档进货包
+--- 获取补给点三档进货包（P0-05：全线接入 Economy.Scale 跨年代成本缩放 + 出身/城市/特质 stock_discount）
 ---@param state table
 ---@return table[]
 function StallService.GetSupplyPacks(state)
     local cfg = getStallCfg()
     local src = (type(cfg.supply_packs) == "table" and #cfg.supply_packs > 0) and cfg.supply_packs or FALLBACK_SUPPLY_PACKS
     local cash = state and GameState.SafeNum(state.resources.cash, 0.0) or 0.0
+    local year = state and math.floor(GameState.SafeNum(state.year, GameState.START_YEAR)) or GameState.START_YEAR
     local hasDemotionBuff = (state ~= nil and state.debt_and_buffs ~= nil and state.debt_and_buffs.buff_demotion_strike == true)
     local bpDiscount = BlueprintTreeService.GetBonus(state, "stock_discount")
     local branchDiscount = getEraBranchBonus(state, "stock_discount_add")
-    local totalDiscount = GameState.Clamp((hasDemotionBuff and 0.10 or 0.0) + bpDiscount + branchDiscount, 0.0, 0.35)
+    local originDiscount = GameState.SafeNum(LifeDimensionService.GetOriginModifier(state, "stock_discount", 0.0), 0.0)
+    local synMults = EraSynergyService.ComputeMultipliers(state)
+    local synStockDisc = GameState.SafeNum(synMults.stock_discount_add, 0.0)
+    local totalDiscount = GameState.Clamp((hasDemotionBuff and 0.10 or 0.0) + bpDiscount + branchDiscount + originDiscount + synStockDisc, 0.0, 0.45)
     local list = {}
     for i = 1, #src do
         local p = src[i]
-        local finalCost = (totalDiscount > 0.001) and math.max(1, math.floor(p.cost * (1.0 - totalDiscount) + 0.5)) or p.cost
+        local scaledBase = math.max(1.0, Economy.Scale(GameState.SafeNum(p.cost, 60.0), year, "cost"))
+        local finalCost = (totalDiscount > 0.001) and math.max(1, math.floor(scaledBase * (1.0 - totalDiscount) + 0.5)) or math.floor(scaledBase + 0.5)
         local discLabel = (totalDiscount > 0.001)
             and string.format("%d份 ¥%d(%.1f折)", math.floor(p.qty), math.floor(finalCost), (1.0 - totalDiscount) * 10.0)
-            or (p.short_label or string.format("%d份 ¥%d", math.floor(p.qty), math.floor(finalCost)))
+            or string.format("%d份 ¥%d", math.floor(p.qty), math.floor(finalCost))
         table.insert(list, {
             id = p.id,
             name = p.name,
@@ -102,27 +110,10 @@ end
 ---@param state table
 ---@return boolean
 local function isUpgradeLv2QuestUnlocked(state)
-    local qStates = state and state.quests and state.quests.states
-    if type(qStates) ~= "table" then
-        return false
-    end
-    if qStates["MQ_06"] == "COMPLETED" then
-        return true
-    end
-    local laterIds = {
-        "MQ_07", "MQ_08", "MQ_09", "MQ_10", "MQ_02_01",
-        "MQ_02_02", "MQ_02_03", "MQ_03_01", "MQ_03_02", "MQ_04_01", "MQ_04_02", "MQ_05_01", "MQ_05_02",
-    }
-    for i = 1, #laterIds do
-        local qst = qStates[laterIds[i]]
-        if qst == "ACTIVE" or qst == "COMPLETED" then
-            return true
-        end
-    end
-    return false
+    return QuestManager.HasCompletedFirstNight(state)
 end
 
---- 判断当前是否触发「老周赊账救济包」资格（现金 < ¥60 且 0 库存且无自动帮工，杜绝经济死档）
+--- 判断当前是否触发「老周赊账救济包」资格（P0-03：动态对标当前最低料包价且移除 hasHelper 误拦截，杜绝 Lv2+ 帮工零库存经济死档）
 ---@param state table
 ---@return boolean ok, string reason
 function StallService.CanUseRescueSupply(state)
@@ -131,17 +122,24 @@ function StallService.CanUseRescueSupply(state)
     end
     local cash = GameState.SafeNum(state.resources.cash, 0.0)
     local stock = math.floor(GameState.SafeNum(state.buildings.stall_stock, 0))
-    local hasHelper = state.buildings.has_parttime_helper == true
-    if cash >= StallService.RESCUE_CASH_THRESHOLD then
+    local minCost = StallService.RESCUE_CASH_THRESHOLD
+    local packs = StallService.GetSupplyPacks(state)
+    if type(packs) == "table" and #packs > 0 then
+        minCost = GameState.SafeNum(packs[1].cost, minCost)
+        for i = 2, #packs do
+            local c = GameState.SafeNum(packs[i].cost, minCost)
+            if c < minCost then
+                minCost = c
+            end
+        end
+    end
+    if cash >= minCost then
         return false, "当前现金充足，可直接采购常规冷面料。"
     end
     if stock > 0 then
         return false, "当前仍有剩余冷面料，先出餐回笼资金。"
     end
-    if hasHelper then
-        return false, "已有兼职帮工，无需赊账救济包。"
-    end
-    return true, string.format("现金不足 %s 且库存归零，可免费领老周赊账救济包（%d份 · ¥0）！", GameState.FormatMoney(StallService.RESCUE_CASH_THRESHOLD), StallService.RESCUE_SUPPLY_QTY)
+    return true, string.format("现金不足 %s 且库存归零，可免费领老周赊账救济包（%d份 · ¥0）！", GameState.FormatMoney(minCost), StallService.RESCUE_SUPPLY_QTY)
 end
 
 --- 领取「老周赊账救济包」（¥0 免费领 10 份冷面料并端起货箱）
@@ -378,6 +376,11 @@ function StallService.GetCookDuration(state)
     if state.debt_and_buffs.buff_demotion_strike then
         baseSec = baseSec * 0.70
     end
+    local synMults = EraSynergyService.ComputeMultipliers(state)
+    local speedMult = GameState.SafeNum(synMults.cook_speed_mult, 1.0)
+    if speedMult > 1.001 then
+        baseSec = baseSec / speedMult
+    end
     if state.resources.stamina <= 0.0 then
         baseSec = baseSec * 1.50
     end
@@ -428,9 +431,14 @@ function StallService.ServeOrder(state, order, opts)
     if bpPriceAdd > 0.001 then
         basePrice = math.floor(basePrice * (1.0 + bpPriceAdd) + 0.5)
     end
+    local synMults = EraSynergyService.ComputeMultipliers(state)
+    if synMults.stall_price_mult > 1.001 or synMults.stall_price_mult < 0.999 then
+        local scaledPrice = math.floor(basePrice * synMults.stall_price_mult + 0.5)
+        basePrice = (scaledPrice >= 1) and scaledPrice or 1
+    end
 
     local isCrit = (opts.is_crit == true)
-    local critBonus = isCrit and math.max(2, math.floor(basePrice * critRate + 0.5)) or 0
+    local critBonus = isCrit and math.max(2, math.floor(basePrice * critRate * synMults.crit_bonus_mult + 0.5)) or 0
     local curStreak = 0
     local streakBonus = 0
     local streakLabel = nil
@@ -493,9 +501,9 @@ function StallService.ServeOrder(state, order, opts)
         state.stats.linmo_served = state.stats.linmo_served + 1
     end
 
-    local regDelta = isCrit and 2.5 or 1.2
+    local regDelta = (isCrit and 2.5 or 1.2) * GameState.SafeNum(synMults.regulars_gain_mult, 1.0)
     state.stall.regulars = GameState.Clamp(state.stall.regulars + regDelta, 0.0, 100.0)
-    state.stall.reputation_shop = GameState.Clamp(state.stall.reputation_shop + (isCrit and 1.2 or 0.6), 0.0, 100.0)
+    state.stall.reputation_shop = GameState.Clamp(state.stall.reputation_shop + (isCrit and 1.2 or 0.6) * GameState.SafeNum(synMults.regulars_gain_mult, 1.0), 0.0, 100.0)
     state.skills.business = GameState.Clamp(state.skills.business + (opts.is_helper and 0.15 or 0.35), 0.0, 100.0)
     if state.stall.regulars >= 50.0 and not state.stall.has_weixun_group then
         state.stall.has_weixun_group = true
@@ -511,6 +519,8 @@ function StallService.ServeOrder(state, order, opts)
         crit_streak = curStreak,
         streak_bonus = streakBonus,
         streak_label = streakLabel,
+        synergy_combo_label = synMults.headline_combo_label,
+        synergy_mult = synMults.flywheel_mult,
         revenue = revenue,
         revenue_text = GameState.FormatMoney(revenue, { with_sign = true }),
         unit_cost = unitCost,
@@ -596,7 +606,7 @@ function StallService.CanUpgradeStall(state, targetLevel)
     local cfg = getLevelCfg(nextLv)
     local cost = getEffectiveUpgradeCost(state, nextLv, cfg)
     if nextLv >= 2 and not isUpgradeLv2QuestUnlocked(state) then
-        return false, "需先完成首夜阵雨考验（主线 MQ_06）后才可升级摊位。", cost
+        return false, "需先完成首夜核心考验后才可升级摊位。", cost
     end
     if state.resources.cash < cost then
         return false, string.format("升级【%s】需要 %s，当前现金不足。", cfg.name, GameState.FormatMoney(cost)), cost
@@ -648,7 +658,7 @@ function StallService.CanHireParttimeHelper(state)
     local maxHelpers = StallService.GetMaxHelpers(state)
     local cost = StallService.GetHelperCost(state, curCount + 1)
     if not isUpgradeLv2QuestUnlocked(state) then
-        return false, "需先完成首夜阵雨考验并进入 MQ_07 后才可雇佣帮工。", cost
+        return false, "需先完成首夜核心考验后才可雇佣帮工。", cost
     end
     if state.buildings.stall_level < 2 then
         return false, "需先升级至 Lv2 霓虹防雨棚摊才能雇佣帮工。", cost
@@ -776,7 +786,7 @@ function StallService.GetView(state)
     local canUpLv4 = (math.floor(GameState.SafeNum(b.stall_level, 0)) == 3) and (StallService.CanUpgradeStall(state, 4) == true)
     local canHire, hireReason, hireCost = StallService.CanHireParttimeHelper(state)
     local canRescue, rescueReason = StallService.CanUseRescueSupply(state)
-    local lvCfg = (b.stall_level >= 1) and getLevelCfg(b.stall_level) or { name = "尚未支摊" }
+    local lvCfg = (b.stall_level >= 1) and getLevelCfg(b.stall_level) or { name = "尚未支摊", passive_income_per_5s = 0.0 }
     local helperCount = getHelperCount(b)
     local maxHelpers = StallService.GetMaxHelpers(state)
 
@@ -820,6 +830,133 @@ function StallService.GetView(state)
         hire_cost_text = GameState.FormatMoney(hireCost),
         next_helper_cost = hireCost,
         next_helper_cost_text = GameState.FormatMoney(hireCost),
+    }
+end
+
+--- Sprint 2A：「铁板以做代说」无弹窗实操事件沉淀（林默暴雨夜多加一颗蛋免单 / 陆志远被裁夜两勺暴辣 / 当场退回预制料包）
+---@param state table
+---@param deedId "linmo_free_egg"|"lu_extra_spicy"|"refuse_prefab"|string
+---@param opts? { year?: integer, label?: string, priceText?: string, roastNote?: string }
+---@return boolean ok, string msg, table|nil detail
+function StallService.RecordSilentCookingDeed(state, deedId, opts)
+    if type(state) ~= "table" or type(deedId) ~= "string" or deedId == "" then
+        return false, "无效的铁板实操记录。", nil
+    end
+    local curYear = math.floor(GameState.SafeNum(type(opts) == "table" and opts.year or state.year, 2015))
+    local deedDefs = {
+        linmo_free_egg = {
+            memory_flag = "MEM_2015_LINMO_EGG",
+            deed_key = "deed_linmo_free_egg",
+            npc_id = "lin_mo",
+            rel_delta = 14,
+            trust_delta = 12,
+            rep_delta = 3,
+            network_delta = 0,
+            shop_rep_delta = 3,
+            label = "暴雨夜给余额 ¥11.4 的林默偷偷多打一颗蛋并免单",
+            price_text = "¥0 (倒贴成本 ¥4)",
+            roast_note = "嘴上喊着小本生意，手比算盘先心软。",
+            tag = "善意",
+            float_text = "偷偷多打一颗蛋 · 免单!",
+            theater_scene_id = "SCENE_DEED_2015_LINMO_EGG",
+            timeline = "暴雨夜看着余额仅剩 ¥11.4 的林默，你没多问一句，偷偷多打一颗蛋并挥手免单。",
+        },
+        lu_extra_spicy = {
+            memory_flag = "MEM_2020_LU_SPICY",
+            deed_key = "deed_lu_extra_spicy",
+            npc_id = "lu_zhiyuan",
+            rel_delta = 15,
+            trust_delta = 14,
+            rep_delta = 2,
+            network_delta = 6,
+            shop_rep_delta = 2,
+            label = "被裁夜给西装陆志远狠刷两勺暴辣酱",
+            price_text = "¥15 (附赠纸巾半包)",
+            roast_note = "他擦着眼泪嘴硬说辣椒太呛，临走留下出海人脉。",
+            tag = "体面",
+            float_text = "两勺暴辣 · 体面落泪!",
+            theater_scene_id = "SCENE_DEED_2020_LU_SPICY",
+            timeline = "被裁那晚陆志远穿着西装蹲在摊前，你默默狠刷两勺暴辣酱，给他留足成年人的体面。",
+        },
+        refuse_prefab = {
+            memory_flag = "MEM_2018_REFUSE_PREFAB",
+            extra_flag = "MEM_2018_CRAFT_KEEP",
+            deed_key = "deed_refuse_prefab",
+            npc_id = "mei_jie",
+            rel_delta = 10,
+            trust_delta = 10,
+            rep_delta = 4,
+            network_delta = 0,
+            shop_rep_delta = 6,
+            label = "铁板前当场退回工业预制料包坚持现烤现刷",
+            price_text = "少赚快钱 ¥8,000",
+            roast_note = "资本嫌你翻铲慢，街坊却用脚投了十年票。",
+            tag = "手艺",
+            float_text = "退回预制料 · 守住老味道!",
+            theater_scene_id = nil,
+            timeline = "当场退回送上门的工业预制料包，守住南门铁板滚烫手温。",
+        },
+    }
+
+    local def = deedDefs[deedId]
+    if def == nil then
+        local customLabel = (type(opts) == "table" and opts.label) or deedId
+        local customPrice = (type(opts) == "table" and opts.priceText) or "¥0"
+        local customRoast = (type(opts) == "table" and opts.roastNote) or "一念之间的铁板抉择。"
+        MemoryService.RecordDeed(state, "deed_" .. deedId, {
+            year = curYear,
+            label = customLabel,
+            priceText = customPrice,
+            roastNote = customRoast,
+            tag = "实绩",
+        })
+        return true, customLabel, {
+            deed_id = deedId,
+            already_recorded = false,
+            float_text = customLabel,
+            theater_scene_id = nil,
+        }
+    end
+
+    local flagKey = "SILENT_DEED_" .. deedId
+    local already = MemoryService.Has(state, flagKey)
+    MemoryService.Record(state, def.memory_flag, { year = curYear })
+    if type(def.extra_flag) == "string" then
+        MemoryService.Record(state, def.extra_flag, { year = curYear })
+    end
+    GameState.SetFlag(state, flagKey, true)
+    MemoryService.RecordDeed(state, def.deed_key, {
+        year = curYear,
+        label = def.label,
+        priceText = def.price_text,
+        roastNote = def.roast_note,
+        tag = def.tag,
+    })
+
+    if not already then
+        if type(def.npc_id) == "string" then
+            GameState.AdjustNpcRelation(state, def.npc_id, def.rel_delta, def.label)
+            GameState.AdjustNpcTrust(state, def.npc_id, def.trust_delta)
+        end
+        if state.resources then
+            state.resources.reputation = GameState.Clamp(GameState.SafeNum(state.resources.reputation, 0.0) + def.rep_delta, 0.0, 100.0)
+            if def.network_delta > 0 then
+                state.resources.network = GameState.Clamp(GameState.SafeNum(state.resources.network, 0.0) + def.network_delta, 0.0, 100.0)
+            end
+        end
+        if state.stall and def.shop_rep_delta > 0 then
+            state.stall.reputation_shop = GameState.Clamp(GameState.SafeNum(state.stall.reputation_shop, 56.0) + def.shop_rep_delta, 0.0, 100.0)
+        end
+        GameState.AddTimeline(state, def.timeline, "stall")
+    end
+
+    return true, def.float_text, {
+        deed_id = deedId,
+        already_recorded = already,
+        memory_flag = def.memory_flag,
+        npc_id = def.npc_id,
+        float_text = def.float_text,
+        theater_scene_id = def.theater_scene_id,
     }
 end
 

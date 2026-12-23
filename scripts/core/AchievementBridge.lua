@@ -1,9 +1,9 @@
----@class AchievementBridge
 --- L5 Tap 成就安全封装：本地持久化至 SaveManager meta，在线时安全 pcall 上报 sdk:UnlockAchievement，离线绝不报错
 --- 纯 Lua 5.4，零 3D/UI 引擎依赖
 local GameState = require("core.GameState")
 local SaveManager = require("core.SaveManager")
 
+---@class AchievementBridge
 local AchievementBridge = {}
 
 local ACHIEVEMENTS = {
@@ -156,6 +156,9 @@ function AchievementBridge.OnQuestCompleted(state, questId)
     local unlocked = {}
     local qMap = {
         MQ_06 = "ach_first_night",
+        MQ08_04 = "ach_first_night",
+        MQ20_05 = "ach_first_night",
+        MQ24_01 = "ach_first_night",
         MQ_09 = "ach_office_101",
         MQ_04_01 = "ach_opc_2023",
         SQ_LIFE_BUY_HOME = "ach_buy_house",

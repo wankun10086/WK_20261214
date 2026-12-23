@@ -55,6 +55,7 @@ local PropFactory = require("world.PropFactory")
 ---@field patience number
 ---@field maxPatience number
 ---@field isLinMo boolean
+---@field vipId string|nil
 ---@field leaveTimer number
 
 ---@class NpcAgentManagerInstance
@@ -80,6 +81,8 @@ local PropFactory = require("world.PropFactory")
 ---@field chenHired_ boolean
 ---@field linMoTopMat_ Material
 ---@field linMoBottomMat_ Material
+---@field luSuitTopMat_ Material
+---@field luSuitBottomMat_ Material
 local NpcAgentManagerInstance = {}
 NpcAgentManagerInstance.__index = NpcAgentManagerInstance
 
@@ -220,6 +223,8 @@ function NpcAgentManager.Create(scene, npcsData, layoutData)
     self.chenHired_ = false
     self.linMoTopMat_ = MaterialLibrary.GetOutfitMaterial(0.92, 0.94, 0.98)
     self.linMoBottomMat_ = MaterialLibrary.GetOutfitMaterial(0.16, 0.20, 0.28)
+    self.luSuitTopMat_ = MaterialLibrary.GetOutfitMaterial(0.16, 0.19, 0.25)
+    self.luSuitBottomMat_ = MaterialLibrary.GetOutfitMaterial(0.12, 0.14, 0.18)
 
     -- 解析队列槽位（最多 5 位排队）
     local rawSlots = (layoutData and type(layoutData.QUEUE_SLOTS) == "table" and #layoutData.QUEUE_SLOTS > 0)
@@ -627,7 +632,11 @@ function NpcAgentManagerInstance:SpawnCustomer(orderInfo)
     if slotPos == nil then
         return nil
     end
-    local isLinMo = (orderInfo and orderInfo.is_lin_mo == true)
+    local vipId = (type(orderInfo) == "table" and (orderInfo.vip_id or orderInfo.customer_id)) or nil
+    local isLinMo = (orderInfo and orderInfo.is_lin_mo == true) or (vipId == "lin_mo")
+    if isLinMo and vipId == nil then
+        vipId = "lin_mo"
+    end
 
     agent.id = cid
     agent.active = true
@@ -636,12 +645,15 @@ function NpcAgentManagerInstance:SpawnCustomer(orderInfo)
     agent.maxPatience = tonumber(orderInfo and orderInfo.patience) or 55.0
     agent.patience = agent.maxPatience
     agent.isLinMo = isLinMo
-    agent.speed = isLinMo and 3.3 or 2.4
+    agent.vipId = vipId
+    agent.speed = (isLinMo or vipId ~= nil) and 3.3 or 2.4
     agent.leaveTimer = 0.0
 
     -- O(1) 使用预缓存槽位切换上衣与下装材质（零递归 GetComponent 遍历）
     if isLinMo then
         MaterialLibrary.SetCachedOutfit(agent.outfitTarget, self.linMoTopMat_, self.linMoBottomMat_)
+    elseif vipId == "lu_zhiyuan" then
+        MaterialLibrary.SetCachedOutfit(agent.outfitTarget, self.luSuitTopMat_, self.luSuitBottomMat_)
     else
         MaterialLibrary.SetCachedOutfit(agent.outfitTarget, agent.outfitMat, agent.bottomMat)
     end
@@ -669,7 +681,7 @@ function NpcAgentManagerInstance:SpawnCustomer(orderInfo)
 end
 
 --- 获取队首正在等餐的顾客（优先 1 号槽）
----@return { id: integer, node: Node, order: table|nil, patience: number, maxPatience: number, headPos: Vector3, isLinMo: boolean, queueSlot: integer }|nil
+---@return { id: integer, node: Node, order: table|nil, patience: number, maxPatience: number, headPos: Vector3, isLinMo: boolean, vipId: string|nil, queueSlot: integer }|nil
 function NpcAgentManagerInstance:GetFrontCustomer()
     for s = 1, #self.queueSlots_ do
         local c = self.queueOccupancy_[s]
@@ -683,6 +695,7 @@ function NpcAgentManagerInstance:GetFrontCustomer()
                 maxPatience = c.maxPatience,
                 headPos = Vector3(p.x, p.y + 2.18, p.z),
                 isLinMo = c.isLinMo,
+                vipId = c.vipId,
                 queueSlot = c.queueSlot,
             }
         end
@@ -691,7 +704,7 @@ function NpcAgentManagerInstance:GetFrontCustomer()
 end
 
 --- 获取所有排队中/接近中的顾客（供 WorldOverlay 投射点单气泡与耐心条）
----@return { id: integer, state: string, order: table|nil, patience: number, maxPatience: number, headPos: Vector3, isLinMo: boolean, queueSlot: integer }[]
+---@return { id: integer, state: string, order: table|nil, patience: number, maxPatience: number, headPos: Vector3, isLinMo: boolean, vipId: string|nil, queueSlot: integer }[]
 function NpcAgentManagerInstance:GetWaitingCustomers()
     local list = {}
     for s = 1, #self.queueSlots_ do
@@ -706,6 +719,7 @@ function NpcAgentManagerInstance:GetWaitingCustomers()
                 maxPatience = c.maxPatience,
                 headPos = Vector3(p.x, p.y + 2.18, p.z),
                 isLinMo = c.isLinMo,
+                vipId = c.vipId,
                 queueSlot = c.queueSlot,
             })
         end
@@ -778,6 +792,7 @@ function NpcAgentManagerInstance:ClearCustomers()
     for _, c in ipairs(self.customers_) do
         c.active = false
         c.state = "idle"
+        c.vipId = nil
         c.queueSlot = 0
         c.order = nil
         c.isLinMo = false

@@ -3,38 +3,38 @@
 
 local M = {}
 
--- 2015 毕业 4 屏开场序章文案
+-- 2026 深夜加班旧手机倒带 4 屏电影感开场序章文案
 M.prologue = {
     {
         step = 1,
-        year_label = "2026.11 - 2015.06",
-        scene_tag = "深夜加班桌",
+        year_label = "2026.10 · 01:42",
+        scene_tag = "写字楼 18 层冷光工位",
         title = "旧手机亮了",
-        text = "2026 年加班深夜，抽屉里那部早就不开机的旧手机突然亮了。屏幕数字疯狂倒转，稳稳停在 2015 年 6 月。",
+        text = "2026深夜01:42，房贷刚扣款，群里又催明早重做。翻胃药碰亮碎屏旧机，屏幕年份开始疯狂倒卷。",
         sound_cue = "old_phone_boot",
     },
     {
         step = 2,
-        year_label = "2015.06",
-        scene_tag = "大学城校门外",
-        title = "躁动的夏天",
-        text = "食堂电视里，大盘冲上高点又骤然翻绿；校门外，烤冷面摊刚挂起二维码收款牌；外卖满二十减十八的红券响个不停，微讯动态里全是同学的广告。",
+        year_label = "毕业季 · 夏夜热风",
+        scene_tag = "大学城南门外",
+        title = "滚烫的夏天",
+        text = "冷气声退潮。夏夜热风、铁板焦香、满减红券与收款扫码声扑面而来。",
         sound_cue = "coin_ding",
     },
     {
         step = 3,
-        year_label = "2015.06",
-        scene_tag = "街角极光咖啡馆",
+        year_label = "毕业季 · 街角咖啡座",
+        scene_tag = "极光咖啡馆",
         title = "人人攥着计划书",
-        text = "街角极光咖啡馆暖黄灯光下座无虚席，每一张木桌上都摆着半凉的咖啡和草图，大家眼里闪着光，聊着移动时代的新风口。",
+        text = "极光咖啡馆座无虚席，周子杰把撕碎的大厂 Offer 藏进抽屉，顾明川正冷眼翻看财务曲线。",
         sound_cue = "coffee_clink",
     },
     {
         step = 4,
-        year_label = "2015.06 · 毕业当晚",
-        scene_tag = "十字路口",
+        year_label = "毕业当晚 · 20:15",
+        scene_tag = "南门红砖拱门",
         title = "再选一次",
-        text = "摸着兜里仅有的启动金，旧手机弹出一行短信：重来一次，你想去推那辆小推车，还是拉室友签下第一张股权协议？",
+        text = "热风吹皱手里的毕业照。老周冲你招手，苏念在影子里回头——这一次，换个活法。",
         sound_cue = "sms_chime",
     },
 }
@@ -43,6 +43,8 @@ M.prologue = {
 M.npcs = {
     {
         id = "lao_chen",
+        portraitKey = "npc_lao_chen",
+        default_trust = 54,
         name = "老陈",
         full_name = "陈卫东",
         role = "街区夜市网格管理员",
@@ -84,6 +86,8 @@ M.npcs = {
     },
     {
         id = "mei_jie",
+        portraitKey = "npc_mei_jie",
+        default_trust = 62,
         name = "梅姐",
         full_name = "赵秀梅",
         role = "隔壁十年铁板老摊主",
@@ -121,6 +125,8 @@ M.npcs = {
     },
     {
         id = "lin_mo",
+        portraitKey = "npc_lin_mo",
+        default_trust = 52,
         name = "林默",
         full_name = "林默",
         role = "深夜加班熟客",
@@ -164,6 +170,8 @@ M.npcs = {
     },
     {
         id = "a_qi",
+        portraitKey = "npc_a_qi",
+        default_trust = 48,
         name = "阿柒",
         full_name = "沈柒",
         role = "本地探店短视频博主",
@@ -202,6 +210,8 @@ M.npcs = {
     },
     {
         id = "su_nian",
+        portraitKey = "npc_su_nian",
+        default_trust = 64,
         name = "苏念",
         full_name = "苏念",
         role = "雨夜搭手的同行人",
@@ -231,11 +241,13 @@ M.npcs = {
         status_tiers = {
             { min_rel = 0, text = "毕业后各奔前程，偶尔在微讯动态里安静点个赞。" },
             { min_rel = 55, text = "暴雨夜拎着雨衣跑来帮收摊，陪你熬过最青涩的起步期。" },
-            { min_rel = 80, text = "彼此托付未来的伴侣，风雨二十年始终站在你身旁。" },
+            { min_rel = 80, text = "彼此托付未来的伴侣，风雨一路始终站在你身旁。" },
         },
     },
     {
         id = "zhou_zijie",
+        portraitKey = "npc_zhou_zijie",
+        default_trust = 72,
         name = "周子杰",
         full_name = "周子杰",
         role = "技术室友 / 联合创始人",
@@ -274,6 +286,8 @@ M.npcs = {
     },
     {
         id = "gu_mingchuan",
+        portraitKey = "npc_gu_mingchuan",
+        default_trust = 42,
         name = "顾明川",
         full_name = "顾明川",
         role = "早期天使投资人",
@@ -311,6 +325,8 @@ M.npcs = {
     },
     {
         id = "chen_xiaoman",
+        portraitKey = "npc_chen_xiaoman",
+        default_trust = 50,
         name = "陈小满",
         full_name = "陈小满",
         role = "1 号员工 / 核心骨干",
@@ -349,6 +365,8 @@ M.npcs = {
     },
     {
         id = "lu_zhiyuan",
+        portraitKey = "npc_lu_zhiyuan",
+        default_trust = 34,
         name = "陆志远",
         full_name = "陆志远",
         role = "星云科技总监 / 出海伙伴",
@@ -388,6 +406,8 @@ M.npcs = {
     },
     {
         id = "lao_zhou",
+        portraitKey = "npc_lao_zhou",
+        default_trust = 78,
         name = "老周",
         full_name = "老周",
         role = "夜市隐退老江湖（精神导师）",
@@ -417,7 +437,7 @@ M.npcs = {
         status_tiers = {
             { min_rel = 0, text = "常在夜市尽头喝茶的神秘老头，说话总带着股过来人的通透。" },
             { min_rel = 60, text = "在你最落魄时递出三千元借条，教你脱下长衫重新杀回江湖。" },
-            { min_rel = 85, text = "见证你跌倒又爬起的人生挚友，二十年后仍约你夜市喝茶。" },
+            { min_rel = 85, text = "见证你跌倒又爬起的人生挚友，多年后仍约你夜市喝茶。" },
         },
     },
 }
@@ -440,6 +460,11 @@ M.endings = {
         condition_desc = "健康累计归零 2 次触发提前休养结局",
         summary = "你一直在拼命向前跑，直到身体替你按下了暂停键。屏幕慢慢安静下来，窗外阳光正暖，这一次，什么都先放下，好好歇一歇吧。",
         epilogue_line = "后来你学会了十点半关灯早睡，每天傍晚下楼慢走一万步，把错过的晚霞都看了回来。",
+        narrative = {
+            scene_opening = "{start_year} 年到 {end_year} 年，你在深夜的铁板与白板之间透支了太多个凌晨，直到监护仪轻轻一响，替你停下了永无止境的冲刺。",
+            life_slice = "病床边堆满老友送来的水果与鲜花，你第一次在周三的下午三点什么都不干，只看着阳光一寸寸爬过白色窗帘。原来世界少你转一天，天也不会塌。",
+            closing_resonance = "出院那天你关掉了全部凌晨工作提醒。从今往后，能大口喘着气看一场晚霞，才是你账本里最昂贵的头等资产。",
+        },
     },
     {
         id = "comeback",
@@ -451,6 +476,11 @@ M.endings = {
         condition_desc = "经历过破产低谷，清债后终局财富分达到 60 以上",
         summary = "你摔过最狠的一跤，甚至脱下长衫推着小车回过夜市，却愣是一步步把债还清、重新站回高处。别人问你秘诀，你只笑着说：别怕丢人。",
         epilogue_line = "你在五十五岁那年去母校开了场分享会，标题就叫《跌倒了怎么接着走》。",
+        narrative = {
+            scene_opening = "从 {start_year} 到 {end_year} 这 {span} 年里，你站上过聚光灯，也亲手撕下过门上的红白查封条，在最落魄的深夜把长衫折进箱底重回烟火街角。",
+            life_slice = "当最后一笔欠款还清、征信与招牌重新洗净的那天，你没有开香槟，而是去南门给老周敬了杯热茶。见识过谷底的泥泞，如今再大的风浪也吓不倒你。",
+            closing_resonance = "你在母校毕业分享会上只留下一句话：体面不是没摔过跤，而是摔碎以后，依然敢蹲下来把人生一块块拼回去。",
+        },
     },
     {
         id = "lonely_peak",
@@ -462,6 +492,11 @@ M.endings = {
         condition_desc = "财富或成就达到 80 以上，但幸福或家庭低于等于 30",
         summary = "你赢得了账面上的数字与行业里的掌声，站在了很多人仰望的高度。可推开宽敞空旷的落地窗回头一看，热闹散去后，身边却静得听见心跳。",
         epilogue_line = "你买下了老家最繁华的铺面，却总怀念毕业那年挤在路边摊拼桌吃烤冷面的夜晚。",
+        narrative = {
+            scene_opening = "{start_year} 到 {end_year}，你用 {span} 年时间把当年所有的质疑都踩在了脚下。电梯直达顶层，落地窗外整座城市的霓虹都在你的估值版图里闪耀。",
+            life_slice = "可庆功宴散场后回到空荡荡的大平层，通讯录里上千个联系人，一时竟想不起该拨给谁说一句“今天有点累”。你赢了每一场商业博弈，却把几顿晚饭永远欠在了过去。",
+            closing_resonance = "你让人把老南门那盏廉价暖黄灯泡挂在了书房角落。山顶的风很凉，但愿往后的日子，你学会慢下来接住身旁的人。",
+        },
     },
     {
         id = "fame",
@@ -471,8 +506,13 @@ M.endings = {
         badge_color = "#3B82F6",
         mood_tag = "自豪笃定",
         condition_desc = "成就分达到 85 以上且声望达到 70 以上",
-        summary = "二十年风雨起落，你没有被时代浪潮冲走，反而亲手留下了属于自己的招牌与作品。很多年后有人在访谈里提起你，你想起当年点名册上那个青涩的自己。",
-        epilogue_line = "母校校史墙上挂起了你的照片，你特意挑了 2015 年夏天笑得最灿烂的那张毕业照。",
+        summary = "一路风雨起落，你没被时代浪潮冲走，反而亲手留下了招牌与作品。多年后有人在访谈里提起你，你想起当年点名册上那个青涩的自己。",
+        epilogue_line = "母校校史墙上挂起了你的照片，你特意挑了当年夏天笑得最灿烂的那张毕业照。",
+        narrative = {
+            scene_opening = "整整 {span} 年潮起潮落，从 {start_year} 的铁皮小推车到 {end_year} 的城市地标，时代换过无数热词，唯独你亲手打磨出的招牌与作品留了下来。",
+            life_slice = "年轻的创业者在访谈里把你当成草根突围的样本，而只有老街坊和老队友知道，你靠的不是玄学风口，是每一次面对诱惑时多守住的那一寸底线。",
+            closing_resonance = "母校校史墙向你要一张定妆照。你没有交西装革履的商业大片，而是递上了 {start_year} 年夏天站在红砖拱门下、满头大汗却眼里有火的那张旧影。",
+        },
     },
     {
         id = "wealthy",
@@ -482,8 +522,13 @@ M.endings = {
         badge_color = "#FFD93D",
         mood_tag = "畅快自由",
         condition_desc = "终局财富分达到 90 以上",
-        summary = "从 2015 到 2035，你精准踩住了属于自己的那几阵大风，把当年兜里的几万块滚成了足以安放余生的丰厚底气。风停之后，选择权终于牢牢握在你手心。",
+        summary = "从毕业那年到 2035，你精准踩住了属于自己的那几阵大风，把当年兜里的几万块滚成了足以安放余生的丰厚底气。风停之后，选择权终于牢牢握在你手心。",
         epilogue_line = "你在五十八岁那年淡出忙碌的一线，去海边清风小镇开了家只卖咖啡和旧书的小馆。",
+        narrative = {
+            scene_opening = "{start_year} 到 {end_year}，时代给过几代人的大风口，你稳稳踩住了属于自己的那几阵，把最初那点局促的启动金滚成了足以抵御半生风雨的巨舟。",
+            life_slice = "数字本身早已不再让你心跳加速，真正让你嘴角上扬的，是带父母看遍山河时的从容，以及面对任何不想接的生意都能微笑拒绝的自由。",
+            closing_resonance = "风停之后，你在南门和海边各留了一处落脚地。兜里的底气够厚，心里那股少年气也还没散。",
+        },
     },
     {
         id = "hometown",
@@ -495,6 +540,11 @@ M.endings = {
         condition_desc = "扎根县城老家且家庭分达到 70 以上",
         summary = "你或许错过了大城市里最喧闹的几个风口，却没有错过爸妈鬓角变白前的每一顿团圆饭。小城的晚风吹得很慢，你把日子过成了自己最踏实的模样。",
         epilogue_line = "老家院子里你亲手栽下的那棵桔子树挂满果子，每逢中秋院里都坐满笑着聊天的人。",
+        narrative = {
+            scene_opening = "从 {start_year} 走到 {end_year}，外头的一线都市换了无数次高楼天际线，而你听从了内心最软的那一处召唤，把根稳稳扎回了亲人触手可及的小城。",
+            life_slice = "没有压得人喘不过气的早高峰与天价房贷，你的小店熟客都是从小看你长大的街坊，父母每晚七点准时端上桌的那锅热汤，比任何商业头条都治愈。",
+            closing_resonance = "中秋夜老院桔子树下坐满笑声。所谓成功从来不止一种刻度，守住眼前这盏不灭的灯，你已经赢过了世间大多数焦虑。",
+        },
     },
     {
         id = "simple_joy",
@@ -504,8 +554,13 @@ M.endings = {
         badge_color = "#21BDAE",
         mood_tag = "温暖踏实",
         condition_desc = "幸福分达到 75 以上、家庭分达到 70 以上且财富稳健",
-        summary = "房子不必大到空旷，灯火是暖的就好。二十年过去，你没变成新闻里的传奇，却守住了健康、爱人与傍晚七点准时开饭的餐桌，这已是世间最难得的圆满。",
-        epilogue_line = "每年结婚纪念日，你们都会回大学城那家老馆子点两盘小菜，像二十年前一样聊到打烊。",
+        summary = "房子不必大到空旷，热汤在桌就好。一路走到 2035，你没变成新闻传奇，却守住了健康、爱人与傍晚七点准时开饭的餐桌。",
+        epilogue_line = "每年结婚纪念日，你们都会回大学城老馆子点两盘小菜，像当年毕业季一样聊到打烊。",
+        narrative = {
+            scene_opening = "{start_year} 到 {end_year} 的 {span} 年像一条温柔流淌的河。你见过潮起潮落，却始终没让焦虑夺走脸上的笑意与夜里的好眠。",
+            life_slice = "家里餐桌不大，但每天傍晚都热气腾腾；存款不算传奇，却足以安稳托住全家的体检、旅行与心血来潮的小浪漫。老友常来串门，街坊总夸你活得通透。",
+            closing_resonance = "站在 {end_year} 的烟火街角回望，爱人在侧、父母安康，还能大口吃热面，已经赢过世间大半焦虑。",
+        },
     },
     {
         id = "ordinary",
@@ -515,13 +570,18 @@ M.endings = {
         badge_color = "#94A3B8",
         mood_tag = "平静释然",
         condition_desc = "兜底结局，按最高维度与经历自动匹配温情变体",
-        summary = "你没有活成爽文剧本里的天选之子，有挣扎也有小确幸，有错过也有咬牙扛住的瞬间。回头望这二十年，你没有成为别人，你稳稳地成为了你自己。",
+        summary = "你没活成爽文里的天选之子，有挣扎、有错过，也有咬牙扛住的瞬间。回头望这一程，你没有变成别人，稳稳活成了自己。",
         epilogue_line = "旧手机合上屏幕时你微微一笑，下楼买了一份加蛋烤冷面，觉得人间烟火其实挺好。",
+        narrative = {
+            scene_opening = "从 {start_year} 到 {end_year}，这 {span} 年没有天降奇迹，只有日复一日的算账、出摊、改方案，和无数个咬牙扛过去的寻常黄昏。",
+            life_slice = "你像千万个普通人一样，有过犹豫与错过，也在能力范围内替身边人撑过几把伞。风口吹过一茬又一茬，你稳稳踩在泥土上，没有被浪打翻，也没有丢掉良心。",
+            closing_resonance = "合上旧手机时你长长舒了口气。下楼买份加蛋烤冷面迎着晚风往家走——原来做一个认真活过的普通人，本身就已经很了不起。",
+        },
         variants = {
             civil = {
                 subtitle = "铁饭碗",
                 summary = "你的人生像一张准点稳当的列车时刻表，避开了惊涛骇浪，也品尝了细水长流的安稳。",
-                epilogue_line = "退休那天同事们送你一束向日葵，你笑着说这二十年没大起大落，睡得一直很香。",
+                epilogue_line = "退休那天同事们送你一束向日葵，你笑着说这一路没大起大落，睡得一直很香。",
             },
             debt = {
                 subtitle = "从头再来",
@@ -589,11 +649,11 @@ M.titles = {
     { id = "self_made", name = "自力更生", desc = "坚持现金流派不靠烧钱融资把公司做大做稳。", condition_hint = "现金流派净资产破百万" },
     { id = "capital_rider", name = "资本博弈手", desc = "在融资浪潮中完成多轮谈判并守住公司航向。", condition_hint = "完成天使轮与 A 轮融资" },
     { id = "filial_heart", name = "常回家看看", desc = "事业再忙也没错过陪伴父母的重要时刻。", condition_hint = "父母关系 85+ 且生病节点在场" },
-    { id = "long_term_love", name = "雨夜撑伞人", desc = "与苏念从毕业夏夜一直走到二十年后的灯火。", condition_hint = "与苏念成家且关系 85+" },
-    { id = "health_champ", name = "跑完全马的同龄人", desc = "二十年里懂得张弛有度，始终保持极佳体魄。", condition_hint = "终局健康分达到 85 以上" },
-    { id = "early_prophet", name = "早知道", desc = "靠先知眼光与稳健理财跑赢二十年通胀周期。", condition_hint = "理财投资获得丰厚正收益" },
+    { id = "long_term_love", name = "雨夜撑伞人", desc = "与苏念从毕业夏夜一直走到 2035 晨曦。", condition_hint = "与苏念成家且关系 85+" },
+    { id = "health_champ", name = "跑完全马的同龄人", desc = "一路懂得张弛有度，走到 2035 仍保持极佳体魄。", condition_hint = "终局健康分达到 85 以上" },
+    { id = "early_prophet", name = "早知道", desc = "靠先知眼光与稳健理财跑赢历次通胀周期。", condition_hint = "理财投资获得丰厚正收益" },
     { id = "brave_leap", name = "孤勇者", desc = "顶住质疑在 2015 毕业当晚果断走出自己的路。", condition_hint = "胆识技能达到 60 以上" },
-    { id = "ordinary_hero", name = "烟火普通人", desc = "认真走完 2015 到 2035 的完整二十年旅程。", condition_hint = "完成任意一局完整 60 回合" },
+    { id = "ordinary_hero", name = "烟火普通人", desc = "认真走完从毕业之夜到 2035 的完整旅程。", condition_hint = "完成任意一局完整 60 回合" },
 }
 
 M.titles_by_id = {}
@@ -604,8 +664,8 @@ end
 -- 平行人生小票模板与收尾金句
 M.receipt_template = {
     game_title = "如果当年",
-    subtitle = "平行人生像素小票 · 2015-2035",
-    header_note = "凭此小票，向 2015 年夏天毕业的自己致意",
+    subtitle = "平行人生热敏小票 · 直至 2035",
+    header_note = "凭此小票，向当年夏天走出南门的自己致意",
     left_column_title = "真实的你",
     right_column_title = "这一世的你",
     radar_labels = { "财富", "幸福", "健康", "家庭", "成就", "无憾" },
@@ -684,28 +744,121 @@ M.branch_dialogues = {
     {
         id = "DLG_LU_OVERSEAS",
         npc_id = "lu_zhiyuan",
+        portraitKey = "npc_lu_zhiyuan",
         speaker = "陆志远",
         min_year = 2023,
         require_office = false,
-        text = "国内卷得厉害，我手里有几条海外渠道。若准备出海，你打算怎么切入？",
+        text = "国内卷得厉害，我手里还留着当年存了十年的海外渠道本子。若准备出海，你打算怎么切入？",
         options = {
             {
                 id = "opt_saas",
                 label = "轻量化 SaaS 订阅出海",
-                desc = "公司现金+¥8,000 · PMF+6 · 陆志远好感+10",
-                effects = { company_cash = 8000, pmf = 6, npc_rel = { lu_zhiyuan = 10 } },
+                desc = "公司现金+¥8,000 · PMF+6 · 陆志远好感+10/信任+10",
+                effects = { company_cash = 8000, pmf = 6, npc_rel = { lu_zhiyuan = 10 }, npc_trust = { lu_zhiyuan = 10 }, memory_flag = "MEM_2023_LU_PARTNER" },
             },
             {
                 id = "opt_partner",
-                label = "联合渠道分成共赢",
-                desc = "声望+10 · 蓝图+2 · 陆志远好感+15",
-                effects = { rep = 10, blueprint = 2, npc_rel = { lu_zhiyuan = 15 } },
+                label = "联合渠道三七分成共赢",
+                desc = "声望+10 · 蓝图+2 · 陆志远好感+15/信任+16",
+                effects = { rep = 10, blueprint = 2, npc_rel = { lu_zhiyuan = 15 }, npc_trust = { lu_zhiyuan = 16 }, memory_flag = "MEM_2023_LU_PARTNER" },
             },
             {
                 id = "opt_steady",
-                label = "先稳住本土再试水",
+                label = "先稳住本土口碑再试水海外",
                 desc = "个人现金+¥4,000 · 心情+6 · 陆志远好感+5",
-                effects = { cash = 4000, mood = 6, npc_rel = { lu_zhiyuan = 5 } },
+                effects = { cash = 4000, mood = 6, npc_rel = { lu_zhiyuan = 5 }, npc_trust = { lu_zhiyuan = 6 } },
+            },
+        },
+    },
+    {
+        id = "DLG_SUNIAN_DESIGN",
+        npc_id = "su_nian",
+        portraitKey = "npc_su_nian",
+        speaker = "苏念",
+        min_year = 2015,
+        require_office = false,
+        text = "我给你的小摊和产品画了两版新招牌：一版主打复古铁皮温暖手绘，一版走潮流霓虹撞色。你更喜欢哪一种？",
+        options = {
+            {
+                id = "opt_warm_film",
+                label = "温暖手绘胶片风，保留南门老记忆",
+                desc = "苏念好感+12/信任+10 · 心态+8 · 声望+5",
+                effects = { mood = 8, rep = 5, npc_rel = { su_nian = 12 }, npc_trust = { su_nian = 10 } },
+            },
+            {
+                id = "opt_neon_pop",
+                label = "都市霓虹杂志风，抓年轻人眼球",
+                desc = "声望+8 · 个人现金+¥1,800 · 苏念好感+8",
+                effects = { cash = 1800, rep = 8, npc_rel = { su_nian = 8 }, npc_trust = { su_nian = 6 } },
+            },
+        },
+    },
+    {
+        id = "DLG_GU_TERMS",
+        npc_id = "gu_mingchuan",
+        portraitKey = "npc_gu_mingchuan",
+        speaker = "顾明川",
+        min_year = 2016,
+        require_office = true,
+        text = "如果我今天只投给一种创始人：一种三年冲十倍估值但可能烧光账面，一种慢慢滚出正现金流。你觉得自己属于哪一种？",
+        options = {
+            {
+                id = "opt_cash_discipline",
+                label = "守住正现金流纪律，绝不靠画饼续命",
+                desc = "顾明川信任+14/好感+10 · 商业+4",
+                effects = { skill = { biz = 4 }, npc_rel = { gu_mingchuan = 10 }, npc_trust = { gu_mingchuan = 14 }, memory_flag = "MEM_2015_CLEAN_EQUITY" },
+            },
+            {
+                id = "opt_hyper_scale",
+                label = "窗口期稍纵即逝，该踩油门时绝不手软",
+                desc = "公司现金+¥5,000 · 顾明川好感+6 · 勇气+4",
+                effects = { company_cash = 5000, skill = { courage = 4 }, npc_rel = { gu_mingchuan = 6 }, npc_trust = { gu_mingchuan = 4 } },
+            },
+        },
+    },
+    {
+        id = "DLG_MEIJIE_RECIPE",
+        npc_id = "mei_jie",
+        portraitKey = "npc_mei_jie",
+        speaker = "梅姐",
+        min_year = 2018,
+        require_office = false,
+        text = "外卖抽成涨得吓人，姐琢磨着要不要省点辣椒油成本，你说咱这口锅能糊弄顾客吗？",
+        options = {
+            {
+                id = "opt_keep_spice",
+                label = "绝不能糊弄，咱们宁可做套餐提客单价也守住真料",
+                desc = "梅姐好感+14/信任+14 · 声望+8",
+                effects = { rep = 8, mood = 6, npc_rel = { mei_jie = 14 }, npc_trust = { mei_jie = 14 } },
+            },
+            {
+                id = "opt_cut_cost",
+                label = "先降一成辅料扛过这季度，活下来再说",
+                desc = "现金+¥2,200 · 梅姐信任-6",
+                effects = { cash = 2200, npc_rel = { mei_jie = -2 }, npc_trust = { mei_jie = -6 } },
+            },
+        },
+    },
+    {
+        id = "DLG_XIAOMAN_AI",
+        npc_id = "chen_xiaoman",
+        portraitKey = "npc_chen_xiaoman",
+        speaker = "陈小满",
+        min_year = 2023,
+        require_office = false,
+        text = "老板，我报了晚上的 AI 工作流课程，想把客服和社群复盘流程重做一遍，你会支持我试错吗？",
+        options = {
+            {
+                id = "opt_sponsor_class",
+                label = "学费公司报销！下周由你带全员做 AI 协同分享",
+                desc = "陈小满好感+16/信任+18 · PMF+8 · 心态+8",
+                effects = { pmf = 8, mood = 8, npc_rel = { chen_xiaoman = 16 }, npc_trust = { chen_xiaoman = 18 }, memory_flag = "MEM_2023_AI_HUMAN" },
+            },
+            {
+                id = "opt_self_pace",
+                label = "业余学很好，但本月 KPI 指标不能掉",
+                desc = "公司现金+¥3,500 · 陈小满好感+2",
+                effects = { company_cash = 3500, npc_rel = { chen_xiaoman = 2 }, npc_trust = { chen_xiaoman = -4 } },
             },
         },
     },

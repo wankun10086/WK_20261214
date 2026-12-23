@@ -24,6 +24,7 @@ M.ERA_ARCHETYPES = {
         opportunity_tag = "实体铺租与房价洼地 · 民间合伙/早期网店红利",
         pressure_tag = "无收款码纯现金流 · 资本稀缺靠脚踏实地起盘",
         social_skin = "qq_bbs_2008",
+        era_card_key = "era_card_2008",
         start_cash_mult = 0.85,
         price_mult = 0.82,
         vc_access = "民间合伙 / 早期草根网店",
@@ -32,17 +33,18 @@ M.ERA_ARCHETYPES = {
     },
     era_mobile_boom = {
         id = "era_mobile_boom",
-        name = "移动互联网与双创热潮",
+        name = "移动狂潮与草根双创",
         min_year = 2012,
         max_year = 2017,
-        opportunity_tag = "扫码支付普及 · 极光咖啡馆 BP 与激进天使轮",
-        pressure_tag = "补贴战白热化 · 烧钱扩张易触现金跑道红警",
+        opportunity_tag = "扫码红利爆发 · 咖啡馆纸巾BP可换天使支票",
+        pressure_tag = "补贴战白热化 · 盲目烧钱随时断血破产",
         social_skin = "wechat_2015",
+        era_card_key = "era_card_2015",
         start_cash_mult = 1.00,
         price_mult = 1.00,
         vc_access = "极光咖啡馆天使轮 / 激进创投",
         traffic_mult = 1.00,
-        desc = "2012–2017 扫码挂满夜市摊位，咖啡馆人人手握商业计划书，经典 2015 毕业线正处双创浪潮之巅。",
+        desc = "铁皮摊挂起收款码，咖啡馆人人攥着商业计划书。热钱与泡沫齐飞，体面和胆量都要拿现钱验货。",
     },
     era_traffic_resilience = {
         id = "era_traffic_resilience",
@@ -52,6 +54,7 @@ M.ERA_ARCHETYPES = {
         opportunity_tag = "短视频直播爆单 · 社区保供与私域团购复购",
         pressure_tag = "自然客流承压 · 资本过冬紧盯利润与现金流",
         social_skin = "groupbuy_2020",
+        era_card_key = "era_card_2020",
         start_cash_mult = 1.12,
         price_mult = 1.15,
         vc_access = "审慎估值 / 强调私域复购与正现金流",
@@ -66,6 +69,7 @@ M.ERA_ARCHETYPES = {
         opportunity_tag = "算力平权高杠杆 · 直接开放 OPC 与跨境出海",
         pressure_tag = "资本高度理性 · 传统岗位缩编更拼超级杠杆",
         social_skin = "ai_circle_2024",
+        era_card_key = "era_card_2023",
         start_cash_mult = 1.20,
         price_mult = 1.28,
         vc_access = "极度理性 / 轻量 AI 一人公司与出海优先",
@@ -471,8 +475,8 @@ M.years = {
         chapter_short = "扫码·下沉",
         skin = "2015",
         is_near_future = false,
-        headline = "大盘冲高后骤然翻绿，校门外小吃摊挂起收款码，极光咖啡馆人人拿着计划书。",
-        rumor = "坊间都在传明年直播会火，一二线楼市也开始悄悄升温。",
+        headline = "千股翻绿、外卖满20减18，校门铁皮摊挂起扫码牌，咖啡馆人人都在写BP。",
+        rumor = "坊间都在传明年直播要起风，一线房价也在蠢蠢欲动——先攒第一桶现钱再说。",
         cpi = 1.00,
         avg_salary = 60000,
         m_vc = 1.50,
@@ -1499,7 +1503,7 @@ M.years = {
         skin = "2025",
         is_near_future = true,
         headline = "【近未来·虚构】数字人主播铺天盖地，带有烟火气与真人感的内容与小店反而溢价。",
-        rumor = "旧手机的电量只剩最后几格，这趟二十年旅程快到终点了。",
+        rumor = "旧手机的电量只剩最后几格，这趟平行人生快到终点了。",
         cpi = 1.75,
         avg_salary = 105000,
         m_vc = 0.95,
@@ -1552,7 +1556,7 @@ M.years = {
         chapter_short = "电量 1%",
         skin = "2025",
         is_near_future = true,
-        headline = "【终章】毕业整整二十年，旧手机屏幕泛起微光，电量停在最后 1%。",
+        headline = "【终章】2035 年清晨，旧手机屏幕微亮，电量停在最后 1%。",
         rumor = "人生没有标准答案，这一世走过的每一步都算数。",
         cpi = 1.81,
         avg_salary = 108600,
@@ -1999,7 +2003,7 @@ M.era_milestones_meta = {
     [2035] = {
         kpi = { label = "净资产 ≥ ¥180,000 或声望 ≥ 70", min_net_worth = 180000, min_rep = 70 },
         annual_choice = {
-            prompt = "2030–2035 毕业二十周年将至，回望这一路跌宕起伏，最后一次把筹码押在哪里？",
+            prompt = "2030–2035 毕业重逢将至，回望这一路跌宕起伏，最后一次把筹码押在哪里？",
             options = {
                 {
                     id = "ac_2035_legacy",
@@ -2010,10 +2014,10 @@ M.era_milestones_meta = {
                 },
                 {
                     id = "ac_2035_harvest",
-                    title = "稳健收官清点二十年成果",
+                    title = "稳健收官清点半生筹码",
                     desc = "个人现金 +¥20,000，健康 +8",
                     effects = { cash = 20000, health = 8 },
-                    notice = "二十年成果稳健落袋！个人现金 +¥20,000，健康 +8！",
+                    notice = "半生筹码稳健落袋！个人现金 +¥20,000，健康 +8！",
                 },
             },
         },
@@ -2026,6 +2030,25 @@ M.era_milestones_meta = {
 function M.getEraMilestoneMeta(year)
     local y = math.floor(tonumber(year) or M.START_YEAR)
     return M.era_milestones_meta[y]
+end
+
+--- 按年份返回 6 张定制年代明信片资源键（严格锁定 #9 资产名）
+---@param year integer|nil
+---@return string
+function M.getEraCardKey(year)
+    local y = math.floor(tonumber(year) or M.START_YEAR)
+    if y <= 2011 then
+        return "era_card_2008"
+    elseif y <= 2017 then
+        return "era_card_2015"
+    elseif y <= 2019 then
+        return "era_card_2018"
+    elseif y <= 2022 then
+        return "era_card_2020"
+    elseif y <= 2029 then
+        return "era_card_2023"
+    end
+    return "era_card_2035"
 end
 
 return M

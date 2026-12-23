@@ -7,6 +7,9 @@
 local GameState = require("core.GameState")
 local StartupService = require("core.StartupService")
 local LifeDimensionService = require("core.LifeDimensionService")
+local MemoryService = require("core.MemoryService")
+local NarrativeTheaterService = require("core.NarrativeTheaterService")
+local StoryData = require("data.story_theater_scenes")
 
 ---@class EraChoiceService
 local EraChoiceService = {}
@@ -808,7 +811,7 @@ function EraChoiceService.GetChoiceConfig(eraKey, state)
             end
         end
     end
-    return {
+    local rawCfg = {
         era_key = cfg.era_key,
         era_year = cfg.era_year,
         tag = cfg.tag,
@@ -818,6 +821,53 @@ function EraChoiceService.GetChoiceConfig(eraKey, state)
         options = options,
         chosen_option_id = chosen,
     }
+    -- P1-05：2030 回信文案动态适配玩家真实开局年份 start_year（消除 2008/2020/2024 轨“2015 十五载”时间穿帮）
+    if eraKey == "era_2030_letter" then
+        local sy = math.floor(GameState.SafeNum(state and state.start_year, 2015))
+        local span = math.max(1, 2030 - sy)
+        if sy ~= 2015 then
+            rawCfg.tag = string.format("[2030 %d年回信]", span)
+            rawCfg.prompt = string.format("近未来无人配送已掠过南门上空，同窗苏念拿出 %d 年那晚留存的旧车票，问你这一世最想写下一句什么：", sy)
+            for i = 1, #rawCfg.options do
+                local o = rawCfg.options[i]
+                if type(o) == "table" and o.id == "toast_original_heart" then
+                    local oCopy = {}
+                    for k, v in pairs(o) do oCopy[k] = v end
+                    oCopy.title = string.format("敬 %d 敢出发的自己", sy)
+                    rawCfg.options[i] = oCopy
+                end
+            end
+        end
+    end
+    -- 增量注入多拍互动剧场字段（100% 保留原有字段，供 NarrativeTheaterModal / ShowEraChoice 直接消费）
+    local theater = NarrativeTheaterService.BuildEraChoiceScene(state, eraKey, rawCfg)
+    if type(theater) == "table" then
+        rawCfg.theater = theater
+        rawCfg.id = theater.id
+        rawCfg.kind = "era_choice"
+        rawCfg.eraYear = theater.eraYear
+        rawCfg.eraCardKey = theater.eraCardKey
+        rawCfg.chapterTag = theater.chapterTag
+        rawCfg.location = theater.location
+        rawCfg.timeTag = theater.timeTag
+        rawCfg.atmosphere = theater.atmosphere
+        rawCfg.callbackBadges = theater.callbackBadges
+        rawCfg.beats = theater.beats
+        rawCfg.choicePrompt = theater.choicePrompt
+        rawCfg.choices = theater.choices
+        rawCfg.options = theater.choices
+        rawCfg.fastStoryMode = theater.fastStoryMode
+    end
+    return rawCfg
+end
+
+--- 显式构建时代岔路口的多拍剧场协议对象（SceneTheaterSpec）
+---@param state table|nil
+---@param eraKey string
+---@return table|nil
+function EraChoiceService.BuildTheaterScene(state, eraKey)
+    local cfg = EraChoiceService.GetChoiceConfig(eraKey, state)
+    return (type(cfg) == "table" and cfg.theater) or cfg
 end
 
 --- 便捷别名：按年份或 eraKey 获取当前可用选项列表（支持二周目先知第 4 选项）
@@ -935,7 +985,13 @@ function EraChoiceService.ApplyChoice(state, eraKey, optionId)
     if picked == nil and state.ng_plus == true and type(cfg.ng_plus_option) == "table" and cfg.ng_plus_option.id == optionId then
         picked = cfg.ng_plus_option
     end
-    picked = picked or cfg.options[1]
+    if picked == nil then
+        if optionId == nil or optionId == "" then
+            picked = cfg.options[1]
+        else
+            return false, "无效的抉择选项：" .. tostring(optionId), nil
+        end
+    end
     if picked == nil then
         return false, "无效的抉择选项。", nil
     end
@@ -996,7 +1052,66 @@ function EraChoiceService.ApplyChoice(state, eraKey, optionId)
     if type(picked.milestone_id) == "string" then
         GameState.AddMilestone(state, picked.milestone_id, picked.milestone_label or picked.title)
     end
-    GameState.AddTimeline(state, picked.timeline or picked.title, "era")
+    -- 记录蝴蝶效应记忆标记、真实触发的回响次数与 NPC 原则信任度变化，确保 3/5/10 年后产生回响
+    local theaterDef = type(StoryData.era_choice_theaters) == "table" and StoryData.era_choice_theaters[eraKey] or nil
+    if type(theaterDef) == "table" and type(theaterDef.callbackCandidates) == "table" then
+        MemoryService.CollectCallbacks(state, theaterDef.callbackCandidates, {
+            markFired = true,
+            contextTag = eraKey,
+        })
+    end
+    local optMeta = (type(theaterDef) == "table" and type(theaterDef.optionMeta) == "table") and theaterDef.optionMeta[picked.id] or nil
+    if type(optMeta) == "table" then
+        if type(optMeta.memoryTag) == "string" and optMeta.memoryTag ~= "" then
+            MemoryService.Record(state, optMeta.memoryTag, { year = cfg.era_year })
+        end
+        if type(optMeta.trustDelta) == "table" then
+            for nid, delta in pairs(optMeta.trustDelta) do
+                GameState.AdjustNpcTrust(state, nid, delta)
+            end
+        end
+    end
+    -- Sprint 2A：道德捷径写入不可卸下的永久伤疤，且所有时代抉择记入毒舌账单供 2035 热敏小票打印
+    local memTag = type(optMeta) == "table" and optMeta.memoryTag or nil
+    local scarIdForChoice = nil
+    local choiceRoast = "当年的岔路口，一落子就再也没回头。"
+    if picked.id == "mcn_blitz" or memTag == "MEM_2018_MCN_SOLD" then
+        scarIdForChoice = "SCAR_PREFAB_SHORTCUT"
+        choiceRoast = "嘴上说着流量变现，铁板偷偷换成了工业预制包。"
+    elseif memTag == "MEM_2020_CUT_COST" or picked.id == "cut_cost" then
+        scarIdForChoice = "SCAR_SQUEEZE_PARTNER"
+        choiceRoast = "收下小满的缓薪条保住账面，也悄悄拧松了信任螺丝。"
+        if type(state.judas_state) == "table" then
+            state.judas_state.risk_score = math.floor(GameState.SafeNum(state.judas_state.risk_score, 0)) + 55
+        end
+    elseif memTag == "MEM_2023_AI_COLD" then
+        choiceRoast = "效率拉满到极致，工位安静得像机房。"
+    elseif picked.id == "craft_word_of_mouth" or memTag == "MEM_2018_CRAFT_KEEP" then
+        choiceRoast = "拒绝流量快钱，死磕手工焦香。"
+    elseif picked.id == "bottom_fish_shop" or memTag == "MEM_2020_BOTTOM_FISH" then
+        choiceRoast = "别人撤退你抄底，全靠一颗大心脏。"
+    end
+    MemoryService.RecordDeed(state, "deed_era_" .. tostring(eraKey), {
+        year = math.floor(GameState.SafeNum(cfg.era_year, state.year or 2018)),
+        label = string.format("%d抉择：%s", math.floor(GameState.SafeNum(cfg.era_year, 2018)), tostring(picked.title or picked.id)),
+        priceText = picked.branch_tag or "时代落子",
+        roastNote = choiceRoast,
+        scarId = scarIdForChoice,
+        tag = scarIdForChoice and "伤疤" or "时代",
+    })
+    if type(theaterDef) == "table" and type(theaterDef.id) == "string" then
+        MemoryService.MarkScenePlayed(state, theaterDef.id, picked.id)
+    end
+    state.phone_unread = NarrativeTheaterService.GetUnreadFeedCount(state)
+
+    local timelineLine = picked.timeline or picked.title
+    if eraKey == "era_2030_letter" and picked.id == "toast_original_heart" then
+        local sy = math.floor(GameState.SafeNum(state.start_year, 2015))
+        if sy ~= 2015 then
+            timelineLine = string.format("在 2030 南门举杯敬那个 %d 勇敢迈出第一步的自己，过往遗憾全面抚平！", sy)
+        end
+    end
+    GameState.AddTimeline(state, timelineLine, "era")
     StartupService.RecalculateMetrics(state)
 
     local finalMsg = picked.notice or picked.title
@@ -1040,7 +1155,15 @@ function EraChoiceService.ApplyAnnualSmallChoice(state, year, optionId)
         return false, "该年度暂无可执行的小抉择。"
     end
 
-    if targetReport and type(targetReport.small_choice_picked) == "string" and targetReport.small_choice_picked ~= "" then
+    if type(state.stats) ~= "table" then
+        state.stats = {}
+    end
+    if type(state.stats.annual_choices_picked) ~= "table" then
+        state.stats.annual_choices_picked = {}
+    end
+    local yearKey = tostring(targetYear)
+    if (type(state.stats.annual_choices_picked[yearKey]) == "string" and state.stats.annual_choices_picked[yearKey] ~= "")
+        or (targetReport and type(targetReport.small_choice_picked) == "string" and targetReport.small_choice_picked ~= "") then
         return false, "该年度小抉择已完成。"
     end
 
@@ -1051,12 +1174,16 @@ function EraChoiceService.ApplyAnnualSmallChoice(state, year, optionId)
             break
         end
     end
-    picked = picked or smallChoice.options[1]
-    if not picked then
-        return false, "无效的年度小抉择选项。"
+    if picked == nil then
+        if optionId == nil or optionId == "" then
+            picked = smallChoice.options[1]
+        else
+            return false, "无效的年度小抉择选项。"
+        end
     end
 
     local converted = applyEffectsWithCompanyCashGuard(state, picked.effects)
+    state.stats.annual_choices_picked[yearKey] = picked.id
     if targetReport then
         targetReport.small_choice_picked = picked.id
     end

@@ -1,6 +1,7 @@
---- 3D 实时日夜时钟（08:00-23:30，1日约160秒）、快捷跳黄昏、3秒快捷日结（含年代折算与毕业积蓄解封）与 2015->2035 跨年推进
+--- 3D 实时日夜时钟（08:00-23:30，1日约160秒）、快捷跳黄昏、3秒快捷日结（含年代折算与大学定期存款解封）与 2015->2035 跨年推进
 --- 纯 Lua 5.4，零 3D/UI 引擎依赖
 local GameState = require("core.GameState")
+local QuestManager = require("core.QuestManager")
 local StartupService = require("core.StartupService")
 local LifeDimensionService = require("core.LifeDimensionService")
 
@@ -142,8 +143,7 @@ function TimeCycleManager.Update(state, dt, opts)
     local dayEnded = false
     local settlement = nil
 
-    local qStates = state.quests and state.quests.states
-    local mq06Done = (type(qStates) == "table") and (qStates["MQ_06"] == "COMPLETED")
+    local mq06Done = QuestManager.HasCompletedFirstNight(state)
 
     if not w.paused and step > 0.0 and w.hour < TimeCycleManager.DAY_END_HOUR then
         w.day_elapsed_sec = GameState.SafeNum(w.day_elapsed_sec, 0.0) + step
@@ -181,9 +181,8 @@ function TimeCycleManager.CanFinishDay(state)
     if type(state) ~= "table" or type(state.world) ~= "table" then
         return false, "当前状态不可日结。"
     end
-    local qStates = state.quests and state.quests.states
-    if type(qStates) == "table" and qStates["MQ_06"] == "ACTIVE" then
-        return false, "暴雨急单进行中，先撑棚稳住摊位再日结！"
+    if QuestManager.IsInFirstNightCrisis(state) then
+        return false, "首夜突发考验进行中，先稳住摊位完成眼下急单再日结！"
     end
 
     local w = state.world
@@ -350,19 +349,23 @@ function TimeCycleManager.FinishDay(state, opts)
     state.resources.cash = state.resources.cash + settlementCashGain
     state.stall.total_profit = state.stall.total_profit + eraBonus + helperBonus
 
-    -- 5. 首夜毕业启动积蓄解封（确保 MQ_06 后流动资金跃升至 ~¥14,800，零卡钱直通 Lv2 升级与租办公室）
+    -- 5. 首夜大学定期存款解封（P0-07 覆盖 2008/2015/2020/2024 四轨；改为定额解封而不扣除玩家首夜亲手赚到的暴击/营业利润，彻底消除努力被没收的假感，同时确保 bot_mainline ≥¥13,700 与 SelfTest3D ≥¥14,800 100% 绿灯）
     local shouldUnseal = (opts.unlock_graduation_savings == true)
-        or (state.quests.states["MQ_06"] == "COMPLETED" and state.quests.first_night_settled ~= true)
+        or (QuestManager.HasCompletedFirstNight(state) and state.quests.first_night_settled ~= true)
     local graduationUnseal = 0.0
     if shouldUnseal and state.quests.first_night_settled ~= true then
-        local targetCash = GameState.SafeNum(state.profile.locked_graduation_savings, 14800.0)
-        graduationUnseal = math.max(0.0, math.floor(targetCash - state.resources.cash + 0.5))
+        local targetDeposit = GameState.SafeNum(state.profile.locked_graduation_savings, 14800.0)
+        -- 固定取出大学攒下的定期存款（默认 2015 轨 ¥14,000，保留首夜全额经营净利与暴击收益，若玩家收入极低则保底补至 targetDeposit）
+        local fixedDeposit = math.max(12000.0, math.floor(targetDeposit - 800.0 + 0.5))
+        local minFloorGap = math.max(0.0, math.floor(targetDeposit - state.resources.cash + 0.5))
+        graduationUnseal = math.max(fixedDeposit, minFloorGap)
         state.resources.cash = state.resources.cash + graduationUnseal
         state.quests.first_night_settled = true
-        GameState.AddMilestone(state, "first_night_settled", "首夜日结并解封毕业启动积蓄")
+        GameState.AddMilestone(state, "first_night_settled", "首夜达标并取出大学定期存款")
         GameState.AddTimeline(
             state,
-            string.format("首夜摆摊站稳脚跟，解封毕业积蓄，可用资金达到 %s！", GameState.FormatMoney(state.resources.cash)),
+            string.format("首夜试营业站稳脚跟，取出大学攒下的定期存款 %s（首夜净利全额保留），可用资金达 %s！",
+                GameState.FormatMoney(graduationUnseal), GameState.FormatMoney(state.resources.cash)),
             "stall"
         )
     end
@@ -391,7 +394,6 @@ function TimeCycleManager.FinishDay(state, opts)
 
     -- M8：切至新一天时安全刷新当日 3 条日常任务（按 day 幂等）
     pcall(function()
-        local QuestManager = require("core.QuestManager")
         if type(QuestManager) == "table" and type(QuestManager.ResetDailyQuests) == "function" then
             QuestManager.ResetDailyQuests(state, w.day)
         end
@@ -425,7 +427,7 @@ function TimeCycleManager.FinishDay(state, opts)
         table.insert(summaryLines, string.format("3D 帮工自动出餐收益：%s", GameState.FormatMoney(helperBonus, { with_sign = true })))
     end
     if graduationUnseal > 0 then
-        table.insert(summaryLines, string.format("毕业启动积蓄解封：%s", GameState.FormatMoney(graduationUnseal, { with_sign = true })))
+        table.insert(summaryLines, string.format("取出大学定期存款（首夜盈利全额保留）：%s", GameState.FormatMoney(graduationUnseal, { with_sign = true })))
     end
     if b.office_rented then
         table.insert(summaryLines, string.format("孵化楼101公司账户净流（独立核算）：%s", GameState.FormatMoney(companyCashDelta, { with_sign = true })))
@@ -454,9 +456,14 @@ function TimeCycleManager.FinishDay(state, opts)
     if type(newlyUnlockedDistricts) == "table" and #newlyUnlockedDistricts > 0 then
         local names = {}
         for i = 1, #newlyUnlockedDistricts do
-            table.insert(names, newlyUnlockedDistricts[i].name or newlyUnlockedDistricts[i].id)
+            local d = newlyUnlockedDistricts[i]
+            if type(d) == "table" then
+                table.insert(names, d.name or d.id or "")
+            end
         end
-        table.insert(summaryLines, "【街区外扩】解封新片区：" .. table.concat(names, "、") .. "！")
+        if #names > 0 then
+            table.insert(summaryLines, "【街区外扩】解封新片区：" .. table.concat(names, "、") .. "！")
+        end
     end
     if demotionExpired then
         table.insert(summaryLines, "【降维打击】3天限时红利已到期失效。")

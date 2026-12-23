@@ -75,7 +75,7 @@ GameConfig.PLAYER = {
         "Platforms/Materials/BetaBody_MAT.xml",
         "Platforms/Materials/BetaJoints_MAT.xml",
     },
-    NormalFSM = "urhox-libs/Animation/FSM/DefaultMale_Normal.fsm",
+    NormalFSM = "uuid://Axk1kYfyyihwBKfbYHteRaX9",
     Radius = 0.35,
     Height = 1.8,
     WalkSpeed = 2.6,
