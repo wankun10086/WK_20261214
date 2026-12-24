@@ -98,21 +98,22 @@ local ERA_CHOICES = {
             id = "ng_2011_prophet",
             is_ng_plus = true,
             title = "【先知】电商爆品 × 实体低租双锁",
-            subtitle = "凭先知记忆提前囤住实体低租铺，同时把冷面酱包做成早期淘宝类目第一",
+            subtitle = "凭先知记忆同步双线卡位，但连轴高强度操盘会明显透支健康与精力",
             branch_id = "branch_2011_ng_prophet",
             branch_tag = "二周目先知",
-            permanent_effect_desc = "永久线上客流 +25%，进货 -12%，堂食被动 +20%",
+            permanent_effect_desc = "永久线上客流 +25%，进货 -12%，堂食被动 +20%（代价：健康 -8 / 心态 -4）",
             branch_bonuses = { online_order_mult_add = 0.25, stock_discount_add = 0.12, stall_passive_mult_add = 0.20 },
             tags = {
                 { text = "二周目先知", tone = "purple" },
                 { text = "+¥14,000", tone = "gold" },
                 { text = "蓝图+3", tone = "blue" },
+                { text = "健康-8 · 心态-4", tone = "red" },
             },
-            effects = { cash = 14000, blueprint = 3, rep = 18, mood = 8 },
+            effects = { cash = 14000, blueprint = 3, rep = 18, health = -8, mood = -4 },
             milestone_id = "era_2011_ng_prophet",
             milestone_label = "2011 二周目先知电商与实业双丰收",
-            timeline = "凭二周目先知视野同步卡位早期电商与实体低租，现金 +¥14,000！",
-            notice = "【二周目先知】实业电商双锁完成！现金 +¥14,000，蓝图 +3！",
+            timeline = "凭二周目先知视野同步卡位早期电商与实体低租（透支健康 -8），现金 +¥14,000！",
+            notice = "【二周目先知】实业电商双锁完成！现金 +¥14,000，蓝图 +3（健康 -8 / 心态 -4）！",
         },
     },
     era_2015_mobile = {
@@ -197,21 +198,22 @@ local ERA_CHOICES = {
             id = "ng_2015_prophet",
             is_ng_plus = true,
             title = "【先知】移动支付 × 天使双核收割",
-            subtitle = "吃满 O2O 补贴同时避开烧钱坑，同步充实个人现金与公司产品盘",
+            subtitle = "吃满 O2O 补贴并直切天使双核，但高压多线程操盘将损耗健康与心态",
             branch_id = "branch_2015_ng_prophet",
             branch_tag = "二周目先知",
-            permanent_effect_desc = "永久线上客流 +25%，PMF +18%，客单溢价 +10%",
+            permanent_effect_desc = "永久线上客流 +25%，PMF +18%，客单溢价 +10%（代价：健康 -8 / 心态 -5）",
             branch_bonuses = { online_order_mult_add = 0.25, pmf_mult_add = 0.18, stall_price_mult_add = 0.10 },
             tags = {
                 { text = "二周目先知", tone = "purple" },
                 { text = "+¥16,000", tone = "gold" },
                 { text = "蓝图+3", tone = "blue" },
+                { text = "健康-8 · 心态-5", tone = "red" },
             },
-            effects = { cash = 16000, company_cash = 12000, blueprint = 3, pmf = 15, rep = 18 },
+            effects = { cash = 16000, company_cash = 12000, blueprint = 3, pmf = 15, rep = 18, health = -8, mood = -5 },
             milestone_id = "era_2015_ng_prophet",
             milestone_label = "2015 二周目先知移动与创投双核共振",
-            timeline = "凭二周目先知视野吃透 2015 移动支付红利，个人与公司双线跃升！",
-            notice = "【二周目先知】2015 双核共振！个人 +¥16,000，蓝图 +3！",
+            timeline = "凭二周目先知视野吃透 2015 移动支付红利（高压操盘健康 -8），个人与公司双线跃升！",
+            notice = "【二周目先知】2015 双核共振！个人 +¥16,000，蓝图 +3（健康 -8 / 心态 -5）！",
         },
     },
     era_2018_viral = {
@@ -300,22 +302,22 @@ local ERA_CHOICES = {
             id = "ng_2018_prophet",
             is_ng_plus = true,
             title = "【先知】私域矩阵 × 轻资产连锁",
-            subtitle = "凭二周目记忆避开流量泡沫，直建高粘性私域与孵化楼联动闭环",
+            subtitle = "凭二周目记忆提前抢跑私域矩阵，但极致控盘会透支健康与当夜体力",
             branch_id = "branch_2018_ng_prophet",
             branch_tag = "二周目先知",
-            permanent_effect_desc = "永久线上客流 +30%，办公室营收 +15%，蓝图 +3",
+            permanent_effect_desc = "永久线上客流 +30%，办公室营收 +15%，蓝图 +3（代价：健康 -8 / 心态 -6）",
             branch_bonuses = { online_order_mult_add = 0.30, office_income_mult_add = 0.15 },
             tags = {
                 { text = "二周目先知", tone = "purple" },
                 { text = "+¥18,000", tone = "gold" },
                 { text = "蓝图+3", tone = "blue" },
-                { text = "PMF+18%", tone = "green" },
+                { text = "健康-8 · 心态-6", tone = "red" },
             },
-            effects = { cash = 18000, blueprint = 3, pmf = 18, rep = 18, mood = 8 },
+            effects = { cash = 18000, blueprint = 3, pmf = 18, rep = 18, health = -8, mood = -6 },
             milestone_id = "era_2018_ng_prophet",
             milestone_label = "2018 二周目先知布局私域与轻资产连锁",
-            timeline = "凭二周目先知视野提前卡位私域与轻资产连锁，现金 +¥18,000，蓝图 +3！",
-            notice = "【二周目先知】私域矩阵落成！现金 +¥18,000，蓝图 +3，PMF +18%！",
+            timeline = "凭二周目先知视野提前卡位私域与轻资产连锁（连续熬夜健康 -8），现金 +¥18,000！",
+            notice = "【二周目先知】私域矩阵落成！现金 +¥18,000，蓝图 +3（健康 -8 / 心态 -6）！",
         },
     },
     era_2020_resilience = {
@@ -398,23 +400,23 @@ local ERA_CHOICES = {
             id = "ng_2020_prophet",
             is_ng_plus = true,
             title = "【先知】冷链直供 × 逆周期抄底",
-            subtitle = "提前签下退租旺铺长约并打通社区团购冷链，双线稳赚现金流",
+            subtitle = "寒冬里同时押注冷链保供与抄底旺铺，收益丰厚但身心承受高压透支",
             branch_id = "branch_2020_ng_prophet",
             branch_tag = "二周目先知",
-            permanent_effect_desc = "永久 Lv3/Lv4 半价，进货 -12%，堂食被动 +25%",
+            permanent_effect_desc = "永久 Lv3/Lv4 半价，进货 -12%，堂食被动 +25%（代价：健康 -10 / 心态 -6）",
             branch_bonuses = { stock_discount_add = 0.12, stall_passive_mult_add = 0.25 },
             tags = {
                 { text = "二周目先知", tone = "purple" },
                 { text = "+¥24,000", tone = "gold" },
                 { text = "Lv3/Lv4半价", tone = "blue" },
-                { text = "老陈+20", tone = "orange" },
+                { text = "健康-10 · 心态-6", tone = "red" },
             },
-            effects = { cash = 24000, rep = 22, mood = 10, npc_affinity = { lao_chen = 20 } },
+            effects = { cash = 24000, rep = 22, health = -10, mood = -6, npc_affinity = { lao_chen = 20 } },
             special_flag = "shop_half_discount",
             milestone_id = "era_2020_ng_prophet",
             milestone_label = "2020 二周目先知冷链保供与逆势抄底双赢",
-            timeline = "凭二周目先知视野提前布防冷链并抄底旺铺，现金 +¥24,000 且扩店永久半价！",
-            notice = "【二周目先知】冷链抄底双赢！现金 +¥24,000，Lv3/Lv4 永久半价！",
+            timeline = "凭二周目先知视野逆势抄底旺铺并打通冷链（超负荷抗压健康 -10），扩店永久半价！",
+            notice = "【二周目先知】冷链抄底双赢！现金 +¥24,000，Lv3/Lv4 半价（健康 -10 / 心态 -6）！",
         },
     },
     era_2023_ai_wave = {
@@ -497,22 +499,22 @@ local ERA_CHOICES = {
             id = "ng_2023_prophet",
             is_ng_plus = true,
             title = "【先知】AI 全栈引擎 × 实体共生",
-            subtitle = "全员配齐 AI 智能体同时反哺旗舰店，实现零内耗双核爆发",
+            subtitle = "提前抢跑全栈 AI 架构与实体双核爆发，但超载改命显著损耗健康与精力",
             branch_id = "branch_2023_ng_prophet",
             branch_tag = "二周目先知",
-            permanent_effect_desc = "永久办公室营收 +30%，堂食被动 +30%，PMF +20%",
+            permanent_effect_desc = "永久办公室营收 +30%，堂食被动 +30%，PMF +20%（代价：健康 -10 / 心态 -6）",
             branch_bonuses = { office_income_mult_add = 0.30, stall_passive_mult_add = 0.30, pmf_mult_add = 0.20 },
             tags = {
                 { text = "二周目先知", tone = "purple" },
                 { text = "+¥32,000", tone = "gold" },
                 { text = "公司+¥30,000", tone = "blue" },
-                { text = "子杰/小满+20", tone = "orange" },
+                { text = "健康-10 · 心态-6", tone = "red" },
             },
-            effects = { cash = 32000, company_cash = 30000, rep = 24, skill = { tech = 8, biz = 6 }, npc_affinity = { zhou_zijie = 20, chen_xiaoman = 20 } },
+            effects = { cash = 32000, company_cash = 30000, rep = 24, health = -10, mood = -6, skill = { tech = 8, biz = 6 }, npc_affinity = { zhou_zijie = 20, chen_xiaoman = 20 } },
             milestone_id = "era_2023_ng_prophet",
             milestone_label = "2023 二周目先知跑通 AI 与实体双核共振",
-            timeline = "凭二周目先知视野打造 AI 与实体双核共振，团队与现金流全面起飞！",
-            notice = "【二周目先知】双核共振开启！个人 +¥32,000，公司 +¥30,000！",
+            timeline = "凭二周目先知视野打造 AI 与实体双核共振（超负荷研发健康 -10），双线全面起飞！",
+            notice = "【二周目先知】双核共振开启！个人 +¥32,000，公司 +¥30,000（健康 -10 / 心态 -6）！",
         },
     },
     era_2027_nearfuture = {
@@ -597,21 +599,22 @@ local ERA_CHOICES = {
             id = "ng_2027_prophet",
             is_ng_plus = true,
             title = "【先知】智能体出海 × 社区烟火双翼",
-            subtitle = "用 AI 自动化赚海外美元订阅，再把利润反哺为有温度的线下据点",
+            subtitle = "双线押注跨境订阅与线下据点，利润丰厚但需要承受高强度劳损",
             branch_id = "branch_2027_ng_prophet",
             branch_tag = "二周目先知",
-            permanent_effect_desc = "永久办公室营收 +25%，摊位客单 +15%，进货 -10%",
+            permanent_effect_desc = "永久办公室营收 +25%，摊位客单 +15%，进货 -10%（代价：健康 -9 / 心态 -4）",
             branch_bonuses = { office_income_mult_add = 0.25, stall_price_mult_add = 0.15, stock_discount_add = 0.10 },
             tags = {
                 { text = "二周目先知", tone = "purple" },
                 { text = "+¥28,000", tone = "gold" },
                 { text = "公司+¥28,000", tone = "blue" },
+                { text = "健康-9 · 心态-4", tone = "red" },
             },
-            effects = { cash = 28000, company_cash = 28000, rep = 25, mood = 14, skill = { tech = 6, biz = 6 } },
+            effects = { cash = 28000, company_cash = 28000, rep = 25, health = -9, mood = -4, skill = { tech = 6, biz = 6 } },
             milestone_id = "era_2027_ng_prophet",
             milestone_label = "2027 二周目先知跑通出海与烟火双翼模式",
-            timeline = "凭二周目先知视野同步布局全球智能体与社区烟火，双翼齐飞！",
-            notice = "【二周目先知】双翼共振！个人 +¥28,000，公司 +¥28,000！",
+            timeline = "凭二周目先知视野同步布局全球智能体与社区烟火（双线操劳健康 -9），双翼齐飞！",
+            notice = "【二周目先知】双翼共振！个人 +¥28,000，公司 +¥28,000（健康 -9 / 心态 -4）！",
         },
     },
     era_2030_letter = {
@@ -688,23 +691,23 @@ local ERA_CHOICES = {
             id = "ng_2030_prophet",
             is_ng_plus = true,
             title = "【先知】如果当年 · 步步无憾",
-            subtitle = "带着两世记忆与所有老友并肩回望南门，彻底抹平遗憾并惠及后辈",
+            subtitle = "带着两世记忆奔波圆梦并设校友基金，抹平遗憾但透支半生健康",
             branch_id = "branch_2030_ng_prophet",
             branch_tag = "二周目先知",
-            permanent_effect_desc = "遗憾值 -25，永久摊位溢价 +15%，办公室营收 +20%",
+            permanent_effect_desc = "遗憾值 -25，永久摊位溢价 +15%，办公室营收 +20%（代价：健康 -10 / 心态 -4）",
             branch_bonuses = { stall_price_mult_add = 0.15, office_income_mult_add = 0.20 },
             tags = {
                 { text = "二周目先知", tone = "purple" },
                 { text = "无憾+25", tone = "gold" },
                 { text = "声望+30", tone = "blue" },
-                { text = "苏念+25", tone = "orange" },
+                { text = "健康-10 · 心态-4", tone = "red" },
             },
-            effects = { cash = 20000, rep = 30, mood = 25, skill = { courage = 10 }, npc_affinity = { su_nian = 25 } },
+            effects = { cash = 10000, rep = 30, mood = -4, health = -10, skill = { courage = 10 }, npc_affinity = { su_nian = 25 } },
             regret_reduce = 25.0,
             milestone_id = "era_2030_ng_prophet",
             milestone_label = "2030 二周目先知彻底抚平二十年遗憾",
-            timeline = "两世记忆交汇于 2030 南门纪念碑，遗憾值 -25，真正做到步步无憾！",
-            notice = "【二周目先知】如果当年，步步无憾！遗憾值 -25，声望 +30！",
+            timeline = "两世记忆交汇于 2030 南门纪念碑（两世奔波健康 -10），遗憾值 -25，步步无憾！",
+            notice = "【二周目先知】如果当年，步步无憾！遗憾值 -25，声望 +30（健康 -10 / 心态 -4）！",
         },
     },
 }
@@ -1082,7 +1085,17 @@ function EraChoiceService.ApplyChoice(state, eraKey, optionId)
         scarIdForChoice = "SCAR_SQUEEZE_PARTNER"
         choiceRoast = "收下小满的缓薪条保住账面，也悄悄拧松了信任螺丝。"
         if type(state.judas_state) == "table" then
-            state.judas_state.risk_score = math.floor(GameState.SafeNum(state.judas_state.risk_score, 0)) + 55
+            state.judas_state.risk_score = math.floor(GameState.SafeNum(state.judas_state.risk_score, 0)) + 60
+        end
+    elseif picked.id == "fair_price_supply" then
+        choiceRoast = "寒冬里守住平价黄线，全街坊记你这份热乎情。"
+        if type(state.judas_state) == "table" then
+            state.judas_state.risk_score = math.max(0, math.floor(GameState.SafeNum(state.judas_state.risk_score, 0)) - 15)
+        end
+    elseif picked.id == "community_group_buy" then
+        choiceRoast = "高毛利接龙救活了账面，但连轴赶单让团队暗暗吃紧。"
+        if type(state.judas_state) == "table" then
+            state.judas_state.risk_score = math.floor(GameState.SafeNum(state.judas_state.risk_score, 0)) + 25
         end
     elseif memTag == "MEM_2023_AI_COLD" then
         choiceRoast = "效率拉满到极致，工位安静得像机房。"
@@ -1090,6 +1103,9 @@ function EraChoiceService.ApplyChoice(state, eraKey, optionId)
         choiceRoast = "拒绝流量快钱，死磕手工焦香。"
     elseif picked.id == "bottom_fish_shop" or memTag == "MEM_2020_BOTTOM_FISH" then
         choiceRoast = "别人撤退你抄底，全靠一颗大心脏。"
+        if type(state.judas_state) == "table" then
+            state.judas_state.risk_score = math.floor(GameState.SafeNum(state.judas_state.risk_score, 0)) + 30
+        end
     end
     MemoryService.RecordDeed(state, "deed_era_" .. tostring(eraKey), {
         year = math.floor(GameState.SafeNum(cfg.era_year, state.year or 2018)),

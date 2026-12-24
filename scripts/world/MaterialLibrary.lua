@@ -268,7 +268,7 @@ local function buildDecalAtlas()
     atlas:Add("era_screen_2018", 304, 152, function(vg, w, h)
         drawSignCard(vg, w, h, nvgRGBA(44, 24, 78, 255), nvgRGBA(255, 159, 67, 255), 10)
         T(vg, "2018 · 短视频元年", w * 0.5, 42, { size = 32, color = nvgRGBA(255, 184, 77, 255), maxWidth = w - 28 })
-        T(vg, "30秒上热门 · 彩车满街", w * 0.5, 92, { size = 29, color = nvgRGBA(255, 255, 255, 255), maxWidth = w - 24 })
+        T(vg, "30秒上热门 · 爆单满街", w * 0.5, 92, { size = 29, color = nvgRGBA(255, 255, 255, 255), maxWidth = w - 24 })
         T(vg, "抖抖探店打卡 · 新风口开启", w * 0.5, 130, { size = 20, font = "regular", color = nvgRGBA(140, 228, 255, 255), maxWidth = w - 24 })
     end, { roughness = 0.25 })
 
@@ -614,6 +614,109 @@ function MaterialLibrary.Init()
     cacheMap_.emissive_red = MaterialLibrary.CreateEmissive(1.0, 0.24, 0.22, 4.2)
     cacheMap_.emissive_white = MaterialLibrary.CreateEmissive(1.0, 0.96, 0.90, 4.5)
 
+    -- ========================================================================
+    -- 层四：6 大篇章专属 PBR 材质体系（2015 烟火 / 2018 霓虹 / 2020 雨夜 /
+    --       2023 算力科技 / 2030 生态未来 / 2035 晨曦纪念公园）
+    -- ========================================================================
+
+    -- 2015 经典青灰砖道（独立克隆，带微暖旧石板质感）
+    local g2015 = loadBuiltinPBR(B.StonePaving01, Color(0.62, 0.61, 0.58, 1.0), 0.78, 0.0, true)
+    pcall(function()
+        g2015:SetShaderParameter("MatDiffColor", Variant(Color(0.86, 0.83, 0.78, 1.0)))
+    end)
+    cacheMap_.era_ground_2015 = g2015
+
+    -- 2018 霓虹步行街反光暗砖（深靛炭灰 + 低粗糙高反射，倒映粉青霓虹）
+    local g2018 = loadBuiltinPBR(B.Granite01, Color(0.16, 0.14, 0.24, 1.0), 0.22, 0.16, true)
+    pcall(function()
+        g2018:SetShaderParameter("MatDiffColor", Variant(Color(0.24, 0.20, 0.34, 1.0)))
+        g2018:SetShaderParameter("Roughness", Variant(0.22))
+        g2018:SetShaderParameter("roughness_scale", Variant(0.32))
+        g2018:SetShaderParameter("Metallic", Variant(0.14))
+    end)
+    cacheMap_.era_ground_2018 = g2018
+
+    -- 2020 湿润深黑反光柏油路面（常驻高镜面雨湿光泽，衬托中央保供暖光）
+    local wetAsphalt = loadBakedPBR("asphalt", { uvMeters = 4 }, Color(0.11, 0.14, 0.18, 1.0), 0.18, 0.08)
+    pcall(function()
+        wetAsphalt:SetShaderParameter("roughness_scale", Variant(0.22))
+        wetAsphalt:SetShaderParameter("Roughness", Variant(0.18))
+        wetAsphalt:SetShaderParameter("tint_color", Variant(Color(0.56, 0.64, 0.74, 1.0)))
+        wetAsphalt:SetShaderParameter("MatDiffColor", Variant(Color(0.14, 0.17, 0.22, 1.0)))
+    end)
+    cacheMap_.wet_asphalt = wetAsphalt
+    cacheMap_.era_ground_2020 = wetAsphalt
+
+    -- 2023 科技园抛光深灰科技大理石（锐利低粗糙反射 + 钛银质感）
+    local techMarble = loadBuiltinPBR(B.Marble01, Color(0.22, 0.27, 0.34, 1.0), 0.16, 0.14, true)
+    pcall(function()
+        techMarble:SetShaderParameter("MatDiffColor", Variant(Color(0.30, 0.36, 0.44, 1.0)))
+        techMarble:SetShaderParameter("Roughness", Variant(0.16))
+        techMarble:SetShaderParameter("roughness_scale", Variant(0.28))
+        techMarble:SetShaderParameter("Metallic", Variant(0.14))
+    end)
+    cacheMap_.tech_marble_dark = techMarble
+    cacheMap_.era_ground_2023 = techMarble
+
+    -- 2030 近未来浅色生态复合石道（柔和珍珠米白 + 丝滑低糙光泽）
+    local g2030 = loadBuiltinPBR(B.Marble01, Color(0.84, 0.86, 0.90, 1.0), 0.28, 0.06, true)
+    pcall(function()
+        g2030:SetShaderParameter("MatDiffColor", Variant(Color(0.88, 0.86, 0.92, 1.0)))
+        g2030:SetShaderParameter("Roughness", Variant(0.28))
+    end)
+    cacheMap_.era_ground_2030 = g2030
+
+    -- 2035 晨曦纪念公园暖阳砂岩石道（香槟金暖调铺装）
+    local goldenPark = loadBuiltinPBR(B.StonePaving01, Color(0.88, 0.76, 0.56, 1.0), 0.56, 0.0, true)
+    pcall(function()
+        goldenPark:SetShaderParameter("MatDiffColor", Variant(Color(0.98, 0.86, 0.66, 1.0)))
+        goldenPark:SetShaderParameter("Roughness", Variant(0.56))
+    end)
+    cacheMap_.golden_park_stone = goldenPark
+    cacheMap_.era_ground_2035 = goldenPark
+
+    -- 科技落地玻璃幕墙（2023 算力中庭 / 2018 网红玻璃快闪店）
+    local techGlass = MaterialLibrary.CreateAlphaEmissive(
+        Color(0.26, 0.54, 0.76, 1.0),
+        0.54,
+        Vector3(0.10, 0.28, 0.42),
+        true
+    )
+    pcall(function()
+        techGlass:SetShaderParameter("Roughness", Variant(0.06))
+        techGlass:SetShaderParameter("Metallic", Variant(0.28))
+    end)
+    cacheMap_.tech_glass = techGlass
+
+    -- 2023 钛银拉丝金属构件
+    cacheMap_.tech_titanium = MaterialLibrary.CreateSolidPBR(Color(0.70, 0.76, 0.84, 1.0), 0.26, 0.88)
+
+    -- 2030 浅色曲面陶瓷白未来建筑与生态绿植墙
+    cacheMap_.future_white = MaterialLibrary.CreateSolidPBR(Color(0.92, 0.94, 0.98, 1.0), 0.22, 0.08)
+    cacheMap_.future_eco_green = MaterialLibrary.CreateSolidPBR(Color(0.26, 0.64, 0.46, 1.0), 0.62, 0.0)
+
+    -- 2020 细雨老小区专属材质（应急蓝顶帐篷 / 蔬果红绿周转箱 / 黄黑围栏 / 居民楼灰白墙）
+    cacheMap_.tent_blue_2020 = MaterialLibrary.CreateSolidPBR(Color(0.12, 0.36, 0.78, 1.0), 0.54, 0.02)
+    cacheMap_.crate_red_2020 = MaterialLibrary.CreateSolidPBR(Color(0.76, 0.20, 0.18, 1.0), 0.48, 0.0)
+    cacheMap_.crate_green_2020 = MaterialLibrary.CreateSolidPBR(Color(0.18, 0.56, 0.28, 1.0), 0.50, 0.0)
+    cacheMap_.hazard_yellow_2020 = MaterialLibrary.CreateSolidPBR(Color(0.94, 0.74, 0.14, 1.0), 0.42, 0.05)
+    cacheMap_.residential_grey_2020 = loadBuiltinPBR(B.Concrete02, Color(0.46, 0.49, 0.53, 1.0), 0.84, 0.0, true)
+
+    -- 2035 纪念公园金秋银杏 / 淡粉花树 / 大理石时光纪念碑 / 暖木长椅
+    cacheMap_.ginkgo_gold = MaterialLibrary.CreateSolidPBR(Color(0.96, 0.74, 0.18, 1.0), 0.66, 0.0, Vector3(0.24, 0.16, 0.02))
+    cacheMap_.blossom_pink = MaterialLibrary.CreateSolidPBR(Color(0.98, 0.72, 0.78, 1.0), 0.64, 0.0, Vector3(0.20, 0.10, 0.12))
+    cacheMap_.monument_marble_2035 = loadBuiltinPBR(B.Marble01, Color(0.94, 0.90, 0.82, 1.0), 0.22, 0.04, true)
+    cacheMap_.warm_bench_wood_2035 = loadBuiltinPBR(B.Wood01, Color(0.68, 0.44, 0.24, 1.0), 0.52, 0.0, true)
+
+    -- 霓虹 HDR 自发光色库（供 GetNeonEmissiveMaterial 直接调用，配合 UE Bloom 拉满层次）
+    cacheMap_.neon_magenta = MaterialLibrary.CreateEmissive(1.00, 0.18, 0.58, 5.2)
+    cacheMap_.neon_coral = MaterialLibrary.CreateEmissive(1.00, 0.36, 0.46, 4.9)
+    cacheMap_.neon_cyan = MaterialLibrary.CreateEmissive(0.12, 0.90, 1.00, 5.2)
+    cacheMap_.neon_amber = MaterialLibrary.CreateEmissive(1.00, 0.60, 0.16, 4.8)
+    cacheMap_.neon_purple = MaterialLibrary.CreateEmissive(0.72, 0.34, 1.00, 4.9)
+    cacheMap_.neon_gold = MaterialLibrary.CreateEmissive(1.00, 0.84, 0.28, 4.6)
+    cacheMap_.neon_mint = MaterialLibrary.CreateEmissive(0.22, 0.98, 0.68, 4.6)
+
     -- 烘焙中文招牌图集
     buildDecalAtlas()
     if decalReady_ and decalSharedMat_ ~= nil then
@@ -637,6 +740,206 @@ function MaterialLibrary.Get(name)
         return mat
     end
     return cacheMap_.vcol_matte or MaterialLibrary.CreateSolidPBR(Color(0.75, 0.75, 0.75, 1.0), 0.7, 0.0)
+end
+
+--- 将年份归一到 6 大独立 3D 篇章键（2015 / 2018 / 2020 / 2023 / 2030 / 2035）
+---@param year integer|nil
+---@return integer
+local function resolveChapterEraKey(year)
+    local y = math.floor(tonumber(year) or 2015)
+    if y >= 2035 then
+        return 2035
+    elseif y >= 2027 then
+        return 2030
+    elseif y >= 2023 then
+        return 2023
+    elseif y >= 2020 then
+        return 2020
+    elseif y >= 2018 then
+        return 2018
+    end
+    return 2015
+end
+
+--- 获取 6 大篇章专属主地面 PBR 材质（2015 砖道 / 2018 霓虹反光暗砖 / 2020 湿润反光黑柏油 / 2023 抛光科技大理石 / 2030 浅色生态石道 / 2035 暖阳砂岩石道）
+---@param year integer|nil
+---@return Material
+function MaterialLibrary.GetEraGroundMaterial(year)
+    if not initialized_ then
+        MaterialLibrary.Init()
+    end
+    local era = resolveChapterEraKey(year)
+    return MaterialLibrary.Get("era_ground_" .. tostring(era))
+end
+
+--- 获取高亮度 HDR 霓虹/全息自发光材质
+---@param colorKey? string "pink"|"magenta"|"coral"|"cyan"|"ice"|"amber"|"orange"|"gold"|"purple"|"violet"|"green"|"mint"|"red"|"white"
+---@return Material
+function MaterialLibrary.GetNeonEmissiveMaterial(colorKey)
+    if not initialized_ then
+        MaterialLibrary.Init()
+    end
+    local k = string.lower(tostring(colorKey or "cyan"))
+    if k == "pink" or k == "magenta" then
+        return MaterialLibrary.Get("neon_magenta")
+    elseif k == "coral" then
+        return MaterialLibrary.Get("neon_coral")
+    elseif k == "cyan" or k == "ice" or k == "blue" then
+        return MaterialLibrary.Get("neon_cyan")
+    elseif k == "amber" or k == "orange" or k == "warm" then
+        return MaterialLibrary.Get("neon_amber")
+    elseif k == "gold" or k == "yellow" then
+        return MaterialLibrary.Get("neon_gold")
+    elseif k == "purple" or k == "violet" then
+        return MaterialLibrary.Get("neon_purple")
+    elseif k == "green" or k == "mint" then
+        return MaterialLibrary.Get("neon_mint")
+    elseif k == "red" then
+        return MaterialLibrary.Get("emissive_red")
+    elseif k == "white" then
+        return MaterialLibrary.Get("emissive_white")
+    end
+    return MaterialLibrary.Get("neon_cyan")
+end
+
+--- 获取 2020 雨夜湿润深黑反光柏油路面材质
+---@return Material
+function MaterialLibrary.GetWetAsphaltMaterial()
+    if not initialized_ then
+        MaterialLibrary.Init()
+    end
+    return MaterialLibrary.Get("wet_asphalt")
+end
+
+--- 获取 2023 算力中庭 / 2018 快闪店深色科技落地玻璃幕墙材质
+---@return Material
+function MaterialLibrary.GetTechGlassMaterial()
+    if not initialized_ then
+        MaterialLibrary.Init()
+    end
+    return MaterialLibrary.Get("tech_glass")
+end
+
+--- 获取 2030 近未来浅色曲面生态建筑陶瓷白材质
+---@return Material
+function MaterialLibrary.GetFutureWhiteMaterial()
+    if not initialized_ then
+        MaterialLibrary.Init()
+    end
+    return MaterialLibrary.Get("future_white")
+end
+
+--- 获取 2035 晨曦南门纪念公园暖阳砂岩石道材质
+---@return Material
+function MaterialLibrary.GetGoldenParkMaterial()
+    if not initialized_ then
+        MaterialLibrary.Init()
+    end
+    return MaterialLibrary.Get("golden_park_stone")
+end
+
+--- 获取各篇章建筑装饰主材质
+---@param year integer|nil
+---@return Material
+function MaterialLibrary.GetEraAccentMaterial(year)
+    if not initialized_ then
+        MaterialLibrary.Init()
+    end
+    local era = resolveChapterEraKey(year)
+    if era == 2018 then
+        return MaterialLibrary.Get("neon_magenta")
+    elseif era == 2020 then
+        return MaterialLibrary.Get("tent_blue_2020")
+    elseif era == 2023 then
+        return MaterialLibrary.Get("tech_titanium")
+    elseif era == 2030 then
+        return MaterialLibrary.Get("future_eco_green")
+    elseif era == 2035 then
+        return MaterialLibrary.Get("monument_marble_2035")
+    end
+    return MaterialLibrary.Get("brick_red")
+end
+
+--- 一键获取当前篇章的整套材质色板（供 StreetBuilder / PropFactory 批量建景）
+---@param year integer|nil
+---@return { era: integer, ground: Material, sidewalk: Material, wall: Material, trim: Material, glass: Material, emissivePrimary: Material, emissiveSecondary: Material, foliage: Material }
+function MaterialLibrary.GetChapterMaterials(year)
+    if not initialized_ then
+        MaterialLibrary.Init()
+    end
+    local era = resolveChapterEraKey(year)
+    if era == 2018 then
+        return {
+            era = 2018,
+            ground = MaterialLibrary.Get("era_ground_2018"),
+            sidewalk = MaterialLibrary.Get("granite"),
+            wall = MaterialLibrary.Get("concrete_dark"),
+            trim = MaterialLibrary.Get("metal_steel"),
+            glass = MaterialLibrary.Get("tech_glass"),
+            emissivePrimary = MaterialLibrary.Get("neon_magenta"),
+            emissiveSecondary = MaterialLibrary.Get("neon_cyan"),
+            foliage = MaterialLibrary.Get("grass"),
+        }
+    elseif era == 2020 then
+        return {
+            era = 2020,
+            ground = MaterialLibrary.Get("wet_asphalt"),
+            sidewalk = MaterialLibrary.Get("concrete_dark"),
+            wall = MaterialLibrary.Get("residential_grey_2020"),
+            trim = MaterialLibrary.Get("tent_blue_2020"),
+            glass = MaterialLibrary.Get("glass_window"),
+            emissivePrimary = MaterialLibrary.Get("neon_amber"),
+            emissiveSecondary = MaterialLibrary.Get("emissive_window_warm"),
+            foliage = MaterialLibrary.Get("crate_green_2020"),
+        }
+    elseif era == 2023 then
+        return {
+            era = 2023,
+            ground = MaterialLibrary.Get("tech_marble_dark"),
+            sidewalk = MaterialLibrary.Get("granite"),
+            wall = MaterialLibrary.Get("tech_titanium"),
+            trim = MaterialLibrary.Get("metal_steel"),
+            glass = MaterialLibrary.Get("tech_glass"),
+            emissivePrimary = MaterialLibrary.Get("neon_cyan"),
+            emissiveSecondary = MaterialLibrary.Get("emissive_white"),
+            foliage = MaterialLibrary.Get("future_eco_green"),
+        }
+    elseif era == 2030 then
+        return {
+            era = 2030,
+            ground = MaterialLibrary.Get("era_ground_2030"),
+            sidewalk = MaterialLibrary.Get("marble"),
+            wall = MaterialLibrary.Get("future_white"),
+            trim = MaterialLibrary.Get("tech_titanium"),
+            glass = MaterialLibrary.Get("tech_glass"),
+            emissivePrimary = MaterialLibrary.Get("neon_purple"),
+            emissiveSecondary = MaterialLibrary.Get("neon_cyan"),
+            foliage = MaterialLibrary.Get("future_eco_green"),
+        }
+    elseif era == 2035 then
+        return {
+            era = 2035,
+            ground = MaterialLibrary.Get("golden_park_stone"),
+            sidewalk = MaterialLibrary.Get("terracotta"),
+            wall = MaterialLibrary.Get("brick_warm"),
+            trim = MaterialLibrary.Get("monument_marble_2035"),
+            glass = MaterialLibrary.Get("glass_monument"),
+            emissivePrimary = MaterialLibrary.Get("neon_gold"),
+            emissiveSecondary = MaterialLibrary.Get("emissive_warm"),
+            foliage = MaterialLibrary.Get("ginkgo_gold"),
+        }
+    end
+    return {
+        era = 2015,
+        ground = MaterialLibrary.Get("era_ground_2015"),
+        sidewalk = MaterialLibrary.Get("sidewalk"),
+        wall = MaterialLibrary.Get("brick_red"),
+        trim = MaterialLibrary.Get("wood"),
+        glass = MaterialLibrary.Get("glass_window"),
+        emissivePrimary = MaterialLibrary.Get("emissive_warm"),
+        emissiveSecondary = MaterialLibrary.Get("neon_amber"),
+        foliage = MaterialLibrary.Get("grass"),
+    }
 end
 
 --- 构造角色差异化服装 PBR 材质（缓存同色）

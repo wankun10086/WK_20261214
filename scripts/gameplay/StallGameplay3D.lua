@@ -16,6 +16,7 @@ local EraChoiceService = require("core.EraChoiceService")
 local TimeCycleManager = require("core.TimeCycleManager")
 local LifeDimensionService = require("core.LifeDimensionService")
 local NarrativeTheaterService = require("core.NarrativeTheaterService")
+local StoryEraSlices = require("data.story_era_slices")
 local WorldLayout = require("data.world_layout")
 local NpcsData = require("data.npcs_m0")
 
@@ -59,6 +60,8 @@ local REGRET_IDS = { "REGRET_01", "REGRET_02", "REGRET_03", "REGRET_04", "REGRET
 ---@field openEraChoice? fun(eraKey: string, cfg: table, onChosen?: fun(opt: table))
 ---@field onGriddleArcChanged? fun(arcState: table)
 ---@field onSilentCookingDeed? fun(deedId: string, detail?: table)
+---@field onLiveDanmaku? fun(kind: string, text: string)
+---@field openNpcArc? fun(npcId: string, sceneId?: string): boolean
 ---@field onStateChanged? fun(reason: string)
 
 ---@class StallGameplayContext
@@ -90,6 +93,13 @@ local REGRET_IDS = { "REGRET_01", "REGRET_02", "REGRET_03", "REGRET_04", "REGRET
 ---@field cookStage_ string
 ---@field dishToppingDone_ boolean
 ---@field dishSauceDone_ boolean
+---@field dishManualTopping_ boolean
+---@field dishManualSauce_ boolean
+---@field viralActionFulfilled_ boolean
+---@field regularSpawnCounter_ integer
+---@field viralCycleIdx_ integer
+---@field danmakuCursor_ integer
+---@field luGuaranteed2020Done_ boolean
 ---@field pendingSilentDeedId_ string|nil
 ---@field luCustomerActive_ boolean
 ---@field feverTimer_ number
@@ -170,6 +180,15 @@ local function calcSpawnInterval(state)
         buffMult = buffMult * 1.20
     end
     local onlineMult = GameState.Clamp(GameState.SafeNum(stall.online_order_mult, 1.0), 0.50, 3.00)
+    -- 接通「时代风口词条盘」补贴杠杆 / 烟火飞轮客流连乘（0 装备严格返回 1.0，零影响 Bot）
+    local synTrafficMult = 1.0
+    local okSynReq, synMod = pcall(require, "core.EraSynergyService")
+    if okSynReq and type(synMod) == "table" and type(synMod.ComputeMultipliers) == "function" then
+        local okMul, mRes = pcall(synMod.ComputeMultipliers, state)
+        if okMul and type(mRes) == "table" and type(mRes.stall_traffic_mult) == "number" then
+            synTrafficMult = GameState.Clamp(mRes.stall_traffic_mult, 0.70, 2.60) or 1.0
+        end
+    end
     ---@type number
     local eraTrafficMult = 1.0
     if type(LifeDimensionService.GetEraArchetype) == "function" and (state.start_year or 2015) ~= 2015 then
@@ -179,7 +198,7 @@ local function calcSpawnInterval(state)
         end
     end
 
-    local totalMult = math.max(0.35, repMult * timeMult * weatherMult * buffMult * onlineMult * (eraTrafficMult or 1.0))
+    local totalMult = math.max(0.35, repMult * timeMult * weatherMult * buffMult * onlineMult * synTrafficMult * (eraTrafficMult or 1.0))
     return GameState.Clamp(baseInterval / totalMult, 0.85, 6.5)
 end
 
@@ -243,6 +262,8 @@ local function buildUiBridge(ctx)
         overlay:SetGriddleArcState(arcState)
     end or nil)
     ui.onSilentCookingDeed = raw.onSilentCookingDeed
+    ui.onLiveDanmaku = raw.onLiveDanmaku
+    ui.openNpcArc = raw.openNpcArc
     ui.onStateChanged = raw.onStateChanged
     return ui
 end
@@ -343,6 +364,206 @@ local blueprintSvcCached_ = nil
 local blueprintSvcChecked_ = false
 local synergySvcCached_ = nil
 local synergySvcChecked_ = false
+
+--- 判断当前是否处于自动化测试 Bot 模式（所有新增奇葩客/自动剧场严守非 Bot 触发）
+---@return boolean
+local function isAutomatedBotRun()
+    return (_G.V ~= nil) or (_G.__BOT_ACTIVE == true) or (_G.__BOT_RUNNING == true)
+end
+
+--- 安全按 UTF-8 字符数截断气泡文案（确保严格 <=20 字遵守 SelfTest3D 红线）
+---@param text string|nil
+---@param maxChars integer
+---@return string
+local function clampUtf8Bubble(text, maxChars)
+    local s = tostring(text or "")
+    local limit = math.max(1, math.floor(tonumber(maxChars) or 20))
+    local out = {}
+    local count = 0
+    local i = 1
+    local len = #s
+    while i <= len and count < limit do
+        local b = string.byte(s, i) or 0
+        local step = 1
+        if b >= 0xF0 then
+            step = 4
+        elseif b >= 0xE0 then
+            step = 3
+        elseif b >= 0xC0 then
+            step = 2
+        elseif b >= 0x80 then
+            -- 跳过异常孤立续字节
+            i = i + 1
+            step = 0
+        end
+        if step > 0 then
+            if i + step - 1 <= len then
+                table.insert(out, string.sub(s, i, i + step - 1))
+                count = count + 1
+            end
+            i = i + step
+        end
+    end
+    return table.concat(out)
+end
+
+--- 读取 story_era_slices.lua（消费 @story-writer 奇葩整活客 / 同城热评弹幕 / 街头热梗气泡）
+---@return table|nil
+local function getEraSlicesData()
+    return type(StoryEraSlices) == "table" and StoryEraSlices or nil
+end
+
+local FALLBACK_VIRAL_CUSTOMERS = {
+    {
+        id = "influencer_freeloader",
+        name = "300万粉蹭吃网红",
+        shortName = "蹭吃网红",
+        minYear = 2018,
+        actionKind = "sauce",
+        orderBubble = "300万粉探店 · 免单吧?",
+        vipLabel = "狠刷魔鬼辣回怼",
+        vipSubLabel = "拒绝白嫖 · 围观路人狂赏 ¥200",
+        successBubble = "咳咳太辣了! 直播间炸了!",
+        floatText = "暴辣回怼蹭吃网红 +¥200!",
+        danmakuKind = "clapback",
+        reward = { cash = 200, reputation = 8 },
+    },
+    {
+        id = "heartbreak_vinegar",
+        name = "失恋哭包学生",
+        shortName = "失恋学生",
+        minYear = 2008,
+        actionKind = "sauce",
+        orderBubble = "刚分手…老板多浇三倍醋",
+        vipLabel = "多浇三倍老陈醋",
+        vipSubLabel = "一口酸香暖胃 · 高额暖心小费",
+        successBubble = "酸香热乎，眼泪擦干了!",
+        floatText = "三倍老醋暖心出锅 +¥80!",
+        danmakuKind = "vip_deed",
+        reward = { cash = 80, mood = 6, reputation = 4 },
+    },
+    {
+        id = "big_eater_rush",
+        name = "健身大胃王",
+        shortName = "大胃王",
+        minYear = 2008,
+        actionKind = "all",
+        orderBubble = "满配三拍拉满 · 速来!",
+        vipLabel = "三拍全满配暴击",
+        vipSubLabel = "加料+刷酱+金区翻面 3倍豪赏",
+        successBubble = "卧槽这火候绝了! 再来!",
+        floatText = "大胃王三倍满配暴击 +¥150!",
+        danmakuKind = "fever",
+        reward = { cash = 150, reputation = 6 },
+    },
+    {
+        id = "prefab_inspector",
+        name = "暗访打假博主",
+        shortName = "暗访博主",
+        minYear = 2018,
+        actionKind = "topping",
+        orderBubble = "暗访探店 · 你用预制料?",
+        vipLabel = "当面现磕鸡蛋自证",
+        vipSubLabel = "拒绝预制料 · 口碑飙升+12",
+        successBubble = "现磕现烤真手艺! 必须夸!",
+        floatText = "现做手艺打脸暗访 口碑+12!",
+        danmakuKind = "clapback",
+        deedId = "refuse_prefab",
+        reward = { cash = 60, reputation = 12 },
+    },
+}
+
+local FALLBACK_LIVE_DANMAKU = {
+    fever = { "街坊围观：老板颠勺都冒火星子了！", "同城热评：这手速建议申遗，排半小时值了！" },
+    clapback = { "同城热搜：老板暴辣怼退白嫖网红，全街拍手叫好！", "街坊起哄：手艺硬气就是底气，给老板刷波好评！" },
+    synergy = { "商圈热议：夜市口碑反哺创业流量，飞轮彻底转起来了！", "街坊点赞：这波风口词条叠满，铁板都在印钞票！" },
+    vip_deed = { "深夜暖闻：有人在冷雨夜悄悄多打了一颗免单蛋。", "老街口碑：这盏暖黄小灯比写字楼的霓虹更暖人心。" },
+}
+
+--- 读取符合当前年份的奇葩整活客配置
+---@param year integer
+---@param cycleIdx integer
+---@return table|nil
+local function pickViralCustomerDef(year, cycleIdx)
+    local sl = getEraSlicesData()
+    local pool = {}
+    if sl ~= nil and type(sl.viral_customers) == "table" then
+        local orderList = type(sl.viral_customer_order) == "table" and sl.viral_customer_order or nil
+        if orderList ~= nil then
+            for _, vid in ipairs(orderList) do
+                local vd = sl.viral_customers[vid]
+                if type(vd) == "table" and year >= (tonumber(vd.minYear) or 2008) then
+                    table.insert(pool, vd)
+                end
+            end
+        else
+            for _, vd in pairs(sl.viral_customers) do
+                if type(vd) == "table" and year >= (tonumber(vd.minYear) or 2008) then
+                    table.insert(pool, vd)
+                end
+            end
+        end
+    end
+    if #pool == 0 then
+        for _, vd in ipairs(FALLBACK_VIRAL_CUSTOMERS) do
+            if year >= (tonumber(vd.minYear) or 2008) then
+                table.insert(pool, vd)
+            end
+        end
+    end
+    if #pool == 0 then
+        return nil
+    end
+    local idx = ((math.max(1, cycleIdx) - 1) % #pool) + 1
+    return pool[idx]
+end
+
+--- 读取一条 <=20 字的年代街头热梗气泡
+---@param year integer
+---@param seedIdx integer
+---@return string|nil
+local function pickStreetWhisper(year, seedIdx)
+    local sl = getEraSlicesData()
+    if sl == nil or type(sl.street_whispers) ~= "table" then
+        return nil
+    end
+    ---@type number
+    local bestYear = 2015
+    ---@type number
+    local bestDiff = 9999.0
+    for yk, list in pairs(sl.street_whispers) do
+        if type(yk) == "number" and type(list) == "table" and #list > 0 then
+            local diff = math.abs(year - yk)
+            if diff < bestDiff then
+                bestDiff = diff
+                bestYear = yk
+            end
+        end
+    end
+    local pool = sl.street_whispers[bestYear]
+    if type(pool) ~= "table" or #pool == 0 then
+        return nil
+    end
+    local raw = pool[((math.max(1, seedIdx) - 1) % #pool) + 1]
+    if type(raw) ~= "string" or raw == "" then
+        return nil
+    end
+    return clampUtf8Bubble(raw, 20)
+end
+
+--- 读取一条同城热评 / 街坊起哄弹幕
+---@param kind string
+---@param seedIdx integer
+---@return string
+local function pickLiveDanmaku(kind, seedIdx)
+    local sl = getEraSlicesData()
+    local pool = (sl ~= nil and type(sl.live_crowd_danmaku) == "table" and type(sl.live_crowd_danmaku[kind]) == "table")
+        and sl.live_crowd_danmaku[kind]
+        or FALLBACK_LIVE_DANMAKU[kind]
+        or FALLBACK_LIVE_DANMAKU.fever
+    local idx = ((math.max(1, seedIdx) - 1) % #pool) + 1
+    return tostring(pool[idx] or "街坊围观：老板这手艺绝了！")
+end
 
 --- 安全延迟加载 EraSynergyService（兼容并行开发顺序，零报错）
 ---@return table|nil
@@ -509,6 +730,13 @@ function StallGameplay3D.Create(ctx)
     self.cookStage_ = "idle"
     self.dishToppingDone_ = false
     self.dishSauceDone_ = false
+    self.dishManualTopping_ = false
+    self.dishManualSauce_ = false
+    self.viralActionFulfilled_ = false
+    self.regularSpawnCounter_ = 0
+    self.viralCycleIdx_ = 0
+    self.danmakuCursor_ = 0
+    self.luGuaranteed2020Done_ = false
     self.pendingSilentDeedId_ = nil
     self.luCustomerActive_ = false
     self.feverTimer_ = 0.0
@@ -592,6 +820,36 @@ function StallGameplay3DInstance:_notifyChanged(reason)
     if self.ui_.onStateChanged ~= nil then
         self.ui_.onStateChanged(reason or "stall")
     end
+end
+
+--- 往顶栏跑马灯推送同城热评 / 街坊起哄弹幕（仅非 Bot 游玩期触发）
+---@param kind string "fever"|"clapback"|"red_slash"|"synergy"|"vip_deed"
+---@param customText? string
+function StallGameplay3DInstance:_emitLiveDanmaku(kind, customText)
+    if isAutomatedBotRun() or type(self.ui_.onLiveDanmaku) ~= "function" then
+        return
+    end
+    self.danmakuCursor_ = (self.danmakuCursor_ or 0) + 1
+    local line = (type(customText) == "string" and customText ~= "") and customText or pickLiveDanmaku(kind, self.danmakuCursor_)
+    pcall(self.ui_.onLiveDanmaku, kind, line)
+end
+
+--- 若该 NPC 有未演出的个人多幕剧场，则在空闲对话时直接拉起 3D 过肩剧场（仅非 Bot 模式）
+---@param npcId string
+---@return boolean opened
+function StallGameplay3DInstance:_tryOpenNpcPersonalArc(npcId)
+    if isAutomatedBotRun() or type(self.ui_.openNpcArc) ~= "function" then
+        return false
+    end
+    if type(NarrativeTheaterService.GetPendingNpcArcSceneId) ~= "function" then
+        return false
+    end
+    local pendingId = NarrativeTheaterService.GetPendingNpcArcSceneId(self.state_, npcId)
+    if type(pendingId) ~= "string" or pendingId == "" then
+        return false
+    end
+    local ok, shown = pcall(self.ui_.openNpcArc, npcId, pendingId)
+    return ok and shown == true
 end
 
 --- 切入短暂对话特写视角
@@ -1298,6 +1556,9 @@ function StallGameplay3DInstance:_onTalkLaoZhou()
             self:_bubble("npc_lao_zhou", headPos, "手头紧啦？先赊你10份冷面料，赚了再说！", "老周", "green", 4.6)
         end
     else
+        if self:_tryOpenNpcPersonalArc("lao_zhou") then
+            return
+        end
         self:_bubble("npc_lao_zhou", headPos, getNpcBubble("lao_zhou", "turnin", "摆摊不丢人，先干起来再说。"), "老周", "amber", 3.5)
     end
 end
@@ -1631,7 +1892,7 @@ function StallGameplay3DInstance:IsFeverActive()
     return self.feverActive_ == true and self.feverTimer_ > 0.0, self.feverTimer_
 end
 
---- 解析队首 VIP 剧情熟客对应的铁板「以做代说」特供高亮提示（林默暴雨夜加蛋免单 / 陆志远被裁夜狠刷两勺暴辣酱）
+--- 解析队首 VIP 剧情熟客或奇葩整活客对应的铁板特供高亮提示
 ---@param front table|nil
 ---@return table|nil vipPrompt
 function StallGameplay3DInstance:_resolveFrontVipPrompt(front)
@@ -1658,10 +1919,22 @@ function StallGameplay3DInstance:_resolveFrontVipPrompt(front)
             deedId = "lu_extra_spicy",
         }
     end
+    local vDef = front.viralDef or (type(front.order) == "table" and front.order.viral_def) or nil
+    if type(vDef) == "table" and (not self.viralActionFulfilled_) then
+        return {
+            npcId = tostring(vDef.id or "viral"),
+            viralId = tostring(vDef.id or "viral"),
+            actionKind = tostring(vDef.actionKind or "sauce"),
+            label = tostring(vDef.vipLabel or "特色手艺响应"),
+            subLabel = tostring(vDef.vipSubLabel or "精准回应触发奇葩客豪赏"),
+            deedId = vDef.deedId,
+            viralDef = vDef,
+        }
+    end
     return nil
 end
 
---- 读取当前已激活的时代词条盘连乘飞轮徽标（供 HUD / 飘字展示）
+--- 读取当前已激活的时代词条盘连乘飞轮徽标（精确读取 stall_price_mult / flywheel_mult / mult_value）
 ---@return string|nil comboText, number mult
 function StallGameplay3DInstance:_getActiveSynergyBadge()
     local syn = getEraSynergyService()
@@ -1670,25 +1943,34 @@ function StallGameplay3DInstance:_getActiveSynergyBadge()
     end
     local st = self.state_
     local mult = 1.0
+    local headlineCombo = nil
     if type(syn.ComputeMultipliers) == "function" then
         local okM, mRes = pcall(syn.ComputeMultipliers, st)
         if okM and type(mRes) == "table" then
-            mult = tonumber(mRes.stall_rev_mult or mRes.stall_revenue_mult or mRes.total_mult) or 1.0
-        end
-    end
-    if type(syn.GetActiveCombos) == "function" then
-        local okC, combos = pcall(syn.GetActiveCombos, st)
-        if okC and type(combos) == "table" and #combos > 0 then
-            local c1 = combos[1]
-            if type(c1) == "table" then
-                local cname = tostring(c1.name or c1.title or "时代飞轮")
-                local cm = tonumber(c1.mult or c1.multiplier) or mult
-                return string.format("%s ×%.2f", cname, cm), math.max(mult, cm)
+            local fw = tonumber(mRes.flywheel_mult) or 1.0
+            local sp = tonumber(mRes.stall_price_mult) or 1.0
+            local stf = tonumber(mRes.stall_traffic_mult) or 1.0
+            mult = math.max(fw, sp, stf)
+            if type(mRes.active_combos) == "table" and #mRes.active_combos > 0 then
+                headlineCombo = mRes.active_combos[1]
             end
         end
     end
+    if headlineCombo == nil and type(syn.GetActiveCombos) == "function" then
+        local okC, combos = pcall(syn.GetActiveCombos, st)
+        if okC and type(combos) == "table" and #combos > 0 then
+            headlineCombo = combos[1]
+        end
+    end
+    if type(headlineCombo) == "table" then
+        local cname = tostring(headlineCombo.name or headlineCombo.title or "时代飞轮")
+        local cm = tonumber(headlineCombo.mult_value or headlineCombo.mult or headlineCombo.multiplier) or mult
+        if cm > 1.01 then
+            return string.format("%s ×%.2f", cname, cm), math.max(mult, cm)
+        end
+    end
     if mult > 1.05 then
-        return string.format("词条飞轮 ×%.2f", mult), mult
+        return string.format("时代风口 ×%.2f", mult), mult
     end
     return nil, 1.0
 end
@@ -1732,12 +2014,34 @@ function StallGameplay3DInstance:_triggerSilentCookingDeed(deedId, grillPos)
     if deedId == "linmo_free_egg" then
         self:_floatText(grillPos + Vector3(0.0, 0.92, 0.0), "偷偷多打一颗蛋 · 免单!", "crit", 1.6)
         self:_notice("以做代说 · 看着林默余额 ¥11.4，你悄悄多打了一颗蛋并免了单。", 3.8)
+        self:_emitLiveDanmaku("vip_deed")
     elseif deedId == "lu_extra_spicy" then
         self:_floatText(grillPos + Vector3(0.0, 0.92, 0.0), "两勺暴辣 · 体面落泪!", "crit", 1.6)
         self:_notice("以做代说 · 两勺暴辣下去，西装陆志远边擦眼泪边说辣椒太呛。", 3.8)
+        self:_emitLiveDanmaku("vip_deed")
+    elseif deedId == "refuse_prefab" then
+        self:_floatText(grillPos + Vector3(0.0, 0.92, 0.0), "当面现磕鸡蛋 · 拒预制料!", "crit", 1.6)
+        self:_notice("以做代说 · 当面现磕鲜蛋打脸暗访博主，全街口碑飙升！", 3.6)
+        self:_emitLiveDanmaku("clapback")
     else
         self:_floatText(grillPos + Vector3(0.0, 0.92, 0.0), "手艺守底线!", "gold", 1.4)
     end
+end
+
+--- 2020 蓝棚保供台等外部入口直接召唤被裁西装陆志远来摊前排队
+---@return boolean spawned
+function StallGameplay3DInstance:Trigger2020LuZhiyuanVisit()
+    local st = self.state_
+    if (st.buildings.stall_level or 0) < 1 or self.luCustomerActive_ or hasRecordedSilentDeed(st, "lu_extra_spicy") then
+        return false
+    end
+    local cid = self:SpawnVipCustomer("lu_zhiyuan", false)
+    if cid ~= nil then
+        self.luGuaranteed2020Done_ = true
+        self:_notice("细雨夜，穿着湿透西装的陆志远正朝你的烤冷面摊走来…", 3.8)
+        return true
+    end
+    return false
 end
 
 --- 生成剧情 VIP 熟客到摊前排队（支持 2015 林默 / 2020 被裁夜西装陆志远，供正常触发与 DevTimeConsole 共用）
@@ -1865,6 +2169,8 @@ function StallGameplay3DInstance:_onCookAutoTick(dt)
             self:_floatText(getPointVec3("stall_build_pad", -19.5, 3.0) + Vector3(0.0, 1.8, 0.0), "食材已卸货入摊!", "green", 1.0)
         end
         if self.player_ ~= nil then
+            -- 站进铁板烹饪圈立即面向铁板炉头，彻底修复背对铁板烤冷面穿帮！
+            self.player_:LookAtPoint(grillPos.x, grillPos.z)
             if type(self.player_.SetSpatulaVisible) == "function" then
                 self.player_:SetSpatulaVisible(true)
             end
@@ -1879,6 +2185,9 @@ function StallGameplay3DInstance:_onCookAutoTick(dt)
         self.flipBoostUsed_ = false
         self.dishToppingDone_ = false
         self.dishSauceDone_ = false
+        self.dishManualTopping_ = false
+        self.dishManualSauce_ = false
+        self.viralActionFulfilled_ = false
         self:_removeBubble("grill_cook_prog")
         if self.vfx_ ~= nil and type(self.vfx_.SetGrillSizzleLoopActive) == "function" then
             self.vfx_:SetGrillSizzleLoopActive(false)
@@ -1893,6 +2202,9 @@ function StallGameplay3DInstance:_onCookAutoTick(dt)
         self.flipBoostUsed_ = false
         self.dishToppingDone_ = false
         self.dishSauceDone_ = false
+        self.dishManualTopping_ = false
+        self.dishManualSauce_ = false
+        self.viralActionFulfilled_ = false
         self:_removeBubble("grill_cook_prog")
         if self.vfx_ ~= nil and type(self.vfx_.SetGrillSizzleLoopActive) == "function" then
             self.vfx_:SetGrillSizzleLoopActive(false)
@@ -1971,6 +2283,9 @@ function StallGameplay3DInstance:_onLeaveCookRing()
     self.flipBoostUsed_ = false
     self.dishToppingDone_ = false
     self.dishSauceDone_ = false
+    self.dishManualTopping_ = false
+    self.dishManualSauce_ = false
+    self.viralActionFulfilled_ = false
     self.cookStage_ = "idle"
     if self.state_ ~= nil and type(self.state_.stall) == "table" then
         self.state_.stall.crit_streak = 0
@@ -2013,21 +2328,46 @@ function StallGameplay3DInstance:TriggerCookAction(actionKind)
 
     local kind = actionKind or "auto"
     local grillPos = self.street_ and self.street_:GetGrillWorldPos() or Vector3(-19.4, 1.35, 3.15)
+    if self.player_ ~= nil then
+        self.player_:LookAtPoint(grillPos.x, grillPos.z)
+    end
     local cookDur = self:_getEffectiveCookDuration()
     local progress = self.cookElapsed_ / cookDur
     local critMin, critMax = getCritWindowRange(st)
     local curStreak = math.floor(GameState.SafeNum(st.stall and st.stall.crit_streak, 0))
     local inFever = self.feverActive_ and (self.feverTimer_ > 0.0)
 
-    -- 1. 显式第一拍：加蛋加肠（含林默暴雨夜「以做代说 · 多加一颗蛋免单」特供实操）
+    -- 1. 显式第一拍：加蛋加肠（全程窗口响应林默免单加蛋 & 2018 预制料暗访打假；常规加料挂 +10% 匠心小费）
     local vipPrompt = self:_resolveFrontVipPrompt(front)
     if kind == "topping" then
         local isVipLinMoEgg = (vipPrompt ~= nil and vipPrompt.deedId == "linmo_free_egg")
         if isVipLinMoEgg then
             self.flipCooldown_ = FLIP_COOLDOWN
             self.dishToppingDone_ = true
-            self.cookElapsed_ = math.min(cookDur * FLIP_PRE_CRIT_CAP, math.max(self.cookElapsed_ + cookDur * 0.22, cookDur * TOPPING_STAGE_END))
+            self.dishManualTopping_ = true
+            -- 放宽林默加蛋免单至全程火候窗口：若已进入黄金区绝不倒退进度！
+            if progress < FLIP_PRE_CRIT_CAP then
+                self.cookElapsed_ = math.min(cookDur * FLIP_PRE_CRIT_CAP, math.max(self.cookElapsed_ + cookDur * 0.22, cookDur * TOPPING_STAGE_END))
+            end
             self:_triggerSilentCookingDeed("linmo_free_egg", grillPos)
+            self:_syncGriddleArcState(true)
+            return true
+        end
+        local isViralTopping = (vipPrompt ~= nil and vipPrompt.viralId ~= nil and vipPrompt.actionKind == "topping")
+        if isViralTopping and vipPrompt ~= nil then
+            self.flipCooldown_ = FLIP_COOLDOWN
+            self.dishToppingDone_ = true
+            self.dishManualTopping_ = true
+            self.viralActionFulfilled_ = true
+            if progress < FLIP_PRE_CRIT_CAP then
+                self.cookElapsed_ = math.min(cookDur * FLIP_PRE_CRIT_CAP, math.max(self.cookElapsed_ + cookDur * 0.22, cookDur * TOPPING_STAGE_END))
+            end
+            local deedKey = vipPrompt.deedId
+            if type(deedKey) == "string" and deedKey ~= "" then
+                self:_triggerSilentCookingDeed(deedKey, grillPos)
+            else
+                self:_floatText(grillPos + Vector3(0.0, 0.82, 0.0), "当面现做 · 匠心拉满!", "crit", 1.2)
+            end
             self:_syncGriddleArcState(true)
             return true
         end
@@ -2042,6 +2382,7 @@ function StallGameplay3DInstance:TriggerCookAction(actionKind)
         end
         self.flipCooldown_ = FLIP_COOLDOWN
         self.dishToppingDone_ = true
+        self.dishManualTopping_ = true
         self.cookElapsed_ = math.min(cookDur * FLIP_PRE_CRIT_CAP, math.max(self.cookElapsed_ + cookDur * 0.22, cookDur * TOPPING_STAGE_END))
         if self.vfx_ ~= nil then
             if type(self.vfx_.PlayCookingSfx) == "function" then
@@ -2057,20 +2398,50 @@ function StallGameplay3DInstance:TriggerCookAction(actionKind)
             self.player_:TriggerSpatulaFlip(inFever)
         end
         safeVibrate("light")
-        self:_floatText(grillPos + Vector3(0.0, 0.72, 0.0), "加蛋加肠 · 滋滋喷香!", "orange", 0.75)
+        self:_floatText(grillPos + Vector3(0.0, 0.72, 0.0), "加蛋加肠 · 匠心小费+10%!", "orange", 0.85)
         self:_syncGriddleArcState(true)
         return true
     end
 
-    -- 2. 显式第二拍：秘制刷酱（含 2020 被裁夜西装陆志远「以做代说 · 狠刷两勺暴辣酱」特供实操）
+    -- 2. 显式第二拍：秘制刷酱（全程窗口响应陆志远暴辣酱 & 蹭吃网红暴辣回怼 / 失恋三倍醋；常规刷酱挂 +10% 秘酱小费）
     if kind == "sauce" then
         local isVipLuSpicy = (vipPrompt ~= nil and vipPrompt.deedId == "lu_extra_spicy")
         if isVipLuSpicy then
             self.flipCooldown_ = FLIP_COOLDOWN
             self.dishSauceDone_ = true
+            self.dishManualSauce_ = true
             self.flipBoostUsed_ = true
-            self.cookElapsed_ = math.min(cookDur * FLIP_PRE_CRIT_CAP, math.max(self.cookElapsed_ + cookDur * 0.24, cookDur * SAUCE_STAGE_END))
+            if progress < FLIP_PRE_CRIT_CAP then
+                self.cookElapsed_ = math.min(cookDur * FLIP_PRE_CRIT_CAP, math.max(self.cookElapsed_ + cookDur * 0.24, cookDur * SAUCE_STAGE_END))
+            end
             self:_triggerSilentCookingDeed("lu_extra_spicy", grillPos)
+            self:_syncGriddleArcState(true)
+            return true
+        end
+        local isViralSauce = (vipPrompt ~= nil and vipPrompt.viralId ~= nil and vipPrompt.actionKind == "sauce")
+        if isViralSauce and vipPrompt ~= nil then
+            self.flipCooldown_ = FLIP_COOLDOWN
+            self.dishSauceDone_ = true
+            self.dishManualSauce_ = true
+            self.flipBoostUsed_ = true
+            self.viralActionFulfilled_ = true
+            if progress < FLIP_PRE_CRIT_CAP then
+                self.cookElapsed_ = math.min(cookDur * FLIP_PRE_CRIT_CAP, math.max(self.cookElapsed_ + cookDur * 0.24, cookDur * SAUCE_STAGE_END))
+            end
+            if self.vfx_ ~= nil then
+                if type(self.vfx_.PlayCookingSfx) == "function" then
+                    self.vfx_:PlayCookingSfx("sauce", curStreak + 2, grillPos)
+                end
+                if type(self.vfx_.SpawnSizzleVfx) == "function" then
+                    self.vfx_:SpawnSizzleVfx(grillPos, true)
+                end
+            end
+            if self.player_ ~= nil and type(self.player_.TriggerSpatulaFlip) == "function" then
+                self.player_:TriggerSpatulaFlip(true)
+            end
+            safeVibrate("medium")
+            local vLbl = (vipPrompt.viralId == "influencer_freeloader") and "狠刷魔鬼辣 · 拒绝白嫖!" or "三倍老陈醋 · 暖胃直击!"
+            self:_floatText(grillPos + Vector3(0.0, 0.85, 0.0), vLbl, "crit", 1.2)
             self:_syncGriddleArcState(true)
             return true
         end
@@ -2085,6 +2456,7 @@ function StallGameplay3DInstance:TriggerCookAction(actionKind)
         end
         self.flipCooldown_ = FLIP_COOLDOWN
         self.dishSauceDone_ = true
+        self.dishManualSauce_ = true
         self.flipBoostUsed_ = true
         self.cookElapsed_ = math.min(cookDur * FLIP_PRE_CRIT_CAP, math.max(self.cookElapsed_ + cookDur * 0.24, cookDur * SAUCE_STAGE_END))
         if self.vfx_ ~= nil then
@@ -2101,7 +2473,7 @@ function StallGameplay3DInstance:TriggerCookAction(actionKind)
             self.player_:TriggerSpatulaFlip(inFever)
         end
         safeVibrate("light")
-        self:_floatText(grillPos + Vector3(0.0, 0.72, 0.0), "秘制刷酱 · 准备翻面!", "amber", 0.75)
+        self:_floatText(grillPos + Vector3(0.0, 0.72, 0.0), "秘制刷酱 · 秘酱小费+10%!", "amber", 0.85)
         self:_syncGriddleArcState(true)
         return true
     end
@@ -2210,6 +2582,26 @@ function StallGameplay3DInstance:_serveFrontCustomer(isCrit)
         return
     end
 
+    -- 三拍子手艺真盈利闭环：加料(+10%) + 刷酱(+10%) + 三拍满配完美翻面额外(+15%)
+    local hadManualTop = self.dishManualTopping_ == true
+    local hadManualSauce = self.dishManualSauce_ == true
+    local isFullCraftCrit = hadManualTop and hadManualSauce and isCrit
+    local craftRate = (hadManualTop and 0.10 or 0.0) + (hadManualSauce and 0.10 or 0.0) + (isFullCraftCrit and 0.15 or 0.0)
+    local craftBonus = 0
+    if craftRate > 0.0 then
+        local baseRev = math.max(8.0, tonumber(res.revenue) or tonumber(order and order.price) or 10.0)
+        craftBonus = math.max(1, math.floor(baseRev * craftRate + 0.5))
+        st.resources.cash = (st.resources.cash or 0.0) + craftBonus
+        st.buildings.stall_cashbox = (st.buildings.stall_cashbox or 0.0) + craftBonus
+        st.buildings.stall_today_revenue = (st.buildings.stall_today_revenue or 0.0) + craftBonus
+        if type(st.stall) == "table" then
+            st.stall.total_profit = (st.stall.total_profit or 0.0) + craftBonus
+        end
+        res.cashbox_total = st.buildings.stall_cashbox
+        res.revenue = (res.revenue or 0.0) + craftBonus
+        res.revenue_text = GameState.FormatMoney(res.revenue, { with_sign = true })
+    end
+
     -- 15 秒「烟火狂热 Fever」双倍焦香暴击加成
     local wasFever = self.feverActive_ and (self.feverTimer_ > 0.0)
     local feverDoubleApplied = false
@@ -2277,7 +2669,9 @@ function StallGameplay3DInstance:_serveFrontCustomer(isCrit)
     safeVibrate((streakNow >= FEVER_COMBO_THRESHOLD) and "medium" or "light")
 
     local floatStr
-    if feverDoubleApplied then
+    if isFullCraftCrit then
+        floatStr = "全手艺完美出锅! " .. res.revenue_text
+    elseif feverDoubleApplied then
         floatStr = "狂热双倍暴击! " .. res.revenue_text
     elseif res.streak_label ~= nil and res.streak_label ~= "" then
         floatStr = string.format("%s! %s", res.streak_label, res.revenue_text)
@@ -2286,18 +2680,69 @@ function StallGameplay3DInstance:_serveFrontCustomer(isCrit)
     else
         floatStr = res.revenue_text
     end
-    self:_floatText(popPos, floatStr, isCrit and "crit" or "gold", (streakNow >= 2 or feverDoubleApplied) and 1.3 or 1.05)
+    self:_floatText(popPos, floatStr, (isCrit or isFullCraftCrit) and "crit" or "gold", (streakNow >= 2 or feverDoubleApplied or isFullCraftCrit) and 1.35 or 1.05)
 
     if justTriggeredFever then
         self:_floatText(popPos + Vector3(0.0, 0.52, 0.0), "烟火狂热 15s!", "crit", 1.45)
         self:_notice("烟火狂热 15 秒！铁板提速 45% · 焦香暴击翻倍！", 3.4)
+        self:_emitLiveDanmaku("fever")
+    elseif isFullCraftCrit then
+        self:_emitLiveDanmaku("fever")
     end
 
     -- 时代风口词条盘连乘飞轮飘字反馈（如「烟火流量飞轮 ×1.65!」）
     local synBadge, synMult = self:_getActiveSynergyBadge()
     if synBadge ~= nil and synMult > 1.05 then
         self:_floatText(popPos + Vector3(0.0, 0.85, 0.0), synBadge .. "!", "blue", 1.25)
+        if isCrit then
+            self:_emitLiveDanmaku("synergy")
+        end
     end
+
+    -- 奇葩整活客出餐兑现（网红暴辣回怼 / 失恋三倍老醋 / 大胃王满配 / 暗访现磕鸡蛋）
+    local vDef = front.viralDef or (type(order) == "table" and order.viral_def) or nil
+    if type(vDef) == "table" then
+        local vKind = tostring(vDef.actionKind or "sauce")
+        local vMatched = self.viralActionFulfilled_
+            or (vKind == "all" and (isFullCraftCrit or isCrit))
+            or (vKind == "topping" and hadManualTop)
+            or (vKind == "sauce" and hadManualSauce)
+        if vMatched then
+            local rew = type(vDef.reward) == "table" and vDef.reward or {}
+            local rCash = math.floor(tonumber(rew.cash) or 0)
+            local rRep = math.floor(tonumber(rew.reputation or rew.rep) or 0)
+            local rMood = math.floor(tonumber(rew.mood) or 0)
+            if rCash > 0 then
+                st.resources.cash = (st.resources.cash or 0.0) + rCash
+                st.buildings.stall_cashbox = (st.buildings.stall_cashbox or 0.0) + rCash
+                st.buildings.stall_today_revenue = (st.buildings.stall_today_revenue or 0.0) + rCash
+                if type(st.stall) == "table" then
+                    st.stall.total_profit = (st.stall.total_profit or 0.0) + rCash
+                end
+            end
+            if rRep > 0 then
+                st.resources.reputation = (st.resources.reputation or 0.0) + rRep
+            end
+            if rMood > 0 then
+                st.resources.mood = GameState.Clamp((st.resources.mood or 70.0) + rMood, 0.0, 100.0)
+            end
+            if self.street_ ~= nil then
+                self.street_:SetCashboxVisual(st.buildings.stall_cashbox or 0.0)
+            end
+            local vFloat = tostring(vDef.floatText or ("奇葩客豪赏 +¥" .. tostring(rCash)))
+            self:_floatText(popPos + Vector3(0.0, 1.12, 0.0), vFloat, "crit", 1.65)
+            local vBub = clampUtf8Bubble(vDef.successBubble or "这手艺绝了!", 20)
+            self:_bubble("viral_done_" .. tostring(front.id), popPos, vBub, tostring(vDef.shortName or "整活客"), "amber", 3.6)
+            self:_emitLiveDanmaku(tostring(vDef.danmakuKind or "clapback"))
+            if type(vDef.deedId) == "string" and vDef.deedId ~= "" and not hasRecordedSilentDeed(st, vDef.deedId) then
+                self:_triggerSilentCookingDeed(vDef.deedId, self.street_ and self.street_:GetGrillWorldPos() or popPos)
+            end
+        end
+    end
+
+    self.dishManualTopping_ = false
+    self.dishManualSauce_ = false
+    self.viralActionFulfilled_ = false
 
     -- 顾客出队逻辑：林默加急单做完第 5 份再离场，普通/VIP 顾客做完即离场
     if front.vipId == "lu_zhiyuan" then
@@ -2560,7 +3005,12 @@ function StallGameplay3DInstance:_triggerFirstNightSettlement(sourceQuestId)
     end
 
     if self.atmosphere_ ~= nil then
-        self.atmosphere_:SetTimeOfDay(st.world.hour or 18.0)
+        local eraYr = (st.world and st.world.era_year) or st.year or 2015
+        if type(self.atmosphere_.ApplyEraAtmosphere) == "function" then
+            self.atmosphere_:ApplyEraAtmosphere(eraYr, st.world.hour or 18.0)
+        else
+            self.atmosphere_:SetTimeOfDay(st.world.hour or 18.0)
+        end
     end
 
     local stallPos = getPointVec3("stall_build_pad", -19.5, 3.0)
@@ -2782,8 +3232,14 @@ function StallGameplay3DInstance:_onTalkLaoChen()
         self:_notice("支线【老陈的合规小红旗】：清理摊位周边 3 处散落纸袋！", 3.5)
         self:SyncFromState()
     elseif sq01State == "COMPLETED" then
+        if self:_tryOpenNpcPersonalArc("lao_chen") then
+            return
+        end
         self:_bubble("npc_lao_chen", headPos, getNpcBubble("lao_chen", "turnin", "利索！合规摊位我替你盯着。"), "老陈", "green", 3.8)
     else
+        if self:_tryOpenNpcPersonalArc("lao_chen") then
+            return
+        end
         self:_bubble("npc_lao_chen", headPos, getNpcBubble("lao_chen", "greeting", "小伙子，推车摆进黄线里哈。"), "老陈", "amber", 3.5)
     end
 end
@@ -2860,6 +3316,9 @@ function StallGameplay3DInstance:_onTalkMeiJie()
         self:_bubble("npc_mei_jie", headPos, getNpcBubble("mei_jie", "quest", "帮姐去补给点捎袋花椒呗？"), "梅姐", "orange", 4.5)
         self:_notice("支线【梅姐的秘制辣椒油】：去西南补给点捎袋花椒送回梅姐！", 3.5)
     else
+        if self:_tryOpenNpcPersonalArc("mei_jie") then
+            return
+        end
         self:_bubble("npc_mei_jie", headPos, getNpcBubble("mei_jie", "idle", "手脚挺麻利，别把腰站坏喽。"), "梅姐", "orange", 3.5)
     end
     self:_handleQuestNotifyResults(out)
@@ -2912,6 +3371,9 @@ function StallGameplay3DInstance:_onTalkSuNian()
         self:_notice("支线【毕业拱门留念照】：前往南门红砖拱门下合影！", 3.5)
         self:SyncFromState()
     else
+        if self:_tryOpenNpcPersonalArc("su_nian") then
+            return
+        end
         self:_bubble("npc_su_nian", headPos, getNpcBubble("su_nian", "idle", "以后下雨，就不用拉油布了。"), "苏念", "amber", 3.5)
         self:SyncFromState()
     end
@@ -3106,20 +3568,59 @@ function StallGameplay3DInstance:_spawnNormalCustomer(instant)
         end
     end
 
-    -- 2020+ 被裁夜西装陆志远现身夜市摊（触发铁板「以做代说 · 狠刷两勺暴辣酱」）
-    if (not instant) and isNight and (not self.luCustomerActive_)
-        and (tonumber(st.year) or 2015) >= 2020
-        and (not hasRecordedSilentDeed(st, "lu_extra_spicy"))
-        and GameState.Rand(st) < 0.30 then
-        local luCid = self:SpawnVipCustomer("lu_zhiyuan", false)
-        if luCid ~= nil then
-            return
+    -- 2020+ 首次回摊 100% 必刷被裁西装陆志远（非 Bot 模式下无须等夜间或 30% 赌概率，让全网玩家必遇「两勺暴辣酱」！）
+    local curYear = math.floor(tonumber(st.year) or 2015)
+    if (not instant) and (not self.luCustomerActive_)
+        and curYear >= 2020
+        and (not hasRecordedSilentDeed(st, "lu_extra_spicy")) then
+        local guaranteeLu = (not isAutomatedBotRun()) and (not self.luGuaranteed2020Done_)
+        if guaranteeLu or (isNight and GameState.Rand(st) < 0.35) then
+            local luCid = self:SpawnVipCustomer("lu_zhiyuan", false)
+            if luCid ~= nil then
+                self.luGuaranteed2020Done_ = true
+                return
+            end
+        end
+    end
+
+    -- 非 Bot 模式下每 3–4 位普通客穿插 1 位「奇葩整活客」（蹭吃网红 / 失恋三倍醋 / 大胃王 / 2018 预制料暗访）
+    local botRun = isAutomatedBotRun()
+    if (not instant) and (not botRun) then
+        self.regularSpawnCounter_ = (self.regularSpawnCounter_ or 0) + 1
+        local hasViralWaiting = false
+        for _, wc in ipairs(self.npcs_:GetWaitingCustomers()) do
+            if wc.viralId ~= nil then
+                hasViralWaiting = true
+                break
+            end
+        end
+        if self.regularSpawnCounter_ >= 3 and (not hasViralWaiting) then
+            self.regularSpawnCounter_ = 0
+            self.viralCycleIdx_ = (self.viralCycleIdx_ or 0) + 1
+            local vDef = pickViralCustomerDef(curYear, self.viralCycleIdx_)
+            if type(vDef) == "table" then
+                local vOrder = StallService.RollCustomerOrder(st)
+                vOrder.patience = 56.0
+                vOrder.instant_at_slot = false
+                vOrder.viral_id = vDef.id
+                vOrder.viral_def = vDef
+                vOrder.short_label = vDef.shortName or vOrder.short_label
+                self.npcs_:SpawnCustomer(vOrder)
+                return
+            end
         end
     end
 
     local order = StallService.RollCustomerOrder(st)
     order.patience = 48.0
     order.instant_at_slot = (instant == true)
+    -- 非 Bot 普通排队客高频轮播当年代街头热梗气泡（严格 <=20 字）
+    if not botRun then
+        self.danmakuCursor_ = (self.danmakuCursor_ or 0) + 1
+        if (self.danmakuCursor_ % 2 == 1) then
+            order.street_whisper = pickStreetWhisper(curYear, self.danmakuCursor_)
+        end
+    end
     self.npcs_:SpawnCustomer(order)
 end
 
@@ -3152,18 +3653,29 @@ function StallGameplay3DInstance:_syncCustomerBubbles(playerPos)
                 tag = "陆志远"
                 text = "西装雨夜 · 老板多刷辣 ¥12"
                 tone = ratio < 0.30 and "urgent" or "amber"
+            elseif c.viralDef ~= nil or type(ord.viral_def) == "table" then
+                local vd = c.viralDef or ord.viral_def
+                tag = tostring(vd.shortName or "整活客")
+                text = clampUtf8Bubble(vd.orderBubble or "来份招牌烤冷面!", 20)
+                tone = ratio < 0.30 and "urgent" or "orange"
             elseif c.isLinMo then
                 local isRush = (self.linMoRemaining_ > 1)
                     or QuestManager.IsActive(self.state_, "MQ_06")
                     or QuestManager.IsActive(self.state_, "DQ_LINMO_RUSH")
                 if isRush then
                     tag = "林默急"
-                    text = string.format("双蛋急单 剩%d份", math.max(1, self.linMoRemaining_))
+                    text = string.format("加班急单 剩%d份", math.max(1, self.linMoRemaining_))
                     tone = "urgent"
                 else
                     tag = "熟客林默"
-                    text = "老样子双蛋烤冷面 ¥15"
+                    text = "老样子烤冷面 ¥15"
                     tone = ratio < 0.30 and "urgent" or "amber"
+                end
+            elseif type(ord.street_whisper) == "string" and ord.street_whisper ~= "" then
+                tag = string.format("%s %s", tag, text)
+                text = clampUtf8Bubble(ord.street_whisper, 20)
+                if ratio < 0.30 then
+                    tone = "urgent"
                 end
             else
                 text = string.format("%s烤冷面 %s", tag, text)

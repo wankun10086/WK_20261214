@@ -18,6 +18,8 @@ local StartupService = require("core.StartupService")
 local EraChoiceService = require("core.EraChoiceService")
 local TimeCycleManager = require("core.TimeCycleManager")
 local LifeDimensionService = require("core.LifeDimensionService")
+local NarrativeTheaterService = require("core.NarrativeTheaterService")
+local InteractiveNarratives = require("data.interactive_narratives")
 local WorldLayout = require("data.world_layout")
 local NpcsData = require("data.npcs_m0")
 
@@ -55,6 +57,12 @@ local REGRET_IDS = { "REGRET_01", "REGRET_02", "REGRET_03", "REGRET_04", "REGRET
 ---@field openEraChoice? fun(eraKey: string, cfg: table, onChosen?: fun(opt: table))
 ---@field showDialogueModal? fun(spec: table, onPick?: fun(opt: table), onClose?: fun())
 ---@field openOutpost2027? fun(onDone?: fun())
+---@field openNegotiation? fun(scenarioId: string)
+---@field openNpcArc? fun(npcId: string, sceneId?: string)
+---@field onLiveDanmaku? fun(kind: string, text?: string)
+---@field onTrigger2020LuVisit? fun()
+---@field onPromptAiReplyTemptation? fun(reason?: string)
+---@field onMemoryPostcard? fun(info: table)
 
 ---@class StartupGameplayContext
 ---@field state table
@@ -93,6 +101,7 @@ local REGRET_IDS = { "REGRET_01", "REGRET_02", "REGRET_03", "REGRET_04", "REGRET
 ---@field activeNpcMarkerKeys_ table<string, boolean>
 ---@field lastBeaconSig_ string
 ---@field npcTalkRoutes_ table<string, fun(source?: string)>
+---@field eraStationCooldowns_ table<integer, number>
 local StartupGameplay3DInstance = {}
 StartupGameplay3DInstance.__index = StartupGameplay3DInstance
 
@@ -257,7 +266,7 @@ local function getMonumentEraTarget(st)
                 year = 2018,
                 label = "迈入2018新纪元",
                 sub = "踩光柱迈入2018短视频纪元",
-                headline = "2018 · 30秒上热门 · 彩车满街",
+                headline = "2018 · 30秒上热门 · 爆单满街",
                 subtitle = "2015 里程碑已刻入南门纪念碑 · 探店博主阿柒携补光灯登场！",
                 milestone = "烤冷面首夜爆单 + 孵化楼 101 原型跑通",
             }
@@ -443,6 +452,13 @@ local function buildUiBridge(ctx)
     ui.showDialogueModal = raw.showDialogueModal or (modal and type(modal.ShowDialogueModal) == "function" and function(spec, onPick, onClose)
         modal:ShowDialogueModal(spec, onPick, onClose)
     end or nil)
+    ui.openOutpost2027 = raw.openOutpost2027
+    ui.openNegotiation = raw.openNegotiation
+    ui.openNpcArc = raw.openNpcArc
+    ui.onLiveDanmaku = raw.onLiveDanmaku
+    ui.onTrigger2020LuVisit = raw.onTrigger2020LuVisit
+    ui.onPromptAiReplyTemptation = raw.onPromptAiReplyTemptation
+    ui.onMemoryPostcard = raw.onMemoryPostcard
     return ui
 end
 
@@ -576,6 +592,7 @@ function StartupGameplay3D.Create(ctx)
     self.activeNpcMarkerKeys_ = {}
     self.lastBeaconSig_ = ""
     self.npcTalkRoutes_ = {}
+    self.eraStationCooldowns_ = {}
 
     self:_registerNpcTalkRoutes()
     self:_registerRings()
@@ -608,6 +625,188 @@ function StartupGameplay3DInstance:_registerNpcTalkRoutes()
     }
     if self.interaction_ ~= nil and type(self.interaction_.RegisterNpcTalkRoutes) == "function" then
         self.interaction_:RegisterNpcTalkRoutes(self.npcTalkRoutes_)
+    end
+end
+
+--- 尝试在 3D 街区直接触发 NPC 待演个人线剧场（严格跳过自动化 Bot 运行）
+---@param npcId string
+---@return boolean opened
+function StartupGameplay3DInstance:_tryOpenNpcPersonalArc(npcId)
+    if type(self.ui_.openNpcArc) ~= "function" then
+        return false
+    end
+    if _G.V ~= nil or _G.__BOT_ACTIVE == true or _G.__BOT_RUNNING == true then
+        return false
+    end
+    local pendingId = NarrativeTheaterService.GetPendingNpcArcSceneId(self.state_, npcId)
+    if type(pendingId) == "string" and pendingId ~= "" then
+        self.ui_.openNpcArc(npcId, pendingId)
+        return true
+    end
+    return false
+end
+
+--- 4 大年代专属 3D 交互台统一交互逻辑（2018 网红直播台 / 2020 蓝棚保供台 / 2023 AI 算力终端 / 2030 玻璃明信片台）
+---@param eraBucket integer
+function StartupGameplay3DInstance:_onInteractEraStation(eraBucket)
+    local st = self.state_
+    local cd = tonumber(self.eraStationCooldowns_[eraBucket]) or 0.0
+    if cd > 0.0 then
+        self:_notice(string.format("设备冷却中（还剩 %d 秒），稍后再试！", math.max(1, math.ceil(cd))), 2.2)
+        return
+    end
+
+    if eraBucket == 2018 then
+        local pt = getPointVec3("era_station_2018", -6.4, -20.5)
+        self:_enterBriefDialogue(pt.x, pt.z)
+        local mcnDone = (type(InteractiveNarratives.IsCompleted) == "function")
+            and InteractiveNarratives.IsCompleted(st, "neg_2018_mcn_split")
+        if (not mcnDone) and type(self.ui_.openNegotiation) == "function"
+            and not (_G.V ~= nil or _G.__BOT_ACTIVE == true or _G.__BOT_RUNNING == true) then
+            self:_floatText(pt + Vector3(0.0, 2.0, 0.0), "开启MCN分账谈判!", "gold", 1.3)
+            if type(self.ui_.onLiveDanmaku) == "function" then
+                self.ui_.onLiveDanmaku("fever", "直播间开播! MCN合同现场对峙")
+            end
+            self.ui_.openNegotiation("neg_2018_mcn_split")
+            return
+        end
+        local curStam = GameState.SafeNum(st.resources.stamina, 0.0)
+        if curStam < 8.0 then
+            self:_notice("体力不足 8 点，先歇口气或喝杯咖啡再开播！", 2.6)
+            return
+        end
+        st.resources.stamina = math.max(0.0, curStam - 8.0)
+        GameState.ApplyEffects(st, { cash = 680, rep = 6, regulars = 2 })
+        self.eraStationCooldowns_[2018] = 7.0
+        if self.vfx_ ~= nil then
+            self.vfx_:PlayCoinBurst(pt + Vector3(0.0, 1.4, 0.0))
+            self.vfx_:PlayQuestComplete()
+        end
+        safeVibrate("light")
+        self:_floatText(pt + Vector3(0.0, 2.1, 0.0), "+¥680 口碑+6 · 爆单上热门!", "gold", 1.4)
+        self:_notice("30 秒特写短视频冲上同城热榜！净赚 ¥680，口碑 +6，回头客 +2！", 3.6)
+        if type(self.ui_.onLiveDanmaku) == "function" then
+            self.ui_.onLiveDanmaku("fever", "30秒铁板特写冲榜一! 弹幕刷屏求链接")
+        end
+        self:SyncFromState()
+        self:_notifyChanged("era_station_2018")
+        return
+    elseif eraBucket == 2020 then
+        local pt = getPointVec3("era_station_2020", 7.2, -13.6)
+        self:_enterBriefDialogue(pt.x, pt.z)
+        local curStam = GameState.SafeNum(st.resources.stamina, 0.0)
+        if curStam < 10.0 then
+            self:_notice("体力不足 10 点，先休息一下再打包社区保供热盒！", 2.6)
+            return
+        end
+        st.resources.stamina = math.max(0.0, curStam - 10.0)
+        local firstBp = not GameState.HasFlag(st, "era_station_2020_bp_claimed")
+        local eff = { cash = 320, rep = 8, regulars = 3 }
+        if firstBp then
+            eff.blueprint = 1
+            GameState.SetFlag(st, "era_station_2020_bp_claimed", true)
+        end
+        GameState.ApplyEffects(st, eff)
+        self.eraStationCooldowns_[2020] = 8.0
+        if self.vfx_ ~= nil then
+            self.vfx_:PlayCoinBurst(pt + Vector3(0.0, 1.4, 0.0))
+            self.vfx_:PlayQuestComplete()
+        end
+        safeVibrate("light")
+        local floatMsg = firstBp and "+¥320 口碑+8 蓝图+1!" or "+¥320 口碑+8 暖心保供!"
+        self:_floatText(pt + Vector3(0.0, 2.1, 0.0), floatMsg, "green", 1.4)
+        local triggerLuFn = self.ui_.onTrigger2020LuVisit
+        local luPending = (not GameState.HasFlag(st, "deed_2020_lu_spicy_done"))
+            and type(triggerLuFn) == "function"
+            and not (_G.V ~= nil or _G.__BOT_ACTIVE == true or _G.__BOT_RUNNING == true)
+        if luPending and triggerLuFn ~= nil then
+            triggerLuFn()
+            self:_notice("蓝篷保供热盒打包完成！刚离职的陆志远闻着烟火气走向了你的铁板摊……", 4.2)
+        else
+            self:_notice(firstBp and "完成社区暖心保供打包！+¥320 · 口碑+8 · 经营蓝图点+1！" or "完成社区暖心保供打包！+¥320 · 口碑+8 · 回头客+3！", 3.6)
+        end
+        if type(self.ui_.onLiveDanmaku) == "function" then
+            self.ui_.onLiveDanmaku("vip_deed", "社区保供热盒接龙+1 街坊点赞不停")
+        end
+        self:SyncFromState()
+        self:_notifyChanged("era_station_2020")
+        return
+    elseif eraBucket == 2023 then
+        local pt = getPointVec3("era_station_2023", 6.2, -12.6)
+        self:_enterBriefDialogue(pt.x, pt.z)
+        local aiState = NarrativeTheaterService.GetAiAutoReplyState(st)
+        local aiOn = (type(aiState) == "table" and aiState.enabled == true)
+        local stamCost = aiOn and 14.0 or 18.0
+        local curStam = GameState.SafeNum(st.resources.stamina, 0.0)
+        if curStam < stamCost then
+            self:_notice("算力接单太耗神，体力见底！喝杯咖啡或在手机开启【AI代回】省 20% 体力！", 3.6)
+            if (not aiOn) and type(self.ui_.onPromptAiReplyTemptation) == "function"
+                and not (_G.V ~= nil or _G.__BOT_ACTIVE == true or _G.__BOT_RUNNING == true) then
+                self.ui_.onPromptAiReplyTemptation("era_station_2023_low_stamina")
+            end
+            return
+        end
+        st.resources.stamina = math.max(0.0, curStam - stamCost)
+        local eff = { cash = 950, pmf = 4, tech = 2 }
+        if st.startup ~= nil and st.startup.active == true and st.startup.bankrupt_sealed ~= true then
+            eff.company_cash = 1600
+        end
+        GameState.ApplyEffects(st, eff)
+        self.eraStationCooldowns_[2023] = 7.0
+        if self.vfx_ ~= nil then
+            self.vfx_:PlayBuildUpgrade(pt + Vector3(0.0, 1.3, 0.0))
+            self.vfx_:PlayCoinBurst(pt + Vector3(0.0, 1.5, 0.0))
+        end
+        safeVibrate("medium")
+        local compStr = eff.company_cash and " 公司+¥1,600" or ""
+        self:_floatText(pt + Vector3(0.0, 2.1, 0.0), string.format("+¥950%s PMF+4!", compStr), "blue", 1.45)
+        if aiOn then
+            self:_notice("AI 副驾自动分流 20% 耗神杂务！批量交付完成：个人 +¥950，PMF +4！", 3.6)
+        else
+            self:_notice(string.format("灵犀 AI 智能体批量交付完成！个人 +¥950%s · 体力 -%d！", compStr, math.floor(stamCost)), 3.6)
+        end
+        if type(self.ui_.onLiveDanmaku) == "function" then
+            self.ui_.onLiveDanmaku("synergy", "灵犀AI算力批量交付! 效率狂飙")
+        end
+        if (not aiOn) and st.resources.stamina <= 50.0 and type(self.ui_.onPromptAiReplyTemptation) == "function"
+            and not (_G.V ~= nil or _G.__BOT_ACTIVE == true or _G.__BOT_RUNNING == true) then
+            self.ui_.onPromptAiReplyTemptation("era_station_2023")
+        end
+        self:SyncFromState()
+        self:_notifyChanged("era_station_2023")
+        return
+    elseif eraBucket == 2030 then
+        local pt = getPointVec3("era_station_2030", 5.4, -20.2)
+        self:_enterBriefDialogue(pt.x, pt.z)
+        local firstCard = not GameState.HasFlag(st, "era_station_2030_postcard_sent")
+        local eff = firstCard and { mood = 12, rep = 10 } or { mood = 4 }
+        GameState.ApplyEffects(st, eff)
+        local startYr = math.floor(GameState.SafeNum(st.start_year, 2015))
+        local curYr = math.floor(GameState.SafeNum(st.year, 2030))
+        local regretTitle = (st.profile and st.profile.regret and st.profile.regret.title) or "不留遗憾"
+        if firstCard then
+            GameState.SetFlag(st, "era_station_2030_postcard_sent", true)
+            GameState.AddTimeline(st, string.format("在 2030 玻璃时光摊车前寄出了写给 %d 年自己的一张明信片。", startYr), "memory")
+        end
+        self.eraStationCooldowns_[2030] = 6.0
+        if self.vfx_ ~= nil then
+            self.vfx_:PlayQuestComplete()
+        end
+        safeVibrate("light")
+        self:_floatText(pt + Vector3(0.0, 2.0, 0.0), firstCard and "寄出2030时光明信片 · 心情+12" or "重温玻璃摊车时光明信片", "gold", 1.5)
+        local postcardInfo = {
+            startYear = startYr,
+            eraYear = curYr,
+            title = string.format("致 %d 年的自己 · 时光明信片", startYr),
+            subtitle = string.format("从铁板初燃到 %d 年玻璃纪念角，当年许下的【%s】，你正一步步兑现。", curYr, tostring(regretTitle)),
+        }
+        if type(self.ui_.onMemoryPostcard) == "function"
+            and not (_G.V ~= nil or _G.__BOT_ACTIVE == true or _G.__BOT_RUNNING == true) then
+            self.ui_.onMemoryPostcard(postcardInfo)
+        end
+        self:_notice(postcardInfo.subtitle, 4.2)
+        self:SyncFromState()
+        self:_notifyChanged("era_station_2030")
     end
 end
 
@@ -753,6 +952,11 @@ function StartupGameplay3DInstance:_registerRings()
     self.guide_:RegisterRing("ring_office_bug", getPointVec3("office_slot_1", 16.0, 7.5), 1.7, "urgent", false)
     -- 纪念碑底座 3.2m×3.2m（对角半宽 2.26m），跨年光圈扩至 2.65m 完整环绕外沿不被遮挡
     self.guide_:RegisterRing("ring_monument_era", getPointVec3("monument", -9.5, -12.5), 2.65, "era", true)
+    -- 4 大年代专属 3D 交互台脚底微光圈（按当前章节年代自动显隐）
+    self.guide_:RegisterRing("ring_era_station_2018", getPointVec3("era_station_2018", -6.4, -20.5), 1.65, "era", false)
+    self.guide_:RegisterRing("ring_era_station_2020", getPointVec3("era_station_2020", 7.2, -13.6), 1.65, "cyan", false)
+    self.guide_:RegisterRing("ring_era_station_2023", getPointVec3("era_station_2023", 6.2, -12.6), 1.65, "cyan", false)
+    self.guide_:RegisterRing("ring_era_station_2030", getPointVec3("era_station_2030", 5.4, -20.2), 1.65, "era", false)
 end
 
 --- 注册创业/咖啡馆/纪念碑/2018 交互点
@@ -1175,6 +1379,96 @@ function StartupGameplay3DInstance:_registerPoints()
             self:_dispatchNpcTalk("lu_zhiyuan", source)
         end,
     })
+
+    -- 11. 4 大年代专属 3D 交互台（2018 直播爆单台 / 2020 蓝棚保供台 / 2023 AI 算力终端 / 2030 玻璃时光明信片台）
+    inter:RegisterPoint({
+        id = "era_station_2018",
+        interactId = "era_station_2018",
+        pos = getPointVec3("era_station_2018", -6.4, -20.5),
+        radius = 2.45,
+        mode = "prompt",
+        priority = 19,
+        actionKind = "era",
+        getLabel = function()
+            local mcnDone = (type(InteractiveNarratives.IsCompleted) == "function")
+                and InteractiveNarratives.IsCompleted(self.state_, "neg_2018_mcn_split")
+            return mcnDone and "30秒快闪直播带货" or "直播台 · MCN分成谈判"
+        end,
+        getSubLabel = function()
+            local mcnDone = (type(InteractiveNarratives.IsCompleted) == "function")
+                and InteractiveNarratives.IsCompleted(self.state_, "neg_2018_mcn_split")
+            return mcnDone and "耗体力8 · 净赚+¥680 · 口碑+6" or "2018专属 · 划破霸王分成合同"
+        end,
+        landmarkName = "2018 网红直播爆单台",
+        landmarkDesc = "环形补光灯与三脚架，可现场对峙 MCN 合同或发起 30 秒快闪爆单直播。",
+        enabled = false,
+        onTrigger = function()
+            self:_onInteractEraStation(2018)
+        end,
+    })
+
+    inter:RegisterPoint({
+        id = "era_station_2020",
+        interactId = "era_station_2020",
+        pos = getPointVec3("era_station_2020", 7.2, -13.6),
+        radius = 2.45,
+        mode = "prompt",
+        priority = 19,
+        actionKind = "interact",
+        label = "打包社区保供热盒",
+        getSubLabel = function()
+            if not GameState.HasFlag(self.state_, "era_station_2020_bp_claimed") then
+                return "2020专属 · +¥320 口碑+8 蓝图+1"
+            end
+            return "2020专属 · 耗体力10 · +¥320 口碑+8"
+        end,
+        landmarkName = "2020 蓝棚保供打包台",
+        landmarkDesc = "蓝顶棚下的暖心保温箱，打包平价热食支援街坊并召来深夜故人。",
+        enabled = false,
+        onTrigger = function()
+            self:_onInteractEraStation(2020)
+        end,
+    })
+
+    inter:RegisterPoint({
+        id = "era_station_2023",
+        interactId = "era_station_2023",
+        pos = getPointVec3("era_station_2023", 6.2, -12.6),
+        radius = 2.45,
+        mode = "prompt",
+        priority = 19,
+        actionKind = "interact",
+        label = "灵犀AI智能体批量接单",
+        getSubLabel = function()
+            local aiSt = NarrativeTheaterService.GetAiAutoReplyState(self.state_)
+            local cost = (type(aiSt) == "table" and aiSt.enabled == true) and 14 or 18
+            return string.format("2023专属 · 耗体力%d · +¥950 PMF+4", cost)
+        end,
+        landmarkName = "2023 灵犀 AI 算力终端",
+        landmarkDesc = "青蓝光弧算力台，批量交付 AI 订单，但高强度熬夜也在诱惑你开启【AI代回】。",
+        enabled = false,
+        onTrigger = function()
+            self:_onInteractEraStation(2023)
+        end,
+    })
+
+    inter:RegisterPoint({
+        id = "era_station_2030",
+        interactId = "era_station_2030",
+        pos = getPointVec3("era_station_2030", 5.4, -20.2),
+        radius = 2.45,
+        mode = "prompt",
+        priority = 19,
+        actionKind = "era",
+        label = "寄出2030时光明信片",
+        subLabel = "2030专属 · 玻璃纪念摊车回望青春",
+        landmarkName = "2030 玻璃纪念角明信片台",
+        landmarkDesc = "装进玻璃橱窗里的当年铁板摊车，写一张寄给 2015 年自己的电子明信片。",
+        enabled = false,
+        onTrigger = function()
+            self:_onInteractEraStation(2030)
+        end,
+    })
 end
 
 --- 查询是否已完成任意开局年代的首夜核心试炼（兼容 2008 / 2015 / 2020 / 2024，解耦 MQ_06 硬编码）
@@ -1279,6 +1573,12 @@ function StartupGameplay3DInstance:SyncFromState()
             or (mq2405Active and officeRented and protoDone)
         )
 
+    local eraStationYr = math.floor(GameState.SafeNum((st.world and st.world.era_year) or st.year, 2015))
+    local showEraStation2018 = (eraStationYr >= 2018 and eraStationYr < 2020)
+    local showEraStation2020 = (eraStationYr >= 2020 and eraStationYr < 2023)
+    local showEraStation2023 = (eraStationYr >= 2023 and eraStationYr < 2030)
+    local showEraStation2030 = (eraStationYr >= 2030)
+
     if inter ~= nil then
         inter:SetPointEnabled("office_pad_slot1", canShowSlot1)
         inter:SetPointEnabled("office_bug_zhou", bugActive)
@@ -1289,6 +1589,10 @@ function StartupGameplay3DInstance:SyncFromState()
         inter:SetPointEnabled("LM_A5_monument", eraReady)
         inter:SetPointEnabled("npc:a_qi", aqiEnabled)
         inter:SetPointEnabled("npc:chen_xiaoman", chenEnabled)
+        inter:SetPointEnabled("era_station_2018", showEraStation2018)
+        inter:SetPointEnabled("era_station_2020", showEraStation2020)
+        inter:SetPointEnabled("era_station_2023", showEraStation2023)
+        inter:SetPointEnabled("era_station_2030", showEraStation2030)
         if mq2406Active then
             inter:SetPointEnabled("npc:lu_zhiyuan", true)
         end
@@ -1301,11 +1605,18 @@ function StartupGameplay3DInstance:SyncFromState()
         guide:SetRingVisible("ring_office_slot3", showSlot3)
         guide:SetRingVisible("ring_office_slot4", showSlot4)
         guide:SetRingVisible("ring_monument_era", eraReady)
+        guide:SetRingVisible("ring_era_station_2018", showEraStation2018)
+        guide:SetRingVisible("ring_era_station_2020", showEraStation2020)
+        guide:SetRingVisible("ring_era_station_2023", showEraStation2023)
+        guide:SetRingVisible("ring_era_station_2030", showEraStation2030)
     end
 
     if self.street_ ~= nil then
         local eraYr = st.world.era_year or st.year or 2015
         self.street_:SetEra(eraYr)
+        if type(self.street_.SwitchChapterEnvironment) == "function" then
+            self.street_:SwitchChapterEnvironment(eraYr)
+        end
         if type(self.street_.SyncEraVisuals) == "function" then
             self.street_:SyncEraVisuals(eraYr, st.era_archetype)
         end
@@ -1325,14 +1636,24 @@ function StartupGameplay3DInstance:SyncFromState()
         self.street_:SetMonumentLit(era2018 or eraReady)
         syncHonorProps(self.street_, st)
     end
-    if self.player_ ~= nil and type(self.player_.SetUnlockedDistricts) == "function"
-        and st.world and type(st.world.unlocked_districts) == "table" then
-        self.player_:SetUnlockedDistricts(st.world.unlocked_districts)
+    if self.player_ ~= nil then
+        if type(self.player_.SetUnlockedDistricts) == "function"
+            and st.world and type(st.world.unlocked_districts) == "table" then
+            self.player_:SetUnlockedDistricts(st.world.unlocked_districts)
+        end
+        local eraYrForOutfit = st.world.era_year or st.year or 2015
+        if type(self.player_.ApplyEraOutfit) == "function" then
+            self.player_:ApplyEraOutfit(eraYrForOutfit)
+        end
     end
 
     if self.npcs_ ~= nil then
+        local eraYrNpc = st.world.era_year or st.year or 2015
         self.npcs_:SetZhouZijieAtOffice(officeRented and (not isSealed))
-        self.npcs_:SetEra(st.world.era_year or st.year or 2015)
+        self.npcs_:SetEra(eraYrNpc)
+        if type(self.npcs_.ApplyEraVisuals) == "function" then
+            self.npcs_:ApplyEraVisuals(eraYrNpc)
+        end
         if mq2007Active then
             self.npcs_:SetNpcEnabled("a_qi", true)
         end
@@ -1479,6 +1800,9 @@ function StartupGameplay3DInstance:_onTalkZhouZijie(_source)
             line = "当年撕掉大厂入职信真值，咱们的产品底子越来越硬了！"
         end
         self:_bubble("npc_zhou_zijie", zhouHead, line, "周子杰", "green", 3.6)
+        if self:_tryOpenNpcPersonalArc("zhou_zijie") then
+            return
+        end
         if self:_tryShowBranchDialogue("zhou_zijie") then
             return
         end
@@ -1486,6 +1810,9 @@ function StartupGameplay3DInstance:_onTalkZhouZijie(_source)
             self.ui_.openStartupDashboard()
         end
     elseif st.startup.bp_signed then
+        if self:_tryOpenNpcPersonalArc("zhou_zijie") then
+            return
+        end
         if QuestManager.IsActive(st, "MQ24_02") then
             self:_bubble("npc_zhou_zijie", zhouHead, "项目立好了！快点底栏 [消息] 去 AI 极客圈发首个 Demo 拿创客资助！", "周子杰", "blue", 4.0)
         elseif QuestManager.IsActive(st, "MQ24_03") then
@@ -1494,6 +1821,9 @@ function StartupGameplay3DInstance:_onTalkZhouZijie(_source)
             self:_bubble("npc_zhou_zijie", zhouHead, getNpcBubble("zhou_zijie", "idle", "桌子齐了！今晚我把原型写出来。"), "周子杰", "blue", 3.5)
         end
     else
+        if self:_tryOpenNpcPersonalArc("zhou_zijie") then
+            return
+        end
         -- MQ_08 激活前仅友好闲聊，绝不提前签 BP 或解锁孵化楼
         self:_bubble("npc_zhou_zijie", zhouHead, "先去夜市把小摊做稳，赚够启动资金咱们再签计划书！", "周子杰", "blue", 4.2)
         self:_notice("周子杰：等摊位升级并配齐帮工后，再来极光咖啡馆谈创业！", 3.0)
@@ -1567,6 +1897,9 @@ function StartupGameplay3DInstance:_onTalkGuMingchuan(_source)
             line = "欣赏你的克制与节奏，需要过桥周转可以在人生面板找我。"
         end
         self:_bubble("npc_gu_mingchuan", head, line, "顾明川", "amber", 3.8)
+        if self:_tryOpenNpcPersonalArc("gu_mingchuan") then
+            return
+        end
         if type(self.ui_.openTermSheetModal) == "function" then
             self.ui_.openTermSheetModal()
         end
@@ -1575,6 +1908,7 @@ function StartupGameplay3DInstance:_onTalkGuMingchuan(_source)
             and "基本功打得很扎实，原型跑通后记得第一时间找我聊聊。"
             or getNpcBubble("gu_mingchuan", "greeting", "好生意很多，我投跑通闭环的。")
         self:_bubble("npc_gu_mingchuan", head, line, "顾明川", "amber", 4.2)
+        self:_tryOpenNpcPersonalArc("gu_mingchuan")
     end
 end
 
@@ -1625,7 +1959,9 @@ function StartupGameplay3DInstance:_onTalkLuZhiyuan(_source)
         tone = "green"
     end
     self:_bubble("npc_lu_zhiyuan", head, line, "陆志远", tone, 4.0)
-    self:_tryShowBranchDialogue("lu_zhiyuan")
+    if not self:_tryOpenNpcPersonalArc("lu_zhiyuan") then
+        self:_tryShowBranchDialogue("lu_zhiyuan")
+    end
     self:SyncFromState()
     self:_notifyChanged("talk_lu_zhiyuan")
 end
@@ -2057,6 +2393,7 @@ function StartupGameplay3DInstance:_onTalkChenXiaoman(_source)
             end
         end
         self:_bubble("npc_chen_xiaoman", head, line, "陈小满", "green", 3.8)
+        self:_tryOpenNpcPersonalArc("chen_xiaoman")
     end
 end
 
@@ -2120,8 +2457,21 @@ function StartupGameplay3DInstance:_executeEraWorldSwap()
     local trans = TimeCycleManager.AdvanceEra(st, targetYear)
     self.lastEraTrans_ = trans
 
+    -- 为新开启的篇章匹配最具电影氛围的默认时段与天气（如 2020 细雨保供夜 / 2035 金色破晓晨曦）
+    local chEnv = (type(WorldLayout.GetChapterEnvironment) == "function")
+        and WorldLayout.GetChapterEnvironment(targetYear) or nil
+    local eraHour = (chEnv and tonumber(chEnv.default_hour)) or (st.world and tonumber(st.world.hour)) or 19.5
+    local eraWeather = (chEnv and tostring(chEnv.default_weather or "clear")) or "clear"
+    if type(st.world) == "table" then
+        st.world.hour = eraHour
+        st.world.weather = eraWeather
+    end
+
     if self.street_ ~= nil then
         self.street_:SetEra(targetYear)
+        if type(self.street_.SwitchChapterEnvironment) == "function" then
+            self.street_:SwitchChapterEnvironment(targetYear)
+        end
         if type(self.street_.SyncEraVisuals) == "function" then
             self.street_:SyncEraVisuals(targetYear, st.era_archetype)
         end
@@ -2130,16 +2480,29 @@ function StartupGameplay3DInstance:_executeEraWorldSwap()
         end
         self.street_:SetMonumentLit(true)
     end
-    if self.player_ ~= nil and type(self.player_.SetUnlockedDistricts) == "function"
-        and st.world and type(st.world.unlocked_districts) == "table" then
-        self.player_:SetUnlockedDistricts(st.world.unlocked_districts)
+    if self.player_ ~= nil then
+        if type(self.player_.SetUnlockedDistricts) == "function"
+            and st.world and type(st.world.unlocked_districts) == "table" then
+            self.player_:SetUnlockedDistricts(st.world.unlocked_districts)
+        end
+        if type(self.player_.ApplyEraOutfit) == "function" then
+            self.player_:ApplyEraOutfit(targetYear)
+        end
     end
     if self.atmosphere_ ~= nil then
-        self.atmosphere_:SetEraLightTint(targetYear)
-        self.atmosphere_:SetWeather("clear")
+        self.atmosphere_:SetWeather(eraWeather)
+        if type(self.atmosphere_.ApplyEraAtmosphere) == "function" then
+            self.atmosphere_:ApplyEraAtmosphere(targetYear, eraHour)
+        else
+            self.atmosphere_:SetEraLightTint(targetYear)
+            self.atmosphere_:SetTimeOfDay(eraHour)
+        end
     end
     if self.npcs_ ~= nil then
         self.npcs_:SetEra(targetYear)
+        if type(self.npcs_.ApplyEraVisuals) == "function" then
+            self.npcs_:ApplyEraVisuals(targetYear)
+        end
         -- 让探店博主阿柒亮相安全人行道位置（避开顾客 1 号排队槽）
         if targetYear >= 2018 then
             local aqiStart = getNpcDataPos("a_qi", true, -13.6, 4.6)
@@ -2152,6 +2515,10 @@ function StartupGameplay3DInstance:_executeEraWorldSwap()
     end
 
     if self.vfx_ ~= nil then
+        if type(self.vfx_.SetEraAmbientVfx) == "function" then
+            self.vfx_:SetEraAmbientVfx(targetYear)
+        end
+        self.vfx_:SetRainActive(eraWeather == "rain")
         if type(self.vfx_.SetEraBgm) == "function" then
             self.vfx_:SetEraBgm(targetYear)
         end
@@ -2203,7 +2570,7 @@ function StartupGameplay3DInstance:_finishEraFlyover()
             milestone = "实业积淀完成 · 步入 2015 移动互联网黄金年",
         },
         [2018] = {
-            headline = trans.screen_title or "2018 · 30秒上热门 · 彩车满街",
+            headline = trans.screen_title or "2018 · 30秒上热门 · 爆单满街",
             subtitle = "2015 里程碑已刻入南门纪念碑 · 探店博主阿柒携补光灯登场！",
             milestone = "烤冷面首夜爆单 + 孵化楼 101 原型跑通",
         },
@@ -2331,6 +2698,7 @@ function StartupGameplay3DInstance:_onTalkAQi(_source)
         self:_notifyChanged("mq20_07_aqi")
     else
         self:_bubble("npc_a_qi", head, getNpcBubble("a_qi", "idle", "老板再颠个勺，特写贼带感！"), "阿柒", "amber", 3.5)
+        self:_tryOpenNpcPersonalArc("a_qi")
     end
 end
 
@@ -2428,6 +2796,14 @@ function StartupGameplay3DInstance:SyncOverlayAndGuide(playerPos)
                 -- 急标抬升至 yOffset=1.15（总高 ~3.30m），45° 俯视下与 [Bug] 气泡 (1.90m) 彻底分离零重叠
                 local yOff = (kind == "urgent") and 1.15 or 0.55
                 self:_marker(mKey, a.headPos, kind, symbol, yOff)
+            elseif not isAutomatedBotRun() then
+                local pendingArcId = NarrativeTheaterService.GetPendingNpcArcSceneId(st, a.id)
+                if type(pendingArcId) == "string" and pendingArcId ~= "" then
+                    local mKey = "npc_marker_" .. a.id
+                    activeKeys[mKey] = true
+                    self.activeNpcMarkerKeys_[mKey] = true
+                    self:_marker(mKey, a.headPos, "era", "剧", 0.62)
+                end
             end
         end
 
@@ -2565,6 +2941,14 @@ end
 function StartupGameplay3DInstance:Update(dt, playerPos)
     local step = math.max(0.0, tonumber(dt) or 0.0)
     local st = self.state_
+
+    -- 0. 4 大年代专属交互台冷却递减
+    for k, rem in pairs(self.eraStationCooldowns_) do
+        if type(rem) == "number" and rem > 0.0 then
+            local nxt = rem - step
+            self.eraStationCooldowns_[k] = (nxt > 0.0) and nxt or nil
+        end
+    end
 
     -- 1. 4 秒跨年运镜中段一帧切换 2018 实景
     if self.flyoverActive_ then

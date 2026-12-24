@@ -1,7 +1,13 @@
 -- ============================================================================
 -- scripts/world/AtmosphereController.lua
--- 3D 日夜光照、ProceduralSky + SkyLightCapture（无支持回退 LightGroup）、
--- AGX 色调映射 + UE Bloom + 7 盏独立挂载在 Scene/StreetLights 的无影点光源
+-- 《如果当年》6 大篇章电影级光影、天空、雾效、双方向光（主光+无影补光）与色温系统：
+--   - 2015 毕业夏夜（钨丝琥珀 × 暮紫夏空）
+--   - 2018 霓虹步行街（珊瑚品红主侧光 × 赛博冰青补光双色撞击）
+--   - 2020 雨夜保供街角（深青冷雨近雾 × 中央摊位一点高饱和暖橘孤光）
+--   - 2023 算力科技园（凛冽冰青钛银锐影 × 极净写字楼照明）
+--   - 2030 近未来生态连廊（暮紫玫瑰金落日 × 梦幻薄雾）
+--   - 2035 破晓晨曦纪念公园（低仰角黄金朝阳 × 香槟金晨雾，彻底告别夜色！）
+-- 完整兼容 SetTimeOfDay / SetWeather / SetEraLightTint / SetStallBoost / SetOfficeAlert / Update
 -- ============================================================================
 
 local GameConfig = require("config.GameConfig")
@@ -15,6 +21,45 @@ local MaterialLibrary = require("world.MaterialLibrary")
 ---@field alertColor Color|nil
 ---@field eraDriven boolean
 ---@field baseBrightness number
+---@field baseRange number
+---@field basePos Vector3
+
+---@class ChapterAtmospherePreset
+---@field key integer
+---@field id string
+---@field label string
+---@field defaultHour number
+---@field forceWet boolean
+---@field skyTop Color
+---@field skyHorizon Color
+---@field groundBottom Color
+---@field skyCurve number
+---@field sunDiskSize number
+---@field sunEnergy number
+---@field keyDir Vector3
+---@field keyColor Color
+---@field keyBrightness number
+---@field fillDir Vector3
+---@field fillColor Color
+---@field fillBrightness number
+---@field fogStart number
+---@field fogEnd number
+---@field fogDensity number
+---@field heightFogEnable boolean
+---@field heightFogHeight number
+---@field heightFogDensity number
+---@field heightFogFalloff number
+---@field envDiff number
+---@field envSpec number
+---@field bloomIntensity number
+---@field bloomThreshold number
+---@field exposure number
+---@field vignette number
+---@field whiteTemp number
+---@field whiteTint number
+---@field saturation number
+---@field fallbackPreset string
+---@field pointStyle table
 
 ---@class AtmosphereControllerInstance
 ---@field scene_ Scene
@@ -24,6 +69,8 @@ local MaterialLibrary = require("world.MaterialLibrary")
 ---@field sky_ ProceduralSky|nil
 ---@field sunNode_ Node|nil
 ---@field sunLight_ Light|nil
+---@field fillNode_ Node|nil
+---@field fillLight_ Light|nil
 ---@field streetLightsRoot_ Node
 ---@field streetLights_ StreetLightRecord[]
 ---@field streetLightsById_ table<string, StreetLightRecord>
@@ -36,6 +83,8 @@ local MaterialLibrary = require("world.MaterialLibrary")
 ---@field officeAlert_ boolean
 ---@field eraLedColor_ Color
 ---@field currentEraYear_ integer
+---@field currentChapterKey_ integer
+---@field chapterPreset_ ChapterAtmospherePreset
 ---@field eraGrade_ table
 ---@field elapsed_ number
 ---@field lightsDirty_ boolean
@@ -47,89 +96,355 @@ AtmosphereControllerInstance.__index = AtmosphereControllerInstance
 ---@class AtmosphereController
 local AtmosphereController = {}
 
--- 天空与太阳调色板（ProceduralSky 使用 sRGB 色值）
-local TOP_DAY = Color(0.24, 0.46, 0.86)
-local TOP_DUSK = Color(0.22, 0.27, 0.56)
-local TOP_NIGHT = Color(0.11, 0.16, 0.30)
-local TOP_RAIN = Color(0.16, 0.21, 0.32)
-
-local HOR_DAY = Color(0.68, 0.78, 0.92)
-local HOR_DUSK = Color(0.98, 0.54, 0.28)
-local HOR_NIGHT = Color(0.22, 0.28, 0.44)
-local HOR_RAIN = Color(0.24, 0.30, 0.40)
-
-local GND_DAY = Color(0.34, 0.32, 0.30)
-local GND_NIGHT = Color(0.16, 0.18, 0.25)
-
+-- 昼夜辅助基线调色板（当昼夜自然流动时与当前篇章氛围协同过渡）
+local TOP_DAY = Color(0.24, 0.48, 0.88)
+local HOR_DAY = Color(0.72, 0.82, 0.94)
+local GND_DAY = Color(0.36, 0.34, 0.30)
+local TOP_RAIN = Color(0.08, 0.14, 0.22)
+local HOR_RAIN = Color(0.14, 0.24, 0.32)
 local SUN_DAY = Color(1.0, 0.95, 0.86)
-local SUN_DUSK = Color(1.0, 0.58, 0.30)
-local MOON_COLOR = Color(0.58, 0.72, 1.0)
 
--- 四大年代光照色温微调档（温和叠乘/插值，绝不破坏昼夜与阵雨平滑过渡）
-local ERA_COLOR_GRADES = {
-    retro_gold = {
-        id = "retro_gold",
-        label = "怀旧胶片暖金",
-        sunTint = Color(1.00, 0.88, 0.64),
-        sunStrength = 0.22,
-        moonTint = Color(0.76, 0.78, 0.88),
-        moonStrength = 0.18,
-        skyTint = Color(0.94, 0.80, 0.56),
-        skyStrength = 0.14,
-        horTint = Color(1.00, 0.76, 0.48),
-        horStrength = 0.18,
+---@type table<integer, ChapterAtmospherePreset>
+local CHAPTER_ATMOSPHERES = {
+    -- 2015 毕业夏夜：深暮紫蓝夏空 × 温暖钨丝琥珀主光 × 烟火暖橙点光群
+    [2015] = {
+        key = 2015,
+        id = "era_2015_summer_night",
+        label = "2015 毕业夏夜 · 钨丝琥珀",
+        defaultHour = 19.6,
+        forceWet = false,
+        skyTop = Color(0.11, 0.11, 0.30),
+        skyHorizon = Color(0.56, 0.31, 0.37),
+        groundBottom = Color(0.14, 0.12, 0.16),
+        skyCurve = 0.24,
+        sunDiskSize = 0.0,
+        sunEnergy = 0.0,
+        keyDir = Vector3(-0.48, -0.44, 0.56),
+        keyColor = Color(1.00, 0.72, 0.40),
+        keyBrightness = 1.55,
+        fillDir = Vector3(0.62, -0.36, -0.58),
+        fillColor = Color(0.44, 0.48, 0.88),
+        fillBrightness = 0.64,
+        fogStart = 42.0,
+        fogEnd = 138.0,
+        fogDensity = 0.85,
+        heightFogEnable = false,
+        heightFogHeight = 2.0,
+        heightFogDensity = 0.0,
+        heightFogFalloff = 0.12,
+        envDiff = 0.95,
+        envSpec = 0.92,
+        bloomIntensity = 0.58,
+        bloomThreshold = 0.98,
+        exposure = 0.18,
+        vignette = 0.78,
+        whiteTemp = 7000.0,
+        whiteTint = 0.04,
+        saturation = 1.10,
+        fallbackPreset = "Dusk",
+        pointStyle = {
+            stall = Color(1.00, 0.62, 0.24),
+            meijie = Color(1.00, 0.54, 0.22),
+            cafe = Color(1.00, 0.78, 0.42),
+            office = Color(0.68, 0.86, 1.00),
+            led = Color(0.98, 0.42, 0.30),
+            gate = Color(1.00, 0.78, 0.48),
+            north = Color(0.76, 0.84, 1.00),
+            stallMult = 1.12,
+            otherMult = 1.00,
+            stallRangeBoost = 1.0,
+        },
     },
-    vibrant_orange = {
-        id = "vibrant_orange",
-        label = "鲜活夜市暖橙",
-        sunTint = Color(1.00, 0.86, 0.70),
-        sunStrength = 0.10,
-        moonTint = Color(0.62, 0.73, 0.96),
-        moonStrength = 0.08,
-        skyTint = Color(0.98, 0.74, 0.50),
-        skyStrength = 0.07,
-        horTint = Color(1.00, 0.66, 0.40),
-        horStrength = 0.12,
+
+    -- 2018 霓虹步行街：深靛紫夜空 × 强珊瑚品红主侧光 × 赛博冰青补光双色撞击！
+    [2018] = {
+        key = 2018,
+        id = "era_2018_neon_street",
+        label = "2018 霓虹商街 · 珊瑚粉×赛博青",
+        defaultHour = 20.8,
+        forceWet = false,
+        skyTop = Color(0.08, 0.05, 0.24),
+        skyHorizon = Color(0.42, 0.14, 0.44),
+        groundBottom = Color(0.11, 0.06, 0.17),
+        skyCurve = 0.22,
+        sunDiskSize = 0.0,
+        sunEnergy = 0.0,
+        keyDir = Vector3(-0.74, -0.38, 0.46),
+        keyColor = Color(1.00, 0.28, 0.58),
+        keyBrightness = 1.88,
+        fillDir = Vector3(0.76, -0.34, -0.46),
+        fillColor = Color(0.12, 0.88, 1.00),
+        fillBrightness = 1.28,
+        fogStart = 30.0,
+        fogEnd = 110.0,
+        fogDensity = 0.90,
+        heightFogEnable = true,
+        heightFogHeight = 2.2,
+        heightFogDensity = 0.26,
+        heightFogFalloff = 0.12,
+        envDiff = 0.92,
+        envSpec = 1.28,
+        bloomIntensity = 0.84,
+        bloomThreshold = 0.84,
+        exposure = 0.24,
+        vignette = 0.82,
+        whiteTemp = 6400.0,
+        whiteTint = 0.22,
+        saturation = 1.22,
+        fallbackPreset = "Night",
+        pointStyle = {
+            stall = Color(1.00, 0.24, 0.56),
+            meijie = Color(0.14, 0.90, 1.00),
+            cafe = Color(1.00, 0.42, 0.68),
+            office = Color(0.18, 0.88, 1.00),
+            led = Color(1.00, 0.22, 0.58),
+            gate = Color(0.22, 0.86, 1.00),
+            north = Color(0.88, 0.26, 0.82),
+            stallMult = 1.38,
+            otherMult = 1.34,
+            stallRangeBoost = 1.18,
+        },
     },
-    resilient_bluegrey = {
-        id = "resilient_bluegrey",
-        label = "清冷韧性蓝灰",
-        sunTint = Color(0.82, 0.89, 0.96),
-        sunStrength = 0.22,
-        moonTint = Color(0.52, 0.66, 0.84),
-        moonStrength = 0.22,
-        skyTint = Color(0.46, 0.58, 0.72),
-        skyStrength = 0.18,
-        horTint = Color(0.56, 0.66, 0.78),
-        horStrength = 0.20,
+
+    -- 2020 雨夜保供街角：清透深青冷雨远雾 × 广场保供帐篷与摊位高饱和暖橘孤光，前景口罩人物与菜箱清晰可辨！
+    [2020] = {
+        key = 2020,
+        id = "era_2020_rainy_corner",
+        label = "2020 雨夜保供 · 冷雨孤灯",
+        defaultHour = 21.2,
+        forceWet = true,
+        skyTop = Color(0.05, 0.11, 0.19),
+        skyHorizon = Color(0.11, 0.21, 0.31),
+        groundBottom = Color(0.06, 0.09, 0.14),
+        skyCurve = 0.22,
+        sunDiskSize = 0.0,
+        sunEnergy = 0.0,
+        keyDir = Vector3(0.38, -0.60, -0.54),
+        keyColor = Color(0.42, 0.66, 0.88),
+        keyBrightness = 1.12,
+        fillDir = Vector3(-0.54, -0.42, 0.58),
+        fillColor = Color(0.28, 0.48, 0.68),
+        fillBrightness = 0.54,
+        fogStart = 32.0,
+        fogEnd = 108.0,
+        fogDensity = 0.78,
+        heightFogEnable = true,
+        heightFogHeight = 2.0,
+        heightFogDensity = 0.10,
+        heightFogFalloff = 0.16,
+        envDiff = 0.86,
+        envSpec = 1.48,
+        bloomIntensity = 0.68,
+        bloomThreshold = 0.90,
+        exposure = 0.18,
+        vignette = 0.84,
+        whiteTemp = 5350.0,
+        whiteTint = -0.08,
+        saturation = 1.04,
+        fallbackPreset = "Night",
+        pointStyle = {
+            stall = Color(1.00, 0.48, 0.10),
+            meijie = Color(0.98, 0.52, 0.14),
+            cafe = Color(0.36, 0.54, 0.72),
+            office = Color(0.42, 0.62, 0.80),
+            led = Color(1.00, 0.52, 0.12),
+            gate = Color(1.00, 0.50, 0.10),
+            north = Color(0.32, 0.50, 0.70),
+            stallMult = 2.10,
+            otherMult = 0.50,
+            stallRangeBoost = 1.45,
+        },
     },
-    cyber_cyan = {
-        id = "cyber_cyan",
-        label = "赛博青蓝",
-        sunTint = Color(0.76, 0.94, 1.00),
-        sunStrength = 0.18,
-        moonTint = Color(0.38, 0.78, 1.00),
-        moonStrength = 0.24,
-        skyTint = Color(0.24, 0.66, 0.96),
-        skyStrength = 0.16,
-        horTint = Color(0.32, 0.76, 0.98),
-        horStrength = 0.18,
+
+    -- 2023 科技园玻璃幕墙算力中庭：凛冽冰青钛银锐影 × 极净写字楼冷白照明
+    [2023] = {
+        key = 2023,
+        id = "era_2023_tech_atrium",
+        label = "2023 算力中庭 · 冰青钛银",
+        defaultHour = 16.4,
+        forceWet = false,
+        skyTop = Color(0.08, 0.18, 0.34),
+        skyHorizon = Color(0.28, 0.54, 0.72),
+        groundBottom = Color(0.12, 0.17, 0.24),
+        skyCurve = 0.22,
+        sunDiskSize = 0.0,
+        sunEnergy = 0.0,
+        keyDir = Vector3(-0.62, -0.56, 0.44),
+        keyColor = Color(0.84, 0.95, 1.00),
+        keyBrightness = 2.18,
+        fillDir = Vector3(0.58, -0.34, -0.62),
+        fillColor = Color(0.26, 0.78, 1.00),
+        fillBrightness = 0.88,
+        fogStart = 44.0,
+        fogEnd = 142.0,
+        fogDensity = 0.74,
+        heightFogEnable = false,
+        heightFogHeight = 2.0,
+        heightFogDensity = 0.0,
+        heightFogFalloff = 0.12,
+        envDiff = 1.02,
+        envSpec = 1.34,
+        bloomIntensity = 0.54,
+        bloomThreshold = 1.00,
+        exposure = 0.22,
+        vignette = 0.60,
+        whiteTemp = 5450.0,
+        whiteTint = -0.06,
+        saturation = 1.04,
+        fallbackPreset = "Daytime",
+        pointStyle = {
+            stall = Color(0.70, 0.92, 1.00),
+            meijie = Color(0.56, 0.86, 1.00),
+            cafe = Color(0.86, 0.94, 1.00),
+            office = Color(0.32, 0.88, 1.00),
+            led = Color(0.22, 0.88, 1.00),
+            gate = Color(0.68, 0.90, 1.00),
+            north = Color(0.38, 0.84, 1.00),
+            stallMult = 1.10,
+            otherMult = 1.16,
+            stallRangeBoost = 1.08,
+        },
+    },
+
+    -- 2030 近未来智慧生态连廊：暮紫玫瑰金电影落日 × 柔和紫红空气薄雾 × 科技青点缀
+    [2030] = {
+        key = 2030,
+        id = "era_2030_future_dusk",
+        label = "2030 近未来黄昏 · 暮紫玫瑰金",
+        defaultHour = 18.1,
+        forceWet = false,
+        skyTop = Color(0.26, 0.16, 0.44),
+        skyHorizon = Color(0.92, 0.48, 0.56),
+        groundBottom = Color(0.22, 0.16, 0.26),
+        skyCurve = 0.26,
+        sunDiskSize = 2.6,
+        sunEnergy = 1.55,
+        keyDir = Vector3(-0.76, -0.26, 0.46),
+        keyColor = Color(1.00, 0.68, 0.54),
+        keyBrightness = 2.08,
+        fillDir = Vector3(0.66, -0.44, -0.52),
+        fillColor = Color(0.52, 0.70, 0.98),
+        fillBrightness = 0.92,
+        fogStart = 34.0,
+        fogEnd = 122.0,
+        fogDensity = 0.84,
+        heightFogEnable = true,
+        heightFogHeight = 2.6,
+        heightFogDensity = 0.24,
+        heightFogFalloff = 0.10,
+        envDiff = 1.04,
+        envSpec = 1.12,
+        bloomIntensity = 0.72,
+        bloomThreshold = 0.92,
+        exposure = 0.25,
+        vignette = 0.66,
+        whiteTemp = 7200.0,
+        whiteTint = 0.22,
+        saturation = 1.14,
+        fallbackPreset = "Dusk",
+        pointStyle = {
+            stall = Color(1.00, 0.76, 0.36),
+            meijie = Color(0.88, 0.54, 0.92),
+            cafe = Color(1.00, 0.72, 0.56),
+            office = Color(0.42, 0.88, 0.98),
+            led = Color(0.44, 0.88, 1.00),
+            gate = Color(0.92, 0.56, 0.76),
+            north = Color(0.46, 0.82, 0.98),
+            stallMult = 1.18,
+            otherMult = 1.06,
+            stallRangeBoost = 1.06,
+        },
+    },
+
+    -- 2035 破晓晨曦南门纪念公园：低仰角黄金朝阳逆光 × 香槟金晨雾 × 淡天蓝破晓天穹！
+    [2035] = {
+        key = 2035,
+        id = "era_2035_golden_dawn",
+        label = "2035 破晓晨曦 · 黄金日出",
+        defaultHour = 7.1,
+        forceWet = false,
+        skyTop = Color(0.30, 0.60, 0.94),
+        skyHorizon = Color(1.00, 0.84, 0.58),
+        groundBottom = Color(0.48, 0.40, 0.30),
+        skyCurve = 0.30,
+        sunDiskSize = 3.6,
+        sunEnergy = 2.2,
+        keyDir = Vector3(-0.82, -0.28, 0.42),
+        keyColor = Color(1.00, 0.86, 0.56),
+        keyBrightness = 2.95,
+        fillDir = Vector3(0.64, -0.52, -0.48),
+        fillColor = Color(0.74, 0.86, 1.00),
+        fillBrightness = 1.08,
+        fogStart = 36.0,
+        fogEnd = 134.0,
+        fogDensity = 0.78,
+        heightFogEnable = true,
+        heightFogHeight = 1.8,
+        heightFogDensity = 0.22,
+        heightFogFalloff = 0.12,
+        envDiff = 1.18,
+        envSpec = 1.05,
+        bloomIntensity = 0.66,
+        bloomThreshold = 0.96,
+        exposure = 0.34,
+        vignette = 0.42,
+        whiteTemp = 7600.0,
+        whiteTint = 0.06,
+        saturation = 1.12,
+        fallbackPreset = "Daytime",
+        pointStyle = {
+            stall = Color(1.00, 0.84, 0.48),
+            meijie = Color(1.00, 0.82, 0.52),
+            cafe = Color(1.00, 0.88, 0.62),
+            office = Color(0.96, 0.90, 0.76),
+            led = Color(1.00, 0.86, 0.52),
+            gate = Color(1.00, 0.84, 0.48),
+            north = Color(0.94, 0.88, 0.74),
+            stallMult = 0.42,
+            otherMult = 0.34,
+            stallRangeBoost = 1.0,
+        },
     },
 }
 
----@param year integer
----@return table
-local function resolveEraGrade(year)
+---@param year integer|nil
+---@return integer
+local function resolveChapterKey(year)
     local y = math.floor(tonumber(year) or 2015)
-    if y <= 2011 then
-        return ERA_COLOR_GRADES.retro_gold
-    elseif y <= 2019 then
-        return ERA_COLOR_GRADES.vibrant_orange
-    elseif y <= 2022 then
-        return ERA_COLOR_GRADES.resilient_bluegrey
-    else
-        return ERA_COLOR_GRADES.cyber_cyan
+    if y >= 2035 then
+        return 2035
+    elseif y >= 2027 then
+        return 2030
+    elseif y >= 2023 then
+        return 2023
+    elseif y >= 2020 then
+        return 2020
+    elseif y >= 2018 then
+        return 2018
     end
+    return 2015
+end
+
+---@param timeOfDay number|string|nil
+---@param fallbackHour number
+---@return number
+local function resolveTargetHour(timeOfDay, fallbackHour)
+    if type(timeOfDay) == "number" then
+        return timeOfDay % 24.0
+    end
+    if type(timeOfDay) == "string" then
+        local k = string.lower(timeOfDay)
+        if k == "dawn" or k == "morning" then
+            return 7.1
+        elseif k == "day" or k == "noon" or k == "afternoon" then
+            return 15.2
+        elseif k == "dusk" or k == "sunset" then
+            return 18.1
+        elseif k == "night" or k == "evening" then
+            return 20.8
+        end
+    end
+    return fallbackHour
 end
 
 ---@param e0 number
@@ -148,20 +463,20 @@ local function configureZoneDefaults(zone)
     end
     zone.boundingBox = BoundingBox(Vector3(-1000.0, -1000.0, -1000.0), Vector3(1000.0, 1000.0, 1000.0))
     zone.depthFogEnable = true
-    zone.depthFogStart = 48.0
-    zone.depthFogEnd = 148.0
+    zone.depthFogStart = 42.0
+    zone.depthFogEnd = 138.0
     zone.depthFogDensity = 0.85
     zone.autoExposureEnabled = false
     zone.vignetteEnabled = true
-    zone.vignetteIntensity = 0.85
+    zone.vignetteIntensity = 0.78
     pcall(function()
         zone.tonemapMode = TONEMAP_MODE_AGX
-        zone.tonemapExposure = 0.15
+        zone.tonemapExposure = 0.18
     end)
     pcall(function()
         zone.bloomMode = BLOOM_MODE_UE
-        zone.bloomUEIntensity = 0.50
-        zone.bloomUEThreshold = 1.05
+        zone.bloomUEIntensity = 0.58
+        zone.bloomUEThreshold = 0.98
     end)
 end
 
@@ -190,14 +505,19 @@ function AtmosphereController.Create(scene, layoutData)
     self.scene_ = scene
     self.useFallbackLightGroup_ = false
     self.currentFallbackPreset_ = ""
-    self.currentHour_ = 17.5
+    self.currentHour_ = 19.6
     self.currentWeather_ = "clear"
-    self.nightFactor_ = 0.6
+    self.nightFactor_ = 0.75
     self.stallBoost_ = 1.0
     self.officeAlert_ = false
-    self.eraLedColor_ = Color(0.96, 0.42, 0.34)
     self.currentEraYear_ = 2015
-    self.eraGrade_ = resolveEraGrade(2015)
+    self.currentChapterKey_ = 2015
+    self.chapterPreset_ = CHAPTER_ATMOSPHERES[2015]
+    self.eraLedColor_ = self.chapterPreset_.pointStyle.led
+    self.eraGrade_ = {
+        id = self.chapterPreset_.id,
+        label = self.chapterPreset_.label,
+    }
     self.elapsed_ = 0.0
     self.lightsDirty_ = true
     self.lightsInitialized_ = false
@@ -212,20 +532,32 @@ function AtmosphereController.Create(scene, layoutData)
         end)
     end
 
-    -- 1. 环境节点：先尝试 ProceduralSky + SkyLightCapture
+    -- 1. 环境节点：ProceduralSky + SkyLightCapture
     self.envNode_ = scene:CreateChild("Environment")
     local zone = self.envNode_:CreateComponent("Zone") --[[@as Zone]]
     self.zone_ = zone
     configureZoneDefaults(zone)
-    zone.envTextureDiffIntensity = 0.85
-    zone.envTextureSpecIntensity = 0.85
+    zone.envTextureDiffIntensity = 0.95
+    zone.envTextureSpecIntensity = 0.92
 
+    -- 主方向光（带 2 级 CSM 阴影）
     local sunNode = scene:CreateChild("SunLight")
-    sunNode.direction = Vector3(-0.5, -0.6, 0.45)
+    sunNode.direction = self.chapterPreset_.keyDir:Normalized()
     local sunLight = sunNode:CreateComponent("Light") --[[@as Light]]
     configureSunShadows(sunLight)
     self.sunNode_ = sunNode
     self.sunLight_ = sunLight
+
+    -- 电影级双色无影补光/轮廓光（零阴影开销，塑造 2018 粉青对撞 / 2030 紫金 / 2035 天蓝反光）
+    local fillNode = scene:CreateChild("EraFillLight")
+    fillNode.direction = self.chapterPreset_.fillDir:Normalized()
+    local fillLight = fillNode:CreateComponent("Light") --[[@as Light]]
+    fillLight.lightType = LIGHT_DIRECTIONAL
+    fillLight.castShadows = false
+    fillLight.color = self.chapterPreset_.fillColor
+    fillLight.brightness = self.chapterPreset_.fillBrightness
+    self.fillNode_ = fillNode
+    self.fillLight_ = fillLight
 
     ---@type SkyLightCapture|nil
     local capture = nil
@@ -236,7 +568,7 @@ function AtmosphereController.Create(scene, layoutData)
         capture = rawCap --[[@as SkyLightCapture]]
         capture.resolution = 64
         capture.timeSliced = true
-        capture.minCaptureInterval = 0.5
+        capture.minCaptureInterval = 0.35
         self.capture_ = capture
     end
 
@@ -246,8 +578,8 @@ function AtmosphereController.Create(scene, layoutData)
         local skyNode = scene:CreateChild("ProceduralSkyNode")
         local comp = skyNode:CreateComponent("ProceduralSky") --[[@as ProceduralSky]]
         comp.sunLight = sunLight
-        comp.skyCurve = 0.22
-        comp.sunDiskSize = 1.0
+        comp.skyCurve = 0.24
+        comp.sunDiskSize = 1.2
         return comp
     end)
     if okSky and rawSky ~= nil then
@@ -309,12 +641,14 @@ function AtmosphereController.Create(scene, layoutData)
             alertColor = alertCol,
             eraDriven = (def.era_color_driven == true),
             baseBrightness = brightness,
+            baseRange = range,
+            basePos = Vector3(pos.x, pos.y, pos.z),
         }
         table.insert(self.streetLights_, rec)
         self.streetLightsById_[lid] = rec
     end
 
-    self:SetTimeOfDay(self.currentHour_, true)
+    self:ApplyEraAtmosphere(2015, 17.5)
     return self
 end
 
@@ -341,58 +675,98 @@ function AtmosphereControllerInstance:_loadFallbackLightGroup(presetName)
     end
 end
 
---- 设置游戏内小时（0..24），驱动天空、太阳/月光、雾效与街区点光源
+--- 核心新入口：切换 6 大篇章电影级光影、天空、雾效、双方向光与后期调色
+---@param year integer|nil
+---@param timeOfDay? number|string
+function AtmosphereControllerInstance:ApplyEraAtmosphere(year, timeOfDay)
+    local y = math.floor(tonumber(year) or self.currentEraYear_ or 2015)
+    local chKey = resolveChapterKey(y)
+    local preset = CHAPTER_ATMOSPHERES[chKey] or CHAPTER_ATMOSPHERES[2015]
+
+    self.currentEraYear_ = y
+    self.currentChapterKey_ = chKey
+    self.chapterPreset_ = preset
+    self.eraLedColor_ = preset.pointStyle.led
+    self.eraGrade_ = {
+        id = preset.id,
+        label = preset.label,
+    }
+
+    local targetHour = resolveTargetHour(timeOfDay, preset.defaultHour)
+    self:_applyAtmosphereNow(targetHour, true, true)
+end
+
+--- 内部核心：按当前篇章电影预设 + 昼夜小时 + 天气实时计算全套光影/天空/雾效/后处理
 ---@param hour number
----@param forceLightRefresh? boolean
-function AtmosphereControllerInstance:SetTimeOfDay(hour, forceLightRefresh)
-    local h = (tonumber(hour) or 17.5) % 24.0
+---@param forceLightRefresh boolean
+---@param requestSkyRecapture boolean
+function AtmosphereControllerInstance:_applyAtmosphereNow(hour, forceLightRefresh, requestSkyRecapture)
+    local h = (tonumber(hour) or self.currentHour_ or 19.6) % 24.0
     local prevNight = self.nightFactor_
     self.currentHour_ = h
 
-    local isRain = (self.currentWeather_ == "rain")
-    local angle = (h - 6.0) / 12.0 * math.pi
-    local sunElev = math.sin(angle) -- -1..1
+    local p = self.chapterPreset_ or CHAPTER_ATMOSPHERES[2015]
+    local isRain = (self.currentWeather_ == "rain") or (p.forceWet == true)
+    local isMidDay = (h >= 9.5 and h <= 15.8)
 
-    local dayWeight = smoothstep(-0.08, 0.32, sunElev)
-    local duskWeight = math.exp(-((sunElev - 0.04) / 0.16) ^ 2)
+    local angle = (h - 6.0) / 12.0 * math.pi
+    local sunElev = math.sin(angle)
+    local dayWeight = smoothstep(-0.08, 0.34, sunElev)
     local nightFactor = 1.0 - smoothstep(-0.02, 0.25, sunElev)
-    if isRain then
+    if p.key == 2018 or p.key == 2020 then
+        nightFactor = math.max(nightFactor, 0.85)
+    elseif p.key == 2035 then
+        nightFactor = math.min(nightFactor, 0.28)
+    elseif isRain then
         nightFactor = math.max(nightFactor, 0.72)
     end
     self.nightFactor_ = nightFactor
 
-    -- 太阳/月亮方向光（叠合当前年代色温微调，不破坏昼夜平滑过渡）
-    local grade = self.eraGrade_ or ERA_COLOR_GRADES.vibrant_orange
-    local rainGradeAtten = isRain and 0.65 or 1.0
+    -- 1. 主方向光 & 电影无影补光/轮廓光（强保留每个篇章独一无二的色彩戏剧性！）
+    local dayLift = (p.key == 2015 and isMidDay and not isRain) and (dayWeight * 0.42) or 0.0
     if self.sunNode_ ~= nil and self.sunLight_ ~= nil then
-        if sunElev > -0.04 then
-            local dir = Vector3(-math.cos(angle), -math.max(0.18, sunElev), 0.42):Normalized()
-            self.sunNode_.direction = dir
-            local sunCol = SUN_DUSK:Lerp(SUN_DAY, smoothstep(0.0, 0.45, sunElev))
-            sunCol = sunCol:Lerp(grade.sunTint, grade.sunStrength * rainGradeAtten)
-            if isRain then
-                sunCol = sunCol:Lerp(Color(0.65, 0.72, 0.85), 0.55)
-            end
-            self.sunLight_.color = sunCol
-            local rainMult = isRain and 0.45 or 1.0
-            self.sunLight_.brightness = (0.75 + 2.45 * dayWeight) * rainMult
-        else
-            -- 夜间柔月光（托亮建筑与角色暗面，杜绝死黑墙面）
-            self.sunNode_.direction = Vector3(0.45, -0.68, -0.55):Normalized()
-            self.sunLight_.color = MOON_COLOR:Lerp(grade.moonTint, grade.moonStrength * rainGradeAtten)
-            self.sunLight_.brightness = isRain and 0.88 or 1.18
+        local keyDir = p.keyDir:Normalized()
+        if p.key == 2015 and sunElev > 0.28 and not isRain then
+            keyDir = Vector3(-math.cos(angle), -math.max(0.28, sunElev), 0.42):Normalized()
         end
+        self.sunNode_.direction = keyDir
+
+        local keyCol = p.keyColor
+        if dayLift > 0.01 then
+            keyCol = keyCol:Lerp(SUN_DAY, dayLift)
+        end
+        if isRain and p.key ~= 2020 then
+            keyCol = keyCol:Lerp(Color(0.54, 0.68, 0.84), 0.42)
+        end
+        self.sunLight_.color = keyCol
+
+        local rainMult = (isRain and p.key ~= 2020) and 0.68 or 1.0
+        local dayBrightBoost = 1.0 + dayLift * 0.75
+        self.sunLight_.brightness = p.keyBrightness * dayBrightBoost * rainMult
     end
 
-    -- 天空与雾色（确保雾色与地平线一致，无色差接缝；按年代色温做温和润色）
-    local topCol = TOP_NIGHT:Lerp(TOP_DAY, dayWeight):Lerp(TOP_DUSK, duskWeight * 0.55)
-    local horCol = HOR_NIGHT:Lerp(HOR_DAY, dayWeight):Lerp(HOR_DUSK, duskWeight * 0.82)
-    local gndCol = GND_NIGHT:Lerp(GND_DAY, dayWeight)
-    topCol = topCol:Lerp(grade.skyTint, grade.skyStrength * rainGradeAtten)
-    horCol = horCol:Lerp(grade.horTint, grade.horStrength * rainGradeAtten)
-    if isRain then
-        topCol = topCol:Lerp(TOP_RAIN, 0.65)
-        horCol = horCol:Lerp(HOR_RAIN, 0.65)
+    if self.fillNode_ ~= nil and self.fillLight_ ~= nil then
+        self.fillNode_.direction = p.fillDir:Normalized()
+        local fillCol = p.fillColor
+        if isRain and p.key ~= 2020 then
+            fillCol = fillCol:Lerp(Color(0.38, 0.52, 0.68), 0.35)
+        end
+        self.fillLight_.color = fillCol
+        self.fillLight_.brightness = p.fillBrightness
+    end
+
+    -- 2. 天空渐变与雾色（地平线色 == 雾色，彻底消除天际接缝）
+    local topCol = p.skyTop
+    local horCol = p.skyHorizon
+    local gndCol = p.groundBottom
+    if dayLift > 0.01 then
+        topCol = topCol:Lerp(TOP_DAY, dayLift * 0.65)
+        horCol = horCol:Lerp(HOR_DAY, dayLift * 0.55)
+        gndCol = gndCol:Lerp(GND_DAY, dayLift * 0.50)
+    end
+    if isRain and p.key ~= 2020 then
+        topCol = topCol:Lerp(TOP_RAIN, 0.55)
+        horCol = horCol:Lerp(HOR_RAIN, 0.55)
     end
 
     if self.sky_ ~= nil then
@@ -400,32 +774,60 @@ function AtmosphereControllerInstance:SetTimeOfDay(hour, forceLightRefresh)
         self.sky_.skyHorizonColor = horCol
         self.sky_.groundHorizonColor = horCol
         self.sky_.groundBottomColor = gndCol
+        self.sky_.skyCurve = p.skyCurve
+        self.sky_.sunDiskSize = p.sunDiskSize
+        self.sky_.sunEnergy = p.sunEnergy
     end
 
     if self.useFallbackLightGroup_ then
-        local targetPreset = "Daytime"
-        if h >= 19.2 or h < 5.5 then
-            targetPreset = "Night"
-        elseif h >= 16.5 or h < 7.2 then
-            targetPreset = "Dusk"
-        end
-        if isRain and targetPreset == "Daytime" then
-            targetPreset = "Dusk"
+        local targetPreset = p.fallbackPreset
+        if p.key == 2015 and isMidDay and not isRain then
+            targetPreset = "Daytime"
         end
         self:_loadFallbackLightGroup(targetPreset)
     end
 
+    -- 3. Zone 雾效、高度雾、UE Bloom、曝光、暗角与电影级色温调色
     if self.zone_ ~= nil then
-        self.zone_.fogColor = horCol
-        self.zone_.depthFogStart = isRain and 36.0 or 48.0
-        self.zone_.depthFogEnd = isRain and 115.0 or 148.0
-        -- 夜间适度抬高环境漫反射，保证写字楼、孵化楼与非光源区角色明快可读（含 LightGroup 回退路径）
-        self.zone_.envTextureDiffIntensity = math.max(self.zone_.envTextureDiffIntensity, 0.94 + 0.18 * dayWeight)
-        local targetSpec = isRain and (1.32 + 0.16 * dayWeight) or (0.90 + 0.18 * dayWeight)
-        self.zone_.envTextureSpecIntensity = isRain and targetSpec or math.max(0.90, targetSpec)
+        local z = self.zone_
+        z.fogColor = horCol
+        z.depthFogEnable = true
+        z.depthFogStart = (isRain and p.key ~= 2020) and math.min(p.fogStart, 28.0) or p.fogStart
+        z.depthFogEnd = (isRain and p.key ~= 2020) and math.min(p.fogEnd, 96.0) or p.fogEnd
+        z.depthFogDensity = p.fogDensity
+        z.envTextureDiffIntensity = p.envDiff
+        z.envTextureSpecIntensity = isRain and math.max(p.envSpec, 1.38) or p.envSpec
+        z.vignetteEnabled = true
+        z.vignetteIntensity = p.vignette
+
+        pcall(function()
+            z.heightFogEnable = p.heightFogEnable
+            z.heightFogHeight = p.heightFogHeight
+            z.heightFogDensity = p.heightFogDensity
+            z.heightFogFalloff = p.heightFogFalloff
+        end)
+        pcall(function()
+            z.bloomMode = BLOOM_MODE_UE
+            z.bloomUEIntensity = p.bloomIntensity
+            z.bloomUEThreshold = p.bloomThreshold
+        end)
+        pcall(function()
+            z.tonemapMode = TONEMAP_MODE_AGX
+            z.tonemapExposure = p.exposure
+            z.whiteTemp = p.whiteTemp
+            z.whiteTint = p.whiteTint
+            z.colorSaturation = Vector4(1.0, 1.0, 1.0, p.saturation)
+        end)
+    end
+
+    if requestSkyRecapture and self.capture_ ~= nil then
+        pcall(function()
+            self.capture_:RequestCapture()
+        end)
     end
 
     MaterialLibrary.SetRainWetness(isRain)
+
     local nightDelta = math.abs(self.nightFactor_ - prevNight)
     if forceLightRefresh or not self.lightsInitialized_ then
         self:_refreshStreetLights()
@@ -433,7 +835,6 @@ function AtmosphereControllerInstance:SetTimeOfDay(hour, forceLightRefresh)
         self.lightsDirty_ = false
         self.lightsRefreshedInUpdate_ = false
     elseif self.lightsRefreshedInUpdate_ and nightDelta <= 0.02 then
-        -- 同帧 Update 已刷新过 7 盏点光，标记脏位留待下帧 Update 统一刷新，消除每帧双刷
         self.lightsDirty_ = true
         self.lightsRefreshedInUpdate_ = false
     elseif nightDelta > 0.0005 or self.lightsDirty_ then
@@ -443,34 +844,69 @@ function AtmosphereControllerInstance:SetTimeOfDay(hour, forceLightRefresh)
     end
 end
 
---- 更新 7 盏无影街区点光强度与颜色
+--- 设置游戏内小时（0..24），保留当前篇章电影调性并平滑更新太阳/点光源
+---@param hour number
+---@param forceLightRefresh? boolean
+function AtmosphereControllerInstance:SetTimeOfDay(hour, forceLightRefresh)
+    self:_applyAtmosphereNow(hour, forceLightRefresh == true, false)
+end
+
+--- 更新 7 盏无影街区点光强度与颜色（按 6 大篇章差异化重染色）
 function AtmosphereControllerInstance:_refreshStreetLights()
-    -- 白天保留极低辅助暖光（0.18），黄昏/夜晚拉满至 1.0
-    local level = 0.18 + 0.82 * self.nightFactor_
+    local p = self.chapterPreset_ or CHAPTER_ATMOSPHERES[2015]
+    local ps = p.pointStyle
+    local level = (p.key == 2035) and 0.42 or (0.34 + 0.66 * self.nightFactor_)
     local flicker = 1.0 + math.sin(self.elapsed_ * 7.5) * 0.05 + math.sin(self.elapsed_ * 13.0) * 0.03
+    local neonPulse = 1.0 + math.sin(self.elapsed_ * 4.2) * 0.08
 
     for _, rec in ipairs(self.streetLights_) do
         local col = rec.baseColor
-        local mult = level
+        local mult = level * (ps.otherMult or 1.0)
+        local range = rec.baseRange
 
         if rec.id == "stall_main" or rec.id == "light_player_stall" then
-            mult = mult * self.stallBoost_ * flicker
+            col = ps.stall or rec.baseColor
+            mult = math.max(0.65, level) * self.stallBoost_ * (ps.stallMult or 1.0) * flicker
+            range = rec.baseRange * (ps.stallRangeBoost or 1.0)
         elseif rec.id == "meijie_warm" or rec.id == "light_meijie_stall" then
-            mult = mult * flicker
+            col = ps.meijie or rec.baseColor
+            mult = level * (p.key == 2020 and 0.72 or (ps.otherMult or 1.0)) * flicker
+        elseif rec.id == "light_aurora_cafe" then
+            col = ps.cafe or rec.baseColor
         elseif rec.id == "era_led" or rec.id == "light_crossroads_led" or rec.eraDriven then
-            col = self.eraLedColor_
+            col = ps.led or self.eraLedColor_
+            if p.key == 2018 then
+                mult = mult * neonPulse
+            elseif p.key == 2020 then
+                -- 2020 雨夜中央保供区同步点亮高饱和暖橘孤光！
+                mult = 1.65 * flicker
+                range = rec.baseRange * 1.32
+            end
+        elseif rec.id == "light_south_gate" then
+            col = ps.gate or rec.baseColor
+            if p.key == 2020 then
+                -- 2020 雨夜保供帐篷与广场中心点亮高饱和暖橘孤光，在深蓝冷雨中拉出强烈冷暖戏剧反差！
+                rec.node.position = Vector3(0.0, 3.8, -20.5)
+                mult = 2.65 * flicker
+                range = math.max(24.0, rec.baseRange * 1.65)
+            else
+                rec.node.position = rec.basePos
+            end
+        elseif rec.id == "light_nebula_north" then
+            col = ps.north or rec.baseColor
         elseif rec.id == "office_tech" or rec.id == "light_incubator_office" then
             if self.officeAlert_ then
                 local pulse = 0.55 + 0.45 * math.sin(self.elapsed_ * 6.0)
                 col = rec.alertColor or Color(1.0, 0.22, 0.20)
                 mult = 0.95 + 0.75 * pulse
             else
-                -- 孵化办公室开放顶棚室内全天候保持明快通透照明
-                mult = math.max(1.25, level * 1.48)
+                col = ps.office or rec.baseColor
+                mult = (p.key == 2020) and 0.58 or math.max(1.15, level * (ps.otherMult or 1.0) * 1.35)
             end
         end
 
         rec.light.color = col
+        rec.light.range = range
         rec.light.brightness = rec.baseBrightness * mult
     end
 end
@@ -483,41 +919,43 @@ function AtmosphereControllerInstance:SetWeather(weather)
         return
     end
     self.currentWeather_ = w
-    self:SetTimeOfDay(self.currentHour_, true)
+    self:_applyAtmosphereNow(self.currentHour_, true, true)
 end
 
---- 根据年代切换十字路口大屏溢光主色与全街区光照色温（2008-2011 暖金 / 2015-2019 暖橙 / 2020-2022 蓝灰 / 2023+ 赛博青蓝）
+--- 兼容旧接口：根据年份切换 6 大篇章电影光影与色温（保留当前小时或交由 ApplyEraAtmosphere 设定默认时段）
 ---@param year integer
 function AtmosphereControllerInstance:SetEraLightTint(year)
     local y = math.floor(tonumber(year) or 2015)
+    local chKey = resolveChapterKey(y)
+    local preset = CHAPTER_ATMOSPHERES[chKey] or CHAPTER_ATMOSPHERES[2015]
     self.currentEraYear_ = y
-    self.eraGrade_ = resolveEraGrade(y)
-    if y >= 2030 then
-        self.eraLedColor_ = Color(0.24, 0.76, 1.0)
-    elseif y >= 2023 then
-        self.eraLedColor_ = Color(0.32, 0.78, 1.0)
-    elseif y >= 2020 then
-        self.eraLedColor_ = Color(0.42, 0.66, 0.88)
-    elseif y >= 2018 then
-        self.eraLedColor_ = Color(1.0, 0.62, 0.24)
-    elseif y >= 2012 then
-        self.eraLedColor_ = Color(0.96, 0.40, 0.30)
-    else
-        self.eraLedColor_ = Color(1.00, 0.74, 0.32)
-    end
-    self:SetTimeOfDay(self.currentHour_, true)
+    self.currentChapterKey_ = chKey
+    self.chapterPreset_ = preset
+    self.eraLedColor_ = preset.pointStyle.led
+    self.eraGrade_ = {
+        id = preset.id,
+        label = preset.label,
+    }
+    self:_applyAtmosphereNow(self.currentHour_, true, true)
     self.lightsDirty_ = false
 end
 
 --- 获取当前生效的年代色温档信息
----@return { year: integer, id: string, label: string }
+---@return { year: integer, chapter: integer, id: string, label: string }
 function AtmosphereControllerInstance:GetEraColorGrade()
-    local g = self.eraGrade_ or ERA_COLOR_GRADES.vibrant_orange
+    local p = self.chapterPreset_ or CHAPTER_ATMOSPHERES[2015]
     return {
         year = self.currentEraYear_ or 2015,
-        id = g.id,
-        label = g.label,
+        chapter = self.currentChapterKey_ or 2015,
+        id = p.id,
+        label = p.label,
     }
+end
+
+--- 获取当前激活的 6 大篇章键（2015 / 2018 / 2020 / 2023 / 2030 / 2035）
+---@return integer
+function AtmosphereControllerInstance:GetActiveChapterKey()
+    return self.currentChapterKey_ or 2015
 end
 
 --- 摊位升级（Lv2 霓虹灯牌）增强主角摊位暖光焦点
@@ -529,7 +967,7 @@ function AtmosphereControllerInstance:SetStallBoost(level)
     elseif lv >= 1 then
         self.stallBoost_ = 1.08
     else
-        self.stallBoost_ = 0.75
+        self.stallBoost_ = 0.78
     end
     self:_refreshStreetLights()
     self.lightsDirty_ = false
@@ -548,7 +986,7 @@ end
 function AtmosphereControllerInstance:Update(dt)
     self.elapsed_ = self.elapsed_ + dt
     self.lightsRefreshedInUpdate_ = false
-    if self.lightsDirty_ or self.nightFactor_ > 0.25 or self.officeAlert_ then
+    if self.lightsDirty_ or self.nightFactor_ > 0.25 or self.officeAlert_ or self.currentChapterKey_ == 2018 then
         self:_refreshStreetLights()
         self.lightsDirty_ = false
         self.lightsRefreshedInUpdate_ = true

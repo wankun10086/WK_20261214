@@ -263,8 +263,9 @@ function TimeCycleManager.FinishDay(state, opts)
         end
     end
 
-    -- 3. 创业办公室日结净流（唯一入账口，按当日真实经过时长比例折算；公司余额归零触发破产查封与夜市重来）
+    -- 3. 创业办公室日结净流（唯一入账口，按当日真实经过时长比例折算；含夜市高口碑 >=70 反哺公司种子用户回款；公司余额归零触发破产查封与夜市重来）
     local officeNet = 0.0
+    local stallReputationDividend = 0.0
     local bankruptTriggered = false
     local bankruptDetail = nil
     if b.office_rented and su.active and not su.bankrupt_sealed then
@@ -287,11 +288,14 @@ function TimeCycleManager.FinishDay(state, opts)
         if type(StartupService.GetOfficeIncomeMult) == "function" then
             passiveRev = passiveRev * StartupService.GetOfficeIncomeMult(state)
         end
+        if type(StartupService.CalcStallReputationDividend) == "function" then
+            stallReputationDividend = StartupService.CalcStallReputationDividend(state, dayRatio)
+        end
         local dailyBurn = GameState.SafeNum(su.daily_burn, 300.0)
         if type(LifeDimensionService.HasTrait) == "function" and LifeDimensionService.HasTrait(state, "frugal_master") then
             dailyBurn = dailyBurn * 0.88
         end
-        officeNet = math.floor((passiveRev - dailyBurn) * dayRatio + 0.5)
+        officeNet = math.floor((passiveRev - dailyBurn) * dayRatio + stallReputationDividend + 0.5)
         local nextCompanyCash = GameState.SafeNum(su.company_cash, 0.0) + officeNet
         if nextCompanyCash <= 0.0 and officeNet < 0.0 then
             su.company_cash = 0.0
@@ -430,6 +434,9 @@ function TimeCycleManager.FinishDay(state, opts)
         table.insert(summaryLines, string.format("取出大学定期存款（首夜盈利全额保留）：%s", GameState.FormatMoney(graduationUnseal, { with_sign = true })))
     end
     if b.office_rented then
+        if stallReputationDividend > 0.5 then
+            table.insert(summaryLines, string.format("夜市高口碑反哺公司种子用户回款：%s", GameState.FormatMoney(stallReputationDividend, { with_sign = true })))
+        end
         table.insert(summaryLines, string.format("孵化楼101公司账户净流（独立核算）：%s", GameState.FormatMoney(companyCashDelta, { with_sign = true })))
         if bankruptTriggered then
             table.insert(summaryLines, "【突发】公司现金归零触发查封！已激活【降维打击】回夜市翻身")
@@ -489,6 +496,7 @@ function TimeCycleManager.FinishDay(state, opts)
         era_mult = eraMult,
         era_bonus = eraBonus,
         helper_bonus = helperBonus,
+        stall_reputation_dividend = stallReputationDividend,
         office_net = officeNet,
         office_rented = (b.office_rented == true),
         personal_cash_delta = personalCashDelta,

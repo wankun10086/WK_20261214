@@ -19,6 +19,10 @@ local PropFactory = require("world.PropFactory")
 ---@field colliderRoot_ Node
 ---@field upgradesRoot_ Node
 ---@field eraRoot_ Node
+---@field chapterStagesRoot_ Node
+---@field chapterStages_ table<integer, Node>
+---@field southGateArchNode_ Node|nil
+---@field currentChapterBucket_ integer
 ---@field barriersRoot_ Node
 ---@field districtLightsRoot_ Node
 ---@field archBanner2015_ Node|nil
@@ -153,6 +157,28 @@ local function addGroundSlab(parent, name, cx, cz, w, d, yTop, matName, uvMeters
     sm.castShadows = false
 end
 
+--- 创建一块可切换篇章的地面材质覆盖层（打 NoStaticMerge，置于基础地面之上 2.6cm 零 Z-Fighting、零碰撞）
+---@param parent Node
+---@param name string
+---@param cx number
+---@param cz number
+---@param w number
+---@param d number
+---@param yTop number
+---@param matName string
+---@param uvMeters? number
+local function addChapterGroundSlab(parent, name, cx, cz, w, d, yTop, matName, uvMeters)
+    local h = 0.016
+    local node = parent:CreateChild(name)
+    node:AddTag(GameConfig.NO_STATIC_MERGE_TAG)
+    node.position = Vector3(cx, yTop - h * 0.5, cz)
+    local geo = BoxGeometry(w, h, d):ScaleUVToMeters(uvMeters or 2.4)
+    local sm = node:CreateComponent("StaticModel") --[[@as StaticModel]]
+    sm.model = geo:ToModel()
+    sm.material = PropFactory.ResolveChapterMaterial(matName) or MaterialLibrary.Get(matName)
+    sm.castShadows = false
+end
+
 --- 添加静态物理碰撞盒（layer 区分：大外墙用 CollisionLayerStatic，矮墙/摊车/设施用 CollisionLayerPlatform）
 ---@param colliderRoot Node
 ---@param name string
@@ -228,6 +254,11 @@ function StreetBuilder.Build(scene, layoutData)
     self.upgradesRoot_:AddTag(GameConfig.NO_STATIC_MERGE_TAG)
     self.eraRoot_ = scene:CreateChild("EraProps")
     self.eraRoot_:AddTag(GameConfig.NO_STATIC_MERGE_TAG)
+    self.chapterStagesRoot_ = scene:CreateChild("ChapterStages")
+    self.chapterStagesRoot_:AddTag(GameConfig.NO_STATIC_MERGE_TAG)
+    self.chapterStages_ = {}
+    self.southGateArchNode_ = nil
+    self.currentChapterBucket_ = 2015
     self.barriersRoot_ = scene:CreateChild("OuterDistrictBarriers")
     self.barriersRoot_:AddTag(GameConfig.NO_STATIC_MERGE_TAG)
     self.districtLightsRoot_ = scene:CreateChild("OuterDistrictLights")
@@ -349,9 +380,10 @@ function StreetBuilder.Build(scene, layoutData)
     -- 2. 五大分区地标建筑与道具
     -- ========================================================================
 
-    -- A 区：大学南门拱门、行李箱、公告栏、纪念碑、行道树
+    -- A 区：大学南门红砖拱门（移出 StaticWorld 归入 ChapterStagesRoot，支持 2018/2020/2023/2030 整门替换、2015/2035 回归！）
     local archPos = self.anchors_.south_gate_arch
-    local archNode, b2015, b2018, bannersByEra = PropFactory.CreateSouthGateArch(self.staticRoot_, archPos)
+    local archNode, b2015, b2018, bannersByEra = PropFactory.CreateSouthGateArch(self.chapterStagesRoot_, archPos)
+    self.southGateArchNode_ = archNode
     self.archBanner2015_ = b2015
     self.archBanner2018_ = b2018
     self.archBanners_ = bannersByEra or { [2015] = b2015, [2018] = b2018 }
@@ -360,9 +392,6 @@ function StreetBuilder.Build(scene, layoutData)
     addBoxCollider(self.colliderRoot_, "ArchRight", Vector3(archPos.x + 4.2, 3.0, archPos.z), Vector3(1.8, 6.0, 1.9), true)
     -- 拱门顶梁与双面横幅静态碰撞盒（净高 4.50m 畅通走人，同时确保回走至拱门下时相机平滑前推防红横幅切头）
     addBoxCollider(self.colliderRoot_, "ArchBeam", Vector3(archPos.x, 5.38, archPos.z), Vector3(11.1, 1.76, 1.85), true)
-
-    PropFactory.CreateLuggageCluster(self.staticRoot_, Vector3(-3.5, 0.0, -22.5), 18.0)
-    PropFactory.CreateLuggageCluster(self.staticRoot_, Vector3(3.5, 0.0, -22.5), -24.0)
 
     local jobBoard = PropFactory.CreateJobBoard(self.staticRoot_, self.anchors_.job_board)
     tagInteractable(jobBoard, "landmark:job_board", "landmark")
@@ -374,13 +403,6 @@ function StreetBuilder.Build(scene, layoutData)
     self.regretPlaqueNodes_ = regretPlaques or {}
     tagInteractable(monumentNode, "LM_A5_monument", "monument")
     addBoxCollider(self.colliderRoot_, "Monument", monumentPos + Vector3(0.0, 1.5, 0.0), Vector3(2.4, 3.0, 2.4), false)
-
-    -- 广场东西侧校园红砖围栏与行道树
-    for _, tx in ipairs({ -22.0, -14.0, 14.0, 22.0 }) do
-        PropFactory.CreateStreetTree(self.staticRoot_, Vector3(tx, 0.0, -24.5), 1.05)
-    end
-    PropFactory.CreateStreetTree(self.staticRoot_, Vector3(-25.0, 0.0, -14.0), 0.95)
-    PropFactory.CreateStreetTree(self.staticRoot_, Vector3(25.0, 0.0, -14.0), 0.95)
 
     -- B 区：老陈岗亭、补给点、梅姐炒粉摊、网红墙、老周茶座
     local laochenPos = self.anchors_.laochen_booth
@@ -458,27 +480,8 @@ function StreetBuilder.Build(scene, layoutData)
     tagInteractable(ledNode, "landmark:era_led_screen", "landmark")
     addBoxCollider(self.colliderRoot_, "EraLedBase", self.anchors_.era_led_screen + Vector3(0.0, 1.5, 0.0), Vector3(1.6, 3.0, 1.6), false)
 
-    -- 沿街路灯杆（与 7 盏点光相映衬）
-    PropFactory.CreateStreetLamp(self.staticRoot_, Vector3(-12.5, 0.0, 1.5), -90.0)
-    PropFactory.CreateStreetLamp(self.staticRoot_, Vector3(-12.5, 0.0, 9.5), -90.0)
-    PropFactory.CreateStreetLamp(self.staticRoot_, Vector3(10.5, 0.0, -5.5), 90.0)
-    PropFactory.CreateStreetLamp(self.staticRoot_, Vector3(10.5, 0.0, 8.0), 90.0)
-    PropFactory.CreateStreetLamp(self.staticRoot_, Vector3(-7.5, 0.0, -16.0), 90.0)
-    PropFactory.CreateStreetLamp(self.staticRoot_, Vector3(7.5, 0.0, -16.0), -90.0)
-
-    -- 外围防穿帮城市剪影楼（全部退至 ±48m 有界外扩三区之外，无碰撞，远雾融合）
-    PropFactory.CreateBackdropBuilding(self.staticRoot_, Vector3(-54.5, 0.0, -10.0), Vector3(7.5, 12.0, 13.0), "w1", true)
-    PropFactory.CreateBackdropBuilding(self.staticRoot_, Vector3(-54.5, 0.0, 8.0), Vector3(7.5, 14.5, 13.0), "w2", true)
-    PropFactory.CreateBackdropBuilding(self.staticRoot_, Vector3(-38.0, 0.0, 23.0), Vector3(10.0, 13.0, 10.0), "w3", true)
-    PropFactory.CreateBackdropBuilding(self.staticRoot_, Vector3(-38.0, 0.0, -23.0), Vector3(10.0, 11.5, 10.0), "w4", true)
-    PropFactory.CreateBackdropBuilding(self.staticRoot_, Vector3(54.5, 0.0, -10.0), Vector3(7.5, 13.5, 13.0), "e1", false)
-    PropFactory.CreateBackdropBuilding(self.staticRoot_, Vector3(54.5, 0.0, 8.0), Vector3(7.5, 16.0, 13.0), "e2", false)
-    PropFactory.CreateBackdropBuilding(self.staticRoot_, Vector3(38.0, 0.0, 24.0), Vector3(10.0, 14.0, 10.0), "e3", false)
-    PropFactory.CreateBackdropBuilding(self.staticRoot_, Vector3(38.0, 0.0, -23.0), Vector3(10.0, 12.5, 10.0), "e4", true)
-    PropFactory.CreateBackdropBuilding(self.staticRoot_, Vector3(-26.5, 0.0, 38.5), Vector3(11.0, 15.0, 10.0), "n1", false)
-    PropFactory.CreateBackdropBuilding(self.staticRoot_, Vector3(26.5, 0.0, 38.5), Vector3(11.0, 17.5, 10.0), "n2", false)
-    PropFactory.CreateBackdropBuilding(self.staticRoot_, Vector3(-14.0, 0.0, 54.5), Vector3(12.0, 20.0, 7.5), "n_far1", false)
-    PropFactory.CreateBackdropBuilding(self.staticRoot_, Vector3(14.0, 0.0, 54.5), Vector3(12.0, 22.0, 7.5), "n_far2", false)
+    -- 注：行道树、沿街路灯、毕业行李箱、外围天际线与南门地标已迁入 _buildChapterStages()
+    -- 使 2015 / 2018 / 2020 / 2023 / 2030 / 2035 六大篇章拥有彻底差异化的 3D 场景与天际线！
 
     -- ========================================================================
     -- 2.5 有界外扩 3 大差异化街区 + 街口 3D 施工围挡 + 中心快捷通勤站牌
@@ -614,9 +617,10 @@ function StreetBuilder.Build(scene, layoutData)
     end
 
     -- ========================================================================
-    -- 4. EraProps：2015 / 2018 年代演变换装分组（SetDeepEnabled 一帧切换）
+    -- 4. EraProps + ChapterStages：6 大篇章独立 3D 场景舞台与年代演变换装分组
     -- ========================================================================
     self:_buildEraProps()
+    self:_buildChapterStages()
 
     -- ========================================================================
     -- 5. StaticModelMerger 合批 StaticWorld（移动端 cellSize=16 控 Draw Call）
@@ -1251,6 +1255,358 @@ function StreetBuilderInstance:_buildEraVisualAtmosphereGroups()
     self.eraVisualGroups_.ai_2023 = vAi
 end
 
+--- 构建 6 大篇章完全独立的 3D 舞台组（2015 / 2018 / 2020 / 2023 / 2030 / 2035）
+--- 所有节点均打 NoStaticMerge 且零新增阻塞碰撞体，通过 SwitchChapterEnvironment(year) 一帧热切换！
+function StreetBuilderInstance:_buildChapterStages()
+    local archPos = self.anchors_.south_gate_arch or Vector3(0.0, 0.0, -27.0)
+    local monumentPos = self.anchors_.monument or Vector3(-9.5, 0.0, -12.5)
+
+    -- 16 处环绕天际线槽位（原 12 处外圈 + 4 处南门背后远景，无论朝哪个方向看都彻底换天际线！）
+    local skylineSpecs = {
+        { key = "w1", pos = Vector3(-54.5, 0.0, -10.0), size = Vector3(7.5, 12.0, 13.0), warm = true },
+        { key = "w2", pos = Vector3(-54.5, 0.0, 8.0), size = Vector3(7.5, 14.5, 13.0), warm = true },
+        { key = "w3", pos = Vector3(-38.0, 0.0, 23.0), size = Vector3(10.0, 13.0, 10.0), warm = true },
+        { key = "w4", pos = Vector3(-38.0, 0.0, -23.0), size = Vector3(10.0, 11.5, 10.0), warm = true },
+        { key = "e1", pos = Vector3(54.5, 0.0, -10.0), size = Vector3(7.5, 13.5, 13.0), warm = false },
+        { key = "e2", pos = Vector3(54.5, 0.0, 8.0), size = Vector3(7.5, 16.0, 13.0), warm = false },
+        { key = "e3", pos = Vector3(38.0, 0.0, 24.0), size = Vector3(10.0, 14.0, 10.0), warm = false },
+        { key = "e4", pos = Vector3(38.0, 0.0, -23.0), size = Vector3(10.0, 12.5, 10.0), warm = true },
+        { key = "n1", pos = Vector3(-26.5, 0.0, 38.5), size = Vector3(11.0, 15.0, 10.0), warm = false },
+        { key = "n2", pos = Vector3(26.5, 0.0, 38.5), size = Vector3(11.0, 17.5, 10.0), warm = false },
+        { key = "n_far1", pos = Vector3(-14.0, 0.0, 54.5), size = Vector3(12.0, 20.0, 7.5), warm = false },
+        { key = "n_far2", pos = Vector3(14.0, 0.0, 54.5), size = Vector3(12.0, 22.0, 7.5), warm = false },
+        -- 南门背后 4 栋远景地标楼（位于 z=-38.5..-39.5 墙外，南向展示机位核心视觉背景！）
+        { key = "s1", pos = Vector3(-22.0, 0.0, -38.5), size = Vector3(10.5, 13.5, 8.5), warm = true },
+        { key = "s2", pos = Vector3(-9.5, 0.0, -39.5), size = Vector3(9.5, 15.0, 8.0), warm = true },
+        { key = "s3", pos = Vector3(9.5, 0.0, -39.5), size = Vector3(9.5, 14.5, 8.0), warm = true },
+        { key = "s4", pos = Vector3(22.0, 0.0, -38.5), size = Vector3(10.5, 13.0, 8.5), warm = true },
+    }
+
+    local lampSpots = {
+        { pos = Vector3(-12.5, 0.0, 1.5), yaw = -90.0 },
+        { pos = Vector3(-12.5, 0.0, 9.5), yaw = -90.0 },
+        { pos = Vector3(10.5, 0.0, -5.5), yaw = 90.0 },
+        { pos = Vector3(10.5, 0.0, 8.0), yaw = 90.0 },
+        { pos = Vector3(-7.5, 0.0, -16.0), yaw = 90.0 },
+        { pos = Vector3(7.5, 0.0, -16.0), yaw = -90.0 },
+    }
+
+    -- ========================================================================
+    -- 篇章 1：2015《大学城南门烟火夜市》
+    -- 保留经典红砖南门、毕业行李箱、绿荫梧桐、暖黄路灯与高空烟火串灯
+    -- ========================================================================
+    local s2015 = self.chapterStagesRoot_:CreateChild("ChapterStage_2015_CampusNightMarket")
+    s2015:AddTag(GameConfig.NO_STATIC_MERGE_TAG)
+    PropFactory.CreateLuggageCluster(s2015, Vector3(-3.5, 0.0, -22.5), 18.0)
+    PropFactory.CreateLuggageCluster(s2015, Vector3(3.5, 0.0, -22.5), -24.0)
+    for _, tx in ipairs({ -22.0, -14.0, 14.0, 22.0 }) do
+        PropFactory.CreateStreetTree(s2015, Vector3(tx, 0.0, -24.5), 1.05)
+    end
+    PropFactory.CreateStreetTree(s2015, Vector3(-25.0, 0.0, -14.0), 0.95)
+    PropFactory.CreateStreetTree(s2015, Vector3(25.0, 0.0, -14.0), 0.95)
+    for _, lp in ipairs(lampSpots) do
+        PropFactory.CreateStreetLamp(s2015, lp.pos, lp.yaw)
+    end
+    PropFactory.CreateNightMarketStringLights(s2015)
+    for idx, sk in ipairs(skylineSpecs) do
+        if idx >= 13 then
+            PropFactory.CreateCampusDormBackdrop(s2015, sk.pos, sk.size, sk.key)
+        else
+            PropFactory.CreateBackdropBuilding(s2015, sk.pos, sk.size, sk.key, sk.warm)
+        end
+    end
+    self.chapterStages_[2015] = s2015
+
+    -- ========================================================================
+    -- 篇章 2：2018《繁华霓虹网红商业步行街》
+    -- 隐藏红砖南门！切换双柱潮流霓虹大门、暗色商业地砖+流光灯带、广告灯柱与玻璃快闪旗舰店
+    -- ========================================================================
+    local s2018 = self.chapterStagesRoot_:CreateChild("ChapterStage_2018_NeonCommercial")
+    s2018:AddTag(GameConfig.NO_STATIC_MERGE_TAG)
+    addChapterGroundSlab(s2018, "Ch2018_GroundAll", 0.0, 0.0, 59.6, 59.6, 0.026, "ch_2018_ground", 2.6)
+    addChapterGroundSlab(s2018, "Ch2018_PlazaMain", 0.0, -19.5, 24.0, 19.0, 0.029, "ch_2018_plaza_tile", 2.0)
+    addChapterGroundSlab(s2018, "Ch2018_NightLane", -19.5, 3.0, 18.8, 25.8, 0.029, "ch_2018_plaza_tile", 2.0)
+    addChapterGroundSlab(s2018, "Ch2018_StartupLane", 19.5, 3.0, 18.8, 25.8, 0.029, "ch_2018_plaza_tile", 2.0)
+    local neonGate = PropFactory.CreateNeonCommercialGate(s2018, archPos)
+    tagInteractable(neonGate, "landmark:south_gate", "landmark")
+    PropFactory.CreateNeonStreetArchAndStrips(s2018)
+    -- 8 根潮流霓虹广告灯柱替代旧路灯与校园树
+    local neonPylonSpecs = {
+        { pos = Vector3(-7.5, 0.0, -16.0), yaw = 90.0, accent = "pink" },
+        { pos = Vector3(7.5, 0.0, -16.0), yaw = -90.0, accent = "cyan" },
+        { pos = Vector3(-12.8, 0.0, -23.8), yaw = 40.0, accent = "gold" },
+        { pos = Vector3(12.8, 0.0, -23.8), yaw = -40.0, accent = "pink" },
+        { pos = Vector3(-12.5, 0.0, 1.5), yaw = -90.0, accent = "cyan" },
+        { pos = Vector3(-12.5, 0.0, 9.5), yaw = -90.0, accent = "pink" },
+        { pos = Vector3(10.5, 0.0, -5.5), yaw = 90.0, accent = "gold" },
+        { pos = Vector3(10.5, 0.0, 8.0), yaw = 90.0, accent = "cyan" },
+    }
+    for _, np in ipairs(neonPylonSpecs) do
+        PropFactory.CreateNeonAdPylon(s2018, np.pos, np.yaw, np.accent)
+    end
+    -- 4 座玻璃幕墙潮流快闪旗舰店（位于非通道广场外沿，零阻塞）
+    PropFactory.CreatePopupFlagshipFacade(s2018, Vector3(-20.5, 0.0, -24.5), 18.0)
+    PropFactory.CreatePopupFlagshipFacade(s2018, Vector3(20.5, 0.0, -24.5), -18.0)
+    PropFactory.CreatePopupFlagshipFacade(s2018, Vector3(24.5, 0.0, -14.2), -90.0)
+    PropFactory.CreatePopupFlagshipFacade(s2018, Vector3(-24.8, 0.0, -14.2), 90.0)
+    -- 广场入口两侧网红直播环形补光灯架 + 2018 篇章专属网红直播爆单台（零碰撞）
+    PropFactory.CreateRingLightTripod(s2018, Vector3(-6.4, 0.0, -22.2), 145.0)
+    PropFactory.CreateRingLightTripod(s2018, Vector3(6.4, 0.0, -22.2), -145.0)
+    local st2018Pos = self.anchors_.era_station_2018 or Vector3(-6.4, 0.0, -20.5)
+    local st2018 = PropFactory.CreateEraStation2018LiveDesk(s2018, st2018Pos, 25.0)
+    tagInteractable(st2018, "era_station_2018", "era_station")
+    for idx, sk in ipairs(skylineSpecs) do
+        local tallSize = Vector3(sk.size.x, sk.size.y * 1.18, sk.size.z)
+        PropFactory.CreateNeonCommercialTower(s2018, sk.pos, tallSize, sk.key, idx)
+    end
+    s2018:SetDeepEnabled(false)
+    self.chapterStages_[2018] = s2018
+
+    -- ========================================================================
+    -- 篇章 3：2020《细雨老小区保供街角》
+    -- 隐藏红砖门与商业街！湿润反光深色沥青、灰白斑驳老楼（零星暖窗）、蓝顶保供帐篷与蔬菜箱堆
+    -- ========================================================================
+    local s2020 = self.chapterStagesRoot_:CreateChild("ChapterStage_2020_RainySupply")
+    s2020:AddTag(GameConfig.NO_STATIC_MERGE_TAG)
+    addChapterGroundSlab(s2020, "Ch2020_WetAsphaltAll", 0.0, 0.0, 59.6, 59.6, 0.026, "ch_2020_wet_asphalt", 2.8)
+    addChapterGroundSlab(s2020, "Ch2020_WetWalkB", -19.5, 3.0, 18.6, 25.6, 0.029, "ch_2020_wet_sidewalk", 2.2)
+    addChapterGroundSlab(s2020, "Ch2020_WetWalkC", 19.5, 3.0, 18.6, 25.6, 0.029, "ch_2020_wet_sidewalk", 2.2)
+    local cpGate = PropFactory.CreateCheckpointGate(s2020, archPos)
+    tagInteractable(cpGate, "landmark:south_gate", "landmark")
+    -- 5 顶醒目蓝色/暖橙应急保供帐篷（内挂孤独暖光灯泡，避开 EraVisual 既有位置零重叠）
+    PropFactory.CreateEmergencySupplyTent(s2020, Vector3(-16.2, 0.0, -23.4), 12.0, false)
+    PropFactory.CreateEmergencySupplyTent(s2020, Vector3(16.2, 0.0, -23.4), -12.0, false)
+    PropFactory.CreateEmergencySupplyTent(s2020, Vector3(8.8, 0.0, -13.6), -35.0, true)
+    PropFactory.CreateEmergencySupplyTent(s2020, Vector3(-23.5, 0.0, -9.8), 85.0, false)
+    PropFactory.CreateEmergencySupplyTent(s2020, Vector3(-8.5, 0.0, 10.2), 145.0, false)
+    -- 6 堆整齐码放的红绿社区蔬菜周转箱
+    PropFactory.CreateVeggieCrateStack(s2020, Vector3(-12.6, 0.0, -23.6), 15.0)
+    PropFactory.CreateVeggieCrateStack(s2020, Vector3(12.6, 0.0, -23.6), -15.0)
+    PropFactory.CreateVeggieCrateStack(s2020, Vector3(-6.8, 0.0, -24.0), 8.0)
+    PropFactory.CreateVeggieCrateStack(s2020, Vector3(6.8, 0.0, -24.0), -8.0)
+    PropFactory.CreateVeggieCrateStack(s2020, Vector3(-22.2, 0.0, -5.2), 90.0)
+    PropFactory.CreateVeggieCrateStack(s2020, Vector3(8.8, 0.0, -10.8), -90.0)
+    -- 4 组黄黑社区隔离护栏与防疫公告 stand + 2020 篇章专属蓝棚社区保供打包台（零碰撞）
+    PropFactory.CreateQuarantineBarrierSet(s2020, Vector3(-10.2, 0.0, -23.5), 10.0)
+    PropFactory.CreateQuarantineBarrierSet(s2020, Vector3(10.2, 0.0, -23.5), -10.0)
+    PropFactory.CreateQuarantineBarrierSet(s2020, Vector3(-8.4, 0.0, -8.6), 35.0)
+    PropFactory.CreateQuarantineBarrierSet(s2020, Vector3(8.4, 0.0, -8.6), -35.0)
+    local st2020Pos = self.anchors_.era_station_2020 or Vector3(7.2, 0.0, -13.6)
+    local st2020 = PropFactory.CreateEraStation2020SupplyBench(s2020, st2020Pos, -35.0)
+    tagInteractable(st2020, "era_station_2020", "era_station")
+    -- 老小区路灯
+    for _, lp in ipairs(lampSpots) do
+        PropFactory.CreateStreetLamp(s2020, lp.pos, lp.yaw)
+    end
+    -- 近景老小区侧翼灰白居民楼 + 16 栋外圈零星暖窗老居民楼
+    PropFactory.CreateOldResidentialFacade(s2020, Vector3(-24.8, 0.0, -22.5), Vector3(6.5, 13.5, 9.0), "near_w", 21)
+    PropFactory.CreateOldResidentialFacade(s2020, Vector3(24.8, 0.0, -22.5), Vector3(6.5, 14.0, 9.0), "near_e", 22)
+    for idx, sk in ipairs(skylineSpecs) do
+        local aptPos = sk.pos
+        if idx >= 13 then
+            aptPos = Vector3(sk.pos.x, 0.0, sk.pos.z + 2.2)
+        end
+        PropFactory.CreateOldResidentialFacade(s2020, aptPos, sk.size, sk.key, idx)
+    end
+    s2020:SetDeepEnabled(false)
+    self.chapterStages_[2020] = s2020
+
+    -- ========================================================================
+    -- 篇章 4：2023《科技园玻璃幕墙算力中庭》
+    -- 暗色镜面科技大理石地面、冰青全息算力矩阵立柱、高空玻璃钢构连廊与玻璃幕墙写字楼
+    -- ========================================================================
+    local s2023 = self.chapterStagesRoot_:CreateChild("ChapterStage_2023_TechParkAtrium")
+    s2023:AddTag(GameConfig.NO_STATIC_MERGE_TAG)
+    addChapterGroundSlab(s2023, "Ch2023_TechMarbleAll", 0.0, 0.0, 59.6, 59.6, 0.026, "ch_2023_tech_marble", 2.4)
+    addChapterGroundSlab(s2023, "Ch2023_TechAxis", 0.0, -5.0, 12.0, 48.0, 0.029, "ch_2023_tech_walk", 2.0)
+    addChapterGroundSlab(s2023, "Ch2023_TechEast", 19.5, 3.0, 18.6, 25.6, 0.029, "ch_2023_tech_walk", 2.0)
+    -- 冰青地面中庭几何电路导引条（贴地 y=0.034m）
+    local gridNode23 = s2023:CreateChild("Ch2023_FloorGridLines")
+    gridNode23:AddTag(GameConfig.NO_STATIC_MERGE_TAG)
+    buildOuterProp(gridNode23, "ch2023_floor_grid_v1", function(b)
+        for _, gx in ipairs({ -5.8, -3.4, 3.4, 5.8 }) do
+            b:Add("emissive_neon_cyan", BoxGeometry(0.10, 0.012, 44.0):Translate(gx, 0.034, -5.0), { castShadows = false })
+        end
+        for _, gz in ipairs({ -22.0, -14.0, -6.0, 6.0, 14.0 }) do
+            b:Add("emissive_neon_cyan", BoxGeometry(11.6, 0.012, 0.10):Translate(0.0, 0.034, gz), { castShadows = false })
+        end
+    end)
+    local techGate = PropFactory.CreateTechAtriumGate(s2023, archPos)
+    tagInteractable(techGate, "landmark:south_gate", "landmark")
+    -- 2 座跨街高空玻璃钢构空中连廊（净空 6.4m+，零地面碰撞，瞬间确立科技园中庭纵深！）
+    PropFactory.CreateTechSkybridge(s2023, Vector3(0.0, 0.0, -17.5), 24.0, 6.4)
+    PropFactory.CreateTechSkybridge(s2023, Vector3(0.0, 0.0, 10.5), 22.0, 6.6)
+    -- 8 根冰青全息算力矩阵立柱
+    local matrixSpots = {
+        { pos = Vector3(-7.5, 0.0, -16.0), yaw = 0.0 },
+        { pos = Vector3(7.5, 0.0, -16.0), yaw = 0.0 },
+        { pos = Vector3(-13.5, 0.0, -23.8), yaw = 20.0 },
+        { pos = Vector3(13.5, 0.0, -23.8), yaw = -20.0 },
+        { pos = Vector3(-12.5, 0.0, 1.5), yaw = 0.0 },
+        { pos = Vector3(-12.5, 0.0, 9.5), yaw = 0.0 },
+        { pos = Vector3(10.5, 0.0, -5.5), yaw = 0.0 },
+        { pos = Vector3(10.5, 0.0, 8.0), yaw = 0.0 },
+    }
+    for _, mp in ipairs(matrixSpots) do
+        PropFactory.CreateComputeMatrixPillar(s2023, mp.pos, mp.yaw)
+    end
+    -- 2 处极简工业风科技咖啡岛 / 共享办公舱 + 2023 篇章专属灵犀 AI 智能体排单终端（零碰撞）
+    PropFactory.CreateMinimalCoffeeIsland(s2023, Vector3(16.8, 0.0, -15.5), -25.0)
+    PropFactory.CreateMinimalCoffeeIsland(s2023, Vector3(-22.8, 0.0, -14.2), 28.0)
+    local st2023Pos = self.anchors_.era_station_2023 or Vector3(6.2, 0.0, -12.6)
+    local st2023 = PropFactory.CreateEraStation2023AiTerminal(s2023, st2023Pos, -30.0)
+    tagInteractable(st2023, "era_station_2023", "era_station")
+    -- 近景中庭双侧玻璃幕墙大楼 + 16 栋高耸科技园玻璃大厦
+    PropFactory.CreateGlassSkyscraperFacade(s2023, Vector3(-24.8, 0.0, -22.5), Vector3(7.0, 17.5, 9.5), "atrium_w")
+    PropFactory.CreateGlassSkyscraperFacade(s2023, Vector3(24.8, 0.0, -22.5), Vector3(7.0, 18.5, 9.5), "atrium_e")
+    for _, sk in ipairs(skylineSpecs) do
+        local tallSize = Vector3(sk.size.x, sk.size.y * 1.32, sk.size.z)
+        PropFactory.CreateGlassSkyscraperFacade(s2023, sk.pos, tallSize, sk.key)
+    end
+    s2023:SetDeepEnabled(false)
+    self.chapterStages_[2023] = s2023
+
+    -- ========================================================================
+    -- 篇章 5：2030《近未来智慧生态连廊》
+    -- 珠光白流线未来建筑、垂直立体绿植柱、低空悬停无人机航道 + 玻璃护栏「2015 老铁车纪念角」
+    -- ========================================================================
+    local s2030 = self.chapterStagesRoot_:CreateChild("ChapterStage_2030_EcoFuture")
+    s2030:AddTag(GameConfig.NO_STATIC_MERGE_TAG)
+    addChapterGroundSlab(s2030, "Ch2030_FutureGroundAll", 0.0, 0.0, 59.6, 59.6, 0.026, "ch_2030_ground", 2.8)
+    addChapterGroundSlab(s2030, "Ch2030_EcoLawnW", -20.5, -19.5, 16.5, 18.5, 0.029, "ch_2030_eco_lawn", 2.5)
+    addChapterGroundSlab(s2030, "Ch2030_EcoLawnE", 20.5, -19.5, 16.5, 18.5, 0.029, "ch_2030_eco_lawn", 2.5)
+    -- 洁白地面青金智慧导引光槽（贴地 y=0.034m）
+    local laneNode30 = s2030:CreateChild("Ch2030_SmartLaneLines")
+    laneNode30:AddTag(GameConfig.NO_STATIC_MERGE_TAG)
+    buildOuterProp(laneNode30, "ch2030_smart_lane_v1", function(b)
+        for _, lx in ipairs({ -3.6, 3.6 }) do
+            b:Add("emissive_neon_cyan", BoxGeometry(0.12, 0.012, 44.0):Translate(lx, 0.034, -4.5), { castShadows = false })
+        end
+        b:Add("emissive_neon_gold", TorusGeometry(4.2, 0.055, 6, 36):ApplyQuaternion(Quaternion(90.0, Vector3.RIGHT)):Translate(0.0, 0.036, 0.0), { castShadows = false })
+    end)
+    local ecoArch = PropFactory.CreateEcoFutureArch(s2030, archPos)
+    tagInteractable(ecoArch, "landmark:south_gate", "landmark")
+    PropFactory.CreateSkyDroneLane(s2030, 6.85)
+    -- 情感点睛核心：玻璃护栏「2015 青春纪念角」+ 2030 篇章专属时光明信片台（零碰撞！）
+    PropFactory.CreateMemoryCartEnclosure(s2030, Vector3(6.8, 0.0, -21.6), -26.0)
+    local st2030Pos = self.anchors_.era_station_2030 or Vector3(5.4, 0.0, -20.2)
+    local st2030 = PropFactory.CreateEraStation2030MemoryKiosk(s2030, st2030Pos, -26.0)
+    tagInteractable(st2030, "era_station_2030", "era_station")
+    -- 8 根垂直立体绿植生态柱（南广场前排外扩至 ±12.6m，彻底打开纪念角与生态拱门视野走廊！）
+    local ecoPillarSpots = {
+        Vector3(-12.6, 0.0, -15.2),
+        Vector3(12.6, 0.0, -15.2),
+        Vector3(-13.5, 0.0, -23.8),
+        Vector3(13.5, 0.0, -23.8),
+        Vector3(-21.5, 0.0, -23.8),
+        Vector3(21.5, 0.0, -23.8),
+        Vector3(-12.5, 0.0, 1.5),
+        Vector3(10.5, 0.0, -5.5),
+    }
+    for _, ep in ipairs(ecoPillarSpots) do
+        PropFactory.CreateEcoGreenPillar(s2030, ep, 0.0)
+    end
+    -- 4 座全息智慧导视塔
+    PropFactory.CreateHoloWayfinderTower(s2030, Vector3(-16.5, 0.0, -15.5), 25.0)
+    PropFactory.CreateHoloWayfinderTower(s2030, Vector3(16.5, 0.0, -13.5), -35.0)
+    PropFactory.CreateHoloWayfinderTower(s2030, Vector3(-12.5, 0.0, 9.5), -90.0)
+    PropFactory.CreateHoloWayfinderTower(s2030, Vector3(10.5, 0.0, 8.0), 90.0)
+    for _, sk in ipairs(skylineSpecs) do
+        local tallSize = Vector3(sk.size.x, sk.size.y * 1.24, sk.size.z)
+        PropFactory.CreateEcoFutureTower(s2030, sk.pos, tallSize, sk.key)
+    end
+    s2030:SetDeepEnabled(false)
+    self.chapterStages_[2030] = s2030
+
+    -- ========================================================================
+    -- 篇章 6：2035《晨曦南门纪念公园》
+    -- 圆满闭环！修复焕新的经典红砖南门拱门回归 + 金色秋日银杏与花树林荫道 + 白色大理石时光广场 + 暖木长椅
+    -- ========================================================================
+    local s2035 = self.chapterStagesRoot_:CreateChild("ChapterStage_2035_SunriseMemorialPark")
+    s2035:AddTag(GameConfig.NO_STATIC_MERGE_TAG)
+    addChapterGroundSlab(s2035, "Ch2035_ParkStoneAll", 0.0, 0.0, 59.6, 59.6, 0.026, "ch_2035_golden_park", 2.4)
+    addChapterGroundSlab(s2035, "Ch2035_ParkLawnW", -20.5, -19.5, 17.5, 19.0, 0.029, "ch_2035_park_lawn", 2.8)
+    addChapterGroundSlab(s2035, "Ch2035_ParkLawnE", 20.5, -19.5, 17.5, 19.0, 0.029, "ch_2035_park_lawn", 2.8)
+    PropFactory.CreateSunriseParkArchDecor(s2035, archPos, monumentPos)
+    -- 14 棵秋日金色银杏与淡粉花树构成的晨曦林荫大道
+    local parkTrees = {
+        { pos = Vector3(-22.0, 0.0, -24.5), s = 1.18, blossom = false },
+        { pos = Vector3(-14.5, 0.0, -24.5), s = 1.12, blossom = true },
+        { pos = Vector3(-10.2, 0.0, -24.8), s = 1.04, blossom = false },
+        { pos = Vector3(10.2, 0.0, -24.8), s = 1.06, blossom = false },
+        { pos = Vector3(14.5, 0.0, -24.5), s = 1.14, blossom = true },
+        { pos = Vector3(22.0, 0.0, -24.5), s = 1.18, blossom = false },
+        { pos = Vector3(-24.8, 0.0, -14.0), s = 1.10, blossom = false },
+        { pos = Vector3(24.8, 0.0, -14.0), s = 1.10, blossom = true },
+        { pos = Vector3(-11.8, 0.0, -15.6), s = 0.96, blossom = false },
+        { pos = Vector3(11.8, 0.0, -15.6), s = 0.98, blossom = false },
+        { pos = Vector3(-12.5, 0.0, 1.5), s = 0.95, blossom = true },
+        { pos = Vector3(-12.5, 0.0, 9.5), s = 0.95, blossom = false },
+        { pos = Vector3(10.5, 0.0, -5.5), s = 0.98, blossom = false },
+        { pos = Vector3(10.5, 0.0, 8.0), s = 0.96, blossom = true },
+    }
+    for _, pt in ipairs(parkTrees) do
+        PropFactory.CreateGoldenGinkgoTree(s2035, pt.pos, pt.s, pt.blossom)
+    end
+    -- 6 张暖木公园长椅 + 低矮晨曦花园灯柱（安全避让所有主干道与周年庆道旗）
+    PropFactory.CreateParkWoodBench(s2035, Vector3(-8.4, 0.0, -19.5), 90.0)
+    PropFactory.CreateParkWoodBench(s2035, Vector3(8.4, 0.0, -19.5), -90.0)
+    PropFactory.CreateParkWoodBench(s2035, Vector3(-16.5, 0.0, -21.2), 20.0)
+    PropFactory.CreateParkWoodBench(s2035, Vector3(16.5, 0.0, -21.2), -20.0)
+    PropFactory.CreateParkWoodBench(s2035, Vector3(8.4, 0.0, -12.5), -90.0)
+    PropFactory.CreateParkWoodBench(s2035, Vector3(14.8, 0.0, -13.5), -140.0)
+    for _, sk in ipairs(skylineSpecs) do
+        PropFactory.CreateSunriseParkTower(s2035, sk.pos, sk.size, sk.key)
+    end
+    s2035:SetDeepEnabled(false)
+    self.chapterStages_[2035] = s2035
+end
+
+--- 独立切换 6 大篇章 3D 环境舞台（2015 / 2018 / 2020 / 2023 / 2030 / 2035）
+--- 2015 与 2035 展示经典红砖南门；2018/2020/2023/2030 自动隐藏红砖南门并切入各自专属街区地标、地表与天际线！
+---@param year integer|nil
+---@return integer activeBucket
+function StreetBuilderInstance:SwitchChapterEnvironment(year)
+    local y = math.floor(tonumber(year) or 2015)
+    local bucket = 2015
+    if y >= 2035 then
+        bucket = 2035
+    elseif y >= 2030 then
+        bucket = 2030
+    elseif y >= 2023 then
+        bucket = 2023
+    elseif y >= 2020 then
+        bucket = 2020
+    elseif y >= 2018 then
+        bucket = 2018
+    end
+    self.currentChapterBucket_ = bucket
+
+    for k, stageNode in pairs(self.chapterStages_) do
+        if stageNode ~= nil then
+            stageNode:SetDeepEnabled(k == bucket)
+        end
+    end
+
+    -- 仅 2015（毕业起点）与 2035（廿载重逢）展示经典红砖南门拱门，其余 4 个篇章完整替换为各自专属时代地标！
+    local showClassicArch = (bucket == 2015 or bucket == 2035)
+    if self.southGateArchNode_ ~= nil then
+        self.southGateArchNode_:SetDeepEnabled(showClassicArch)
+    end
+    if type(self.archBanners_) == "table" then
+        for yr, bn in pairs(self.archBanners_) do
+            bn:SetDeepEnabled(showClassicArch and (yr == bucket))
+        end
+    end
+    return bucket
+end
+
+--- 获取当前激活的 6 大篇章环境年份槽位 (2015 / 2018 / 2020 / 2023 / 2030 / 2035)
+---@return integer
+function StreetBuilderInstance:GetCurrentChapterBucket()
+    return self.currentChapterBucket_ or 2015
+end
+
 --- 切换核心 60m×60m 烟火街区聚焦模式（Sprint 2 Kill List：隐藏外扩三区高调发光诱饵拱门，把动线聚回南门核心区，同时保留解锁状态与碰撞）
 ---@param enabled boolean
 function StreetBuilderInstance:SetCoreDistrictFocusMode(enabled)
@@ -1393,16 +1749,14 @@ function StreetBuilderInstance:SetEra(year)
         self.eraGroups_.Era_2035_Anniversary:SetDeepEnabled(eraBucket >= 2035)
     end
 
-    if type(self.archBanners_) == "table" then
-        for yr, bn in pairs(self.archBanners_) do
-            bn:SetDeepEnabled(yr == eraBucket)
-        end
-    end
     if type(self.ledScreens_) == "table" then
         for yr, sc in pairs(self.ledScreens_) do
             sc:SetDeepEnabled(yr == eraBucket)
         end
     end
+
+    -- 同步切换 6 大篇章独立 3D 场景舞台（地面、门楼、天际线、灯柱与篇章英雄建筑）
+    self:SwitchChapterEnvironment(y)
 
     self:_applyEraVisuals(y, self.currentArchetype_ or "")
 end

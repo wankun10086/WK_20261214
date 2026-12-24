@@ -1046,25 +1046,48 @@ function InteractiveNarrativeModal:ShowNegotiation(scenario, state, onComplete, 
                 local costDisplay = freeLabel or (reqMet and "当前筹码达标 · 可无损划除" or HUDTheme.SafeText(cl.cost_hint or "消耗少量筹码划除"))
 
                 ---@type Widget[]
+                local titleRowKids = {
+                    HUDTheme.TagBadge(isStruck and "已划除" or "霸王条", isStruck and "paper_green" or "paper_red"),
+                    HUDTheme.MultilineLabel({
+                        text = isStruck and ("已划掉 · " .. HUDTheme.SafeWrapText(cl.title, 22)) or HUDTheme.SafeWrapText(cl.title, 24),
+                        fontSize = FONT_SIZE.BODY_SMALL,
+                        fontWeight = "bold",
+                        fontColor = isStruck and COLORS.receiptMuted or COLORS.receiptText,
+                        flexGrow = 1,
+                        flexShrink = 1,
+                    }),
+                }
+                if isStruck then
+                    local isJustStruck = (session.lastStruckId == cl.id) and (not MotionKit.IsFastMode(false))
+                    local strikeWidget = VectorIcons.ContractStrikeLine({
+                        color = COLORS.stampRed,
+                        progress = isJustStruck and 0.02 or 1.0,
+                    })
+                    -- 朱砂红杠精准挂载在霸王条款标题行内，绝不误划下方绿色「安全收益」文字！
+                    table.insert(titleRowKids, strikeWidget)
+                    if isJustStruck then
+                        table.insert(self.activeStrikeAnims_, {
+                            widget = strikeWidget,
+                            elapsed = 0.0,
+                            duration = 0.25,
+                        })
+                    end
+                end
+
+                local benefitRaw = isStruck
+                    and ("安全收益：" .. tostring(cl.benefit_text or ""))
+                    or (costDisplay .. " -> " .. tostring(cl.benefit_text or ""))
+                ---@type Widget[]
                 local clKids = {
                     UI.Panel({
                         width = "100%",
                         paddingRight = isStruck and 86 or 0,
+                        paddingVertical = 2,
                         flexDirection = "row",
                         alignItems = "center",
                         gap = 6,
                         pointerEvents = "none",
-                        children = {
-                            HUDTheme.TagBadge(isStruck and "已划除" or "霸王条", isStruck and "paper_green" or "paper_red"),
-                            HUDTheme.MultilineLabel({
-                                text = isStruck and ("已划掉 · " .. HUDTheme.SafeText(cl.title)) or HUDTheme.SafeText(cl.title),
-                                fontSize = FONT_SIZE.BODY_SMALL,
-                                fontWeight = "bold",
-                                fontColor = isStruck and COLORS.receiptMuted or COLORS.receiptText,
-                                flexGrow = 1,
-                                flexShrink = 1,
-                            }),
-                        },
+                        children = titleRowKids,
                     }),
                     UI.Panel({
                         width = "100%",
@@ -1072,9 +1095,8 @@ function InteractiveNarrativeModal:ShowNegotiation(scenario, state, onComplete, 
                         pointerEvents = "none",
                         children = {
                             HUDTheme.MultilineLabel({
-                                text = isStruck
-                                    and ("安全收益：" .. HUDTheme.SafeText(cl.benefit_text or ""))
-                                    or (costDisplay .. " -> " .. HUDTheme.SafeText(cl.benefit_text or "")),
+                                -- 传入 28 列避头尾折行，彻底根治末尾孤立 "!" 换行
+                                text = HUDTheme.SafeWrapText(benefitRaw, 28),
                                 fontSize = FONT_SIZE.CAPTION,
                                 fontColor = isStruck and COLORS.inkGreen or COLORS.receiptSub,
                                 width = "100%",
@@ -1085,18 +1107,6 @@ function InteractiveNarrativeModal:ShowNegotiation(scenario, state, onComplete, 
                 }
                 if isStruck then
                     local isJustStruck = (session.lastStruckId == cl.id) and (not MotionKit.IsFastMode(false))
-                    local strikeWidget = VectorIcons.ContractStrikeLine({
-                        color = COLORS.stampRed,
-                        progress = isJustStruck and 0.02 or 1.0,
-                    })
-                    table.insert(clKids, strikeWidget)
-                    if isJustStruck then
-                        table.insert(self.activeStrikeAnims_, {
-                            widget = strikeWidget,
-                            elapsed = 0.0,
-                            duration = 0.25,
-                        })
-                    end
                     local miniSeal = UI.Panel({
                         position = "absolute",
                         right = 10,
@@ -1465,13 +1475,16 @@ local function buildAiAutoReplyToggleBar(state, onToggle, sfxFn)
         pointerEvents = "none",
         children = { statusPillLbl },
     })
-    local subLbl = HUDTheme.Text({
+    local subLbl = HUDTheme.MultilineLabel({
         text = isOn
-            and (sentCnt > 0 and string.format("冰冷托管中 · 已替回 %d 条深夜来信（体力 -20%%）", sentCnt) or "托管回信中 · 体力消耗 -20%")
-            or "托管回信 · 体力消耗 -20%",
+            and (sentCnt > 0
+                and string.format("省 20%% 体力消耗 · 已自动秒回 %d 条亲友来信", sentCnt)
+                or "开启省 20% 体力消耗 · 亲友消息自动秒回")
+            or "开启省 20% 体力消耗 · 亲友消息自动秒回",
         fontSize = FONT_SIZE.CAPTION,
         fontColor = isOn and { 148, 236, 248, 255 } or COLORS.textSecondary,
-        flexShrink = 1,
+        width = "100%",
+        lineHeight = 1.24,
         pointerEvents = "none",
     })
     local glowBar = nil ---@type Panel|nil
@@ -1505,7 +1518,11 @@ local function buildAiAutoReplyToggleBar(state, onToggle, sfxFn)
             statusPillLbl.props.fontColor = isOn and { 12, 24, 30, 255 } or COLORS.textSecondary
             statusPill.props.backgroundColor = isOn and { 62, 212, 232, 255 } or { 36, 44, 52, 230 }
             statusPill.props.borderColor = isOn and { 142, 240, 252, 255 } or COLORS.glassBorderStrong
-            subLbl:SetText(isOn and "托管回信中 · 体力消耗 -20%" or "托管回信 · 体力消耗 -20%")
+            subLbl:SetText(isOn
+                and (sentCnt > 0
+                    and string.format("省 20%% 体力消耗 · 已自动秒回 %d 条亲友来信", sentCnt)
+                    or "开启省 20% 体力消耗 · 亲友消息自动秒回")
+                or "开启省 20% 体力消耗 · 亲友消息自动秒回")
             subLbl.props.fontColor = isOn and { 148, 236, 248, 255 } or COLORS.textSecondary
             if glowBar ~= nil then
                 glowBar.props.backgroundColor = isOn and { 14, 44, 56, 242 } or { 20, 28, 36, 224 }

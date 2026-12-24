@@ -1024,7 +1024,7 @@ local ThermalBarcode = UI.Widget:Extend("ThermalBarcode")
 function ThermalBarcode:Init(props)
     local p = props or {}
     p.width = p.width or "100%"
-    p.height = p.height or 44
+    p.height = p.height or 50
     p.pointerEvents = "none"
     UI.Widget.Init(self, p)
 end
@@ -1032,15 +1032,17 @@ end
 ---@param nvg NVGContextWrapper
 function ThermalBarcode:Render(nvg)
     local l = self:GetAbsoluteLayout()
-    if not l or l.w <= 40 or l.h <= 18 then
+    if not l or l.w <= 40 or l.h <= 24 then
         return
     end
     local code = tostring(self.props.code or "2015-2035-IFBT")
     local ink = toNvg(self.props.color, HUDTheme.COLORS.receiptText, 232)
     local barAreaW = math.min(l.w - 24.0, 268.0)
     local startX = l.x + (l.w - barAreaW) * 0.5
-    local barH = math.max(14.0, l.h - 17.0)
-    local barY = l.y + 2.0
+    -- 严格分离条纹区与底部编号区（底部预留 18px 独立空白行，彻底杜绝条纹与 RGDN 编号叠字！）
+    local textBandH = 18.0
+    local barY = l.y + 1.0
+    local barH = math.max(12.0, l.h - textBandH - 4.0)
 
     local seed = 131
     for idx = 1, #code do
@@ -1058,7 +1060,7 @@ function ThermalBarcode:Render(nvg)
         local bw = (h < 3) and 3.0 or ((h < 7) and 1.8 or 1.1)
         local gap = (h % 3 == 0) and 2.4 or 1.5
         if x + bw <= endX then
-            local tall = (stepIdx <= 2 or x + bw >= endX - 6.0) and (barH + 4.0) or barH
+            local tall = (stepIdx <= 2 or x + bw >= endX - 6.0) and (barH + 2.5) or barH
             nvgBeginPath(nvg)
             nvgRect(nvg, x, barY, bw, tall)
             nvgFill(nvg)
@@ -1070,7 +1072,7 @@ function ThermalBarcode:Render(nvg)
     nvgFontSize(nvg, UI.Theme.FontSize(HUDTheme.FONT_SIZE.TINY))
     nvgTextAlign(nvg, NVG_ALIGN_CENTER | NVG_ALIGN_BOTTOM)
     nvgFillColor(nvg, toNvg(self.props.color, HUDTheme.COLORS.receiptSub, 224))
-    nvgText(nvg, l.x + l.w * 0.5, l.y + l.h, code)
+    nvgText(nvg, l.x + l.w * 0.5, l.y + l.h - 1.0, code)
     nvgRestore(nvg)
 end
 

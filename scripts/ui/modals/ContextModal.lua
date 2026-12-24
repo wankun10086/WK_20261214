@@ -697,6 +697,36 @@ function ContextModal:ShowSynergyDeck(deckView, callbacks, onClose)
     })
 end
 
+--- 打开里程碑「时代风口 · 三选一」轻肉鸽选卡发牌弹窗
+---@param draftData { choices?: table[], deckView?: table, title?: string, subtitle?: string, eraYear?: integer }|table[]
+---@param onPick fun(cardId: string, card: table)
+---@param onSkip? fun()
+function ContextModal:ShowSynergyDraft(draftData, onPick, onSkip)
+    local d = type(draftData) == "table" and draftData or {}
+    local choices = ((type(d.choices) == "table") and d.choices or d) --[[@as table[] ]]
+    local deckView = (type(d.deckView) == "table") and d.deckView or nil
+    local opts = {
+        title = d.title,
+        subtitle = d.subtitle,
+        eraYear = d.eraYear,
+    }
+    local card = SynergyDeckModal.BuildDraftModal(choices, deckView, function(cardId, pickedCard)
+        self:Close(false)
+        if type(onPick) == "function" then
+            onPick(cardId, pickedCard)
+        end
+    end, function()
+        self:Close(false)
+        if type(onSkip) == "function" then
+            onSkip()
+        end
+    end, opts)
+    self:OpenWith_("synergy_draft", card, {
+        dimBackdrop = true,
+        onClose = onSkip,
+    })
+end
+
 ---@param data table
 ---@param callbacks? table
 ---@param onClose? fun()

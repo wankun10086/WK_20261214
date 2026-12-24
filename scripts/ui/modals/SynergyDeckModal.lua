@@ -688,4 +688,258 @@ function SynergyDeckModal.BuildModal(deckView, callbacks, closeFn)
     })
 end
 
+--- 格式化飞轮预告文案：在全角/半角冒号后自然分段，避免硬折列宽导致孤立感叹号或二次断行
+---@param rawCombo string
+---@return string
+local function formatPreviewCombo(rawCombo)
+    local clean = HUDTheme.SafeWrapText(rawCombo)
+    local _, sepEnd = string.find(clean, "：", 1, true)
+    if sepEnd == nil then
+        _, sepEnd = string.find(clean, ":", 1, true)
+    end
+    if sepEnd ~= nil and sepEnd < #clean then
+        local head = string.sub(clean, 1, sepEnd)
+        local tail = string.sub(clean, sepEnd + 1):gsub("^[ \t]+", "")
+        if tail ~= "" then
+            return head .. "\n" .. tail
+        end
+    end
+    return clean
+end
+
+--- 构造里程碑「时代风口 · 三选一」轻肉鸽发牌弹窗（3 张横排流派选卡 + 激活飞轮预览闪标）
+---@param choices table[]
+---@param deckView table|nil
+---@param onPick fun(cardId: string, card: table)
+---@param onSkip? fun()
+---@param opts? { title?: string, subtitle?: string, eraYear?: integer }
+---@return Panel
+function SynergyDeckModal.BuildDraftModal(choices, deckView, onPick, onSkip, opts)
+    local list = type(choices) == "table" and choices or {}
+    local dv = type(deckView) == "table" and deckView or {}
+    local cfg = opts or {}
+    local year = math.floor(tonumber(cfg.eraYear or dv.eraYear or dv.year) or 2015)
+    local pal = HUDTheme.GetEraPalette(year)
+    local maxSlots = math.max(4, math.min(6, math.floor(tonumber(dv.max_slots or dv.slot_count) or 4)))
+    local eqCount = math.floor(tonumber(dv.equipped_count) or 0)
+    local titleStr = HUDTheme.SafeText(cfg.title or string.format("%d 年 · 时代风口词条三选一", year))
+    local subStr = HUDTheme.SafeText(cfg.subtitle
+        or (dv.flywheel_summary and tostring(dv.flywheel_summary))
+        or string.format("当前词条盘 %d/%d 格 · 挑选 1 枚商业词条直接装配并激活时代流派连乘！", eqCount, maxSlots))
+
+    ---@type Widget[]
+    local cardCols = {}
+    local drawCount = math.min(3, #list)
+    for i = 1, drawCount do
+        local c = list[i]
+        if type(c) == "table" then
+            local cid = tostring(c.id or ("draft_" .. tostring(i)))
+            local grp, aMeta = resolveArchetype(c.archetype or c.school or c.category)
+            local previewCombo = c.previewCombo or c.preview_combo or c.combo_preview
+            local hasCombo = (type(previewCombo) == "string" and previewCombo ~= "")
+            -- 去掉过窄硬折列宽，交由 NanoVG 按卡片宽度单次自然折行，彻底消灭中文二次断行孤字！
+            local effSummary = HUDTheme.SafeWrapText(c.effect_summary or c.effect_desc or c.mult_label or "商业词条增益")
+            local descText = HUDTheme.SafeWrapText(c.desc or c.summary or "紧跟当下风口，沉淀可复用的商业杠杆。")
+            local accentBorder = hasCombo and COLORS.textGold or aMeta.color
+
+            ---@type Widget[]
+            local colKids = {
+                UI.Panel({
+                    width = "100%",
+                    flexDirection = "row",
+                    alignItems = "center",
+                    justifyContent = "space-between",
+                    gap = 4,
+                    children = {
+                        HUDTheme.TagBadge(c.archetype_label or aMeta.label, aMeta.tone),
+                        HUDTheme.Text({
+                            text = HUDTheme.SafeText(c.category or "商业词条"),
+                            fontSize = FONT_SIZE.TINY,
+                            fontWeight = "bold",
+                            fontColor = COLORS.textMuted,
+                        }),
+                    },
+                }),
+                HUDTheme.Text({
+                    text = HUDTheme.SafeText(c.name or c.title or cid),
+                    fontSize = FONT_SIZE.TITLE,
+                    fontWeight = "bold",
+                    fontColor = COLORS.textGold,
+                }),
+                UI.Panel({
+                    width = "100%",
+                    paddingHorizontal = 9,
+                    paddingVertical = 7,
+                    borderRadius = 8,
+                    backgroundColor = { 18, 15, 13, 210 },
+                    borderColor = { aMeta.color[1], aMeta.color[2], aMeta.color[3], 130 },
+                    borderWidth = 1,
+                    children = {
+                        HUDTheme.MultilineLabel({
+                            text = effSummary,
+                            fontSize = FONT_SIZE.BODY_SMALL,
+                            fontWeight = "bold",
+                            fontColor = COLORS.textCash,
+                            width = "100%",
+                            lineHeight = 1.28,
+                        }),
+                    },
+                }),
+                HUDTheme.MultilineLabel({
+                    text = descText,
+                    fontSize = FONT_SIZE.CAPTION,
+                    fontColor = COLORS.textSecondary,
+                    width = "100%",
+                    lineHeight = 1.34,
+                }),
+            }
+
+            if hasCombo then
+                table.insert(colKids, UI.Panel({
+                    id = "synergy_draft_combo_" .. tostring(i),
+                    width = "100%",
+                    paddingHorizontal = 8,
+                    paddingVertical = 6,
+                    gap = 5,
+                    borderRadius = 8,
+                    backgroundColor = { 76, 46, 14, 240 },
+                    borderColor = COLORS.textGold,
+                    borderWidth = 1,
+                    flexDirection = "row",
+                    alignItems = "center",
+                    children = {
+                        VectorIcons.Icon("sparkle", { size = 14, color = COLORS.textGold }),
+                        HUDTheme.MultilineLabel({
+                            text = formatPreviewCombo(previewCombo),
+                            fontSize = FONT_SIZE.CAPTION,
+                            fontWeight = "bold",
+                            fontColor = COLORS.textGold,
+                            flexGrow = 1,
+                            flexShrink = 1,
+                            lineHeight = 1.24,
+                        }),
+                    },
+                }))
+            end
+
+            table.insert(colKids, UI.Spacer())
+            table.insert(colKids, UI.Button({
+                id = "synergy_draft_pick_" .. tostring(i),
+                text = hasCombo and "装上引爆飞轮" or "选入词条盘",
+                variant = hasCombo and "primary" or ((grp == "opc") and "secondary" or "primary"),
+                width = "100%",
+                height = 44,
+                onClick = function()
+                    if type(onPick) == "function" then
+                        onPick(cid, c)
+                    end
+                end,
+            }))
+
+            table.insert(cardCols, UI.Panel({
+                id = "synergy_draft_opt_" .. tostring(i),
+                flexGrow = 1,
+                flexShrink = 1,
+                flexBasis = 0,
+                minHeight = 292,
+                paddingHorizontal = 12,
+                paddingVertical = 11,
+                gap = 7,
+                borderRadius = 12,
+                backgroundColor = aMeta.bg,
+                borderColor = accentBorder,
+                borderWidth = hasCombo and 2 or 1,
+                pointerEvents = "auto",
+                onClick = function()
+                    if type(onPick) == "function" then
+                        onPick(cid, c)
+                    end
+                end,
+                children = colKids,
+            }))
+        end
+    end
+
+    if #cardCols == 0 then
+        table.insert(cardCols, HUDTheme.MultilineLabel({
+            text = "当前时代可发牌词条已全部集齐，可在手账「时代风口词条盘」中自由换装流派！",
+            fontSize = FONT_SIZE.BODY,
+            fontColor = COLORS.textSecondary,
+            width = "100%",
+        }))
+    end
+
+    return HUDTheme.GlassPanel({
+        id = "modalSynergyDraft",
+        width = 856,
+        maxWidth = "96%",
+        paddingHorizontal = 20,
+        paddingVertical = 16,
+        gap = 12,
+        borderRadius = 16,
+        backgroundGradient = HUDTheme.GRADIENTS.DARKROOM,
+        borderColor = { pal.accent[1], pal.accent[2], pal.accent[3], 186 },
+        boxShadow = HUDTheme.SHADOW.MODAL,
+        pointerEvents = "auto",
+        children = {
+            UI.Panel({
+                width = "100%",
+                flexDirection = "row",
+                alignItems = "center",
+                gap = 8,
+                paddingBottom = 8,
+                borderBottomWidth = 1,
+                borderBottomColor = COLORS.glassBorder,
+                children = {
+                    VectorIcons.Icon("sparkle", { size = 16, color = COLORS.textGold }),
+                    HUDTheme.TagBadge("风口发牌", "amber"),
+                    HUDTheme.Text({
+                        text = titleStr,
+                        fontSize = FONT_SIZE.HEADLINE,
+                        fontWeight = "bold",
+                        fontColor = COLORS.textGold,
+                        flexGrow = 1,
+                        flexShrink = 1,
+                    }),
+                    HUDTheme.TagBadge(string.format("%d/%d 槽位", eqCount, maxSlots), "blue"),
+                },
+            }),
+            HUDTheme.MultilineLabel({
+                text = subStr,
+                fontSize = FONT_SIZE.BODY_SMALL,
+                fontColor = COLORS.textSecondary,
+                width = "100%",
+                lineHeight = 1.32,
+            }),
+            UI.Panel({
+                width = "100%",
+                flexDirection = "row",
+                alignItems = "stretch",
+                gap = 10,
+                children = cardCols,
+            }),
+            UI.Panel({
+                width = "100%",
+                flexDirection = "row",
+                justifyContent = "flex-end",
+                alignItems = "center",
+                paddingTop = 4,
+                children = {
+                    UI.Button({
+                        id = "synergy_draft_btn_skip",
+                        text = "暂不装配 · 稍后挑选",
+                        variant = "secondary",
+                        height = 44,
+                        onClick = function()
+                            if type(onSkip) == "function" then
+                                onSkip()
+                            end
+                        end,
+                    }),
+                },
+            }),
+        },
+    })
+end
+
 return SynergyDeckModal

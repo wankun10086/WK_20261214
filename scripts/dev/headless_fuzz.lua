@@ -122,9 +122,17 @@ function HeadlessFuzz.RunSeed(seed, assertFn)
     assertFn(#empPanel.candidates > 0 and empPanel.candidates[1].can_hire == true and empPanel.candidates[1].npc_id == "zhou_zijie", "P1-04 & S2: named partner can_hire")
     assertFn(StartupService.HireEmployee(st, empPanel.candidates[1].id) == true, "Hire named partner")
     st.year = 2023
+    -- Phase 2A：夜市高口碑 >=70 反哺公司种子用户回款断言
+    st.stall.reputation_shop = 82.0
+    local repDiv = StartupService.CalcStallReputationDividend(st, 1.0)
+    assertFn(repDiv > 0.0, "P2A: stall_reputation_dividend > 0 when shop rep >= 70")
+    st.world.day_elapsed_sec = 90.0
+    local repSettle = TimeCycleManager.FinishDay(st)
+    assertFn(type(repSettle) == "table" and (tonumber(repSettle.stall_reputation_dividend) or 0) > 0, "P2A: FinishDay includes stall_reputation_dividend")
     assertFn(StartupService.PivotToOPC(st) == true, "OPC pivot with cost")
     assertFn(st.startup.has_personal_guarantee == true, "P0-06: OPC keeps personal guarantee")
     assertFn(#st.startup.employees == 0 and st.startup.team_size == 1, "P0-06: OPC dismisses employees")
+    assertFn(type(st.startup.opc_farewell_notes) == "table" and #st.startup.opc_farewell_notes >= 1, "P2A: PivotToOPC records dignified farewell notes")
     assertFn(StartupService.TriggerBankruptcy(st, { custom_debt = 500 }) == true, "Bankruptcy with guarantee")
     assertFn(st.startup.pivoted_to_opc == false and #st.startup.employees == 0, "P1-02: bankruptcy clears OPC/employees")
     st.resources.cash = 100.6
@@ -143,10 +151,22 @@ function HeadlessFuzz.RunSeed(seed, assertFn)
     local eraScene = NarrativeTheaterService.BuildEraChoiceScene(st, "era_2018_viral")
     local preCb = (type(eraScene) == "table" and type(eraScene.callbackBadges) == "table") and #eraScene.callbackBadges or -1
     assertFn(preCb >= 0 and next(st.memory.callbacks_fired) == nil, "P1-06: theater preview does not dirty callbacks")
-    -- 7. Sprint 2A：词条盘连乘飞轮 / 铁板以做代说 / 2021 动态犹大 / 2023 AI替回->2030拆穿 / 2027幽灵失声 / 黑天鹅 / 毒舌热敏小票
+    -- 7. Sprint 2A & Phase 2A：词条盘零装备基准 + 三选一发牌预览 + 连乘飞轮 / 铁板以做代说 / 2020-2021 犹大 / AI 真省 20% 体力 / 伤疤护栏 / 热敏小票
     st.year = 2023
     assertFn(EraSynergyService.GetSlotCapacity(st) == 6, "S2: 2023 synergy deck has 6 slots")
+    local baseMults = EraSynergyService.ComputeMultipliers(st)
+    assertFn(baseMults.stall_price_mult == 1.0 and baseMults.stall_traffic_mult == 1.0 and baseMults.flywheel_mult == 1.0, "P2A: 0-equip synergy multipliers stay 1.0")
     assertFn(EraSynergyService.EquipCard(st, "syn_night_lantern_queue", 1) == true, "S2: equip flywheel card 1")
+    local draft3 = EraSynergyService.DrawDraftChoices(st, 3)
+    assertFn(type(draft3) == "table" and #draft3 == 3, "P2A: DrawDraftChoices returns 3 unequipped cards")
+    local hasDraftPreview = false
+    for di = 1, #draft3 do
+        assertFn(draft3[di].id ~= "syn_night_lantern_queue", "P2A: DrawDraftChoices excludes equipped cards")
+        if type(draft3[di].previewCombo) == "string" and draft3[di].previewCombo ~= "" then
+            hasDraftPreview = true
+        end
+    end
+    assertFn(hasDraftPreview == true, "P2A: DrawDraftChoices surfaces previewCombo for flywheel synergy")
     assertFn(EraSynergyService.EquipCard(st, "syn_weixun_vip_group", 2) == true, "S2: equip flywheel card 2")
     assertFn(EraSynergyService.EquipCard(st, "syn_xiaoman_ops_sop", 3) == true, "S2: equip flywheel card 3")
     local synMults = EraSynergyService.ComputeMultipliers(st)
@@ -158,21 +178,46 @@ function HeadlessFuzz.RunSeed(seed, assertFn)
     assertFn(okDeed == true and deedDet ~= nil and MemoryService.Has(st, "MEM_2015_LINMO_EGG"), "S2: silent cooking deed linmo_free_egg")
     assertFn(StallService.RecordSilentCookingDeed(st, "lu_extra_spicy") == true, "S2: silent cooking deed lu_extra_spicy")
 
-    -- 2021 动态犹大背叛（有苛待伤疤时触发并可结算）
-    st.year = 2021
-    MemoryService.AddScar(st, "SCAR_SQUEEZE_PARTNER", { year = 2020 })
-    assertFn(NarrativeTheaterService.ShouldTriggerJudas2021(st) == true, "S2: ShouldTriggerJudas2021 fires on squeeze scar")
-    local judasScene = NarrativeTheaterService.BuildJudas2021Scene(st)
-    local judasRes = NarrativeTheaterService.CompleteScene(st, judasScene, (seed % 2 == 0) and "judas_forgive" or "judas_sue")
-    assertFn(judasRes.ok == true and st.judas_state.resolved == true, "S2: Judas 2021 completes cleanly")
-
-    -- 四大黑天鹅大考
+    -- Phase 2A：2020 黑天鹅断腕累加犹大风险 -> 2020 年门禁即可触发动态犹大 -> judas_forgive_pay 精确判原谅不误刻伤疤
+    st.year = 2020
     local bsScene = NarrativeTheaterService.BuildBlackSwanScene(st, 2020)
-    assertFn(NarrativeTheaterService.CompleteScene(st, bsScene, bsScene.choices[1].id).ok == true and NarrativeTheaterService.HasDoneBlackSwan(st, 2020), "S2: BlackSwan 2020 done")
+    ---@type table|nil
+    local bsCutChoice = (type(bsScene) == "table" and type(bsScene.choices) == "table") and (bsScene.choices[2] or bsScene.choices[1]) or nil
+    local bsCutId = (type(bsCutChoice) == "table" and type(bsCutChoice.id) == "string") and bsCutChoice.id or ""
+    assertFn(NarrativeTheaterService.CompleteScene(st, bsScene, bsCutId).ok == true and NarrativeTheaterService.HasDoneBlackSwan(st, 2020), "S2: BlackSwan 2020 done")
+    assertFn(NarrativeTheaterService.ShouldTriggerJudas2021(st) == true, "P2A: ShouldTriggerJudas2021 fires from 2020 cut_bleed risk")
+    local judasScene = NarrativeTheaterService.BuildJudas2021Scene(st)
+    local judasChoiceId = (seed % 2 == 0) and "judas_forgive_pay" or "judas_cut_ties"
+    local judasRes = NarrativeTheaterService.CompleteScene(st, judasScene, judasChoiceId)
+    assertFn(judasRes.ok == true and st.judas_state.resolved == true, "S2: Judas 2021 completes cleanly")
+    if judasChoiceId == "judas_forgive_pay" then
+        assertFn(MemoryService.Has(st, "MEM_2021_JUDAS_FORGIVE") and (not MemoryService.Has(st, "MEM_2021_JUDAS_SUE")), "P2A: judas_forgive_pay records forgive not sue")
+    else
+        assertFn(MemoryService.Has(st, "MEM_2021_JUDAS_SUE"), "P2A: judas_cut_ties records sue")
+    end
 
-    -- 2023 AI 替回 -> 2027 记忆幽灵失声 -> 2030 当面拆穿
+    -- Phase 2A：2023 AI 替回真实减免 20% 体力（至少省 1 点）+ 伤疤年代下限 >=2023 且无 2030 明牌剧透
     st.year = 2023
     assertFn(NarrativeTheaterService.ToggleAiAutoReply(st, true) == true, "S2: ToggleAiAutoReply on in 2023")
+    st.buildings.stall_stock = 10
+    st.resources.stamina = 80.0
+    local aiServe = StallService.ServeOrder(st, nil, { is_crit = false })
+    assertFn(aiServe.ok == true and aiServe.stamina_cost == 1.0 and aiServe.ai_stamina_saved == 1.0 and st.resources.stamina == 79.0, "P2A: AI reply saves >=1 stamina on ServeOrder")
+    st.buildings.office_rented = true
+    st.buildings.office_bug_active = true
+    local bugRes = StartupService.ResolveOfficeBug(st)
+    assertFn(bugRes == true and st.resources.stamina == 76.0, "P2A: AI reply saves 20% stamina on ResolveOfficeBug (4->3)")
+    local effApplied = GameState.ApplyEffects(st, { stamina = -10 })
+    assertFn(effApplied.stamina == -8.0 and effApplied.ai_stamina_saved == 2.0, "P2A: AI reply saves 20% stamina in ApplyEffects (-10->-8)")
+
+    local aiScarTest = MemoryService.AddScar(st, "SCAR_AI_COLD_REPLY", { year = 2015 })
+    assertFn(aiScarTest ~= nil and aiScarTest.year >= 2023 and string.find(tostring(aiScarTest.desc or ""), "2030", 1, true) == nil, "P2A: AI scar year floor >=2023 and no 2030 spoiler")
+
+    -- 测试：即使 ai_reply.count == 0，只要存在 SCAR_AI_COLD_REPLY 伤疤，毒舌红章必判 AI 敷衍而非守夜人！
+    st.ai_reply.count = 0
+    local scarReceipt = EndingEvaluator.BuildThermalReceipt(st, { primary_title = "测试", grade = "A", net_worth = 120000 })
+    assertFn(scarReceipt.toxic_stamp == "AI 替回感情敷衍家" or scarReceipt.toxic_stamp == "赛博周扒皮", "P2A: thermal receipt respects SCAR_AI_COLD_REPLY priority")
+
     local aiTickOk = NarrativeTheaterService.TriggerAiAutoReplyTick(st, "su_nian")
     assertFn(aiTickOk == true and st.ai_reply.count == 1 and MemoryService.HasScar(st, "SCAR_AI_COLD_REPLY"), "S2: AI reply records count & permanent scar")
     st.year = 2027
@@ -183,13 +228,36 @@ function HeadlessFuzz.RunSeed(seed, assertFn)
     local aiScene = NarrativeTheaterService.BuildAiExposed2030Scene(st)
     assertFn(NarrativeTheaterService.CompleteScene(st, aiScene, "ai_exposed_apologize").ok == true and st.ai_reply.exposed_2030 == true, "S2: 2030 AI exposed completed")
 
+    -- Phase 2A：验证 EraChoice 5 处真实 optionId 在热敏小票全服占比精准命中 + NG+ 权衡代价 + next_run_hook
+    st.stats.era_choices = {
+        era_2018_viral = "angel_pitch_fasttrack",
+        era_2020_resilience = "fair_price_supply",
+        era_2023_ai_wave = (seed % 2 == 0) and "opc_pure_ai" or "keep_brotherhood",
+        era_2030_letter = "expand_horizon",
+    }
+    local ngCfg = EraChoiceService.GetChoiceConfig("era_2018_viral", { ng_plus = true })
+    local ngOpt = ngCfg and ngCfg.options and ngCfg.options[#ngCfg.options]
+    assertFn(ngOpt ~= nil and ngOpt.is_ng_plus == true and type(ngOpt.effects) == "table" and (tonumber(ngOpt.effects.health) or 0) < 0, "P2A: NG+ prophet option has real health tradeoff")
+
     -- 毒舌热敏超市小票 & 终局元进度幂等
     local mBefore = tonumber(SaveManager.LoadMeta().total_runs) or 0
     local eval1 = EndingEvaluator.Evaluate(st, { mark_finished = true })
     EndingEvaluator.Evaluate(st, { mark_finished = true })
     assertFn((tonumber(SaveManager.LoadMeta().total_runs) or 0) == mBefore + 1, "P1-08: EndingEvaluator meta_recorded idempotent")
+    ---@type table|nil
     local tr = eval1.thermal_receipt
-    assertFn(type(tr) == "table" and type(tr.line_items) == "table" and #tr.line_items >= 5 and type(tr.toxic_stamp) == "string" and #tr.global_choice_ratios == 4, "S2: thermal_receipt complete")
+    local trOk = (type(tr) == "table" and type(tr.line_items) == "table" and #tr.line_items >= 5 and type(tr.toxic_stamp) == "string" and type(tr.global_choice_ratios) == "table" and #tr.global_choice_ratios == 4)
+    assertFn(trOk, "S2: thermal_receipt complete")
+    if type(tr) == "table" and type(tr.global_choice_ratios) == "table" then
+        ---@type table[]
+        local ratios = tr.global_choice_ratios
+        local r1 = type(ratios[1]) == "table" and ratios[1].choice_label or ""
+        local r2 = type(ratios[2]) == "table" and ratios[2].choice_label or ""
+        local r4 = type(ratios[4]) == "table" and ratios[4].choice_label or ""
+        assertFn(r1 == "拿数据切资本快轨" and r2 == "平价保供守住街坊" and r4 == "把烟火带向十座新城", "P2A: ratioCatalog aligns real EraChoice option IDs")
+        local hookText = type(tr.next_run_hook) == "string" and tr.next_run_hook or ""
+        assertFn(#hookText > 8, "P2A: thermal_receipt.next_run_hook present")
+    end
 
     -- 8. P2-01 & Save v7 往返（NaN/稀疏表清洗 + 词条盘/伤疤/AI 替回/犹大/小票账单完整落盘回读）
     assertFn(SaveManager.SCHEMA_VERSION == 7, "S2: SaveManager SCHEMA_VERSION == 7")

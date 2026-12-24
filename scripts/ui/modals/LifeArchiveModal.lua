@@ -703,30 +703,26 @@ function LifeArchiveModal.BuildLifePanel(view, callbacks, closeFn)
             end
 
         elseif tabId == "blueprint" then
-            -- 升级为可视化 4–6 格「时代风口词条盘 + 灵魂伤疤锁定栏」（保留 life_tab_blueprint 与旧 bp_node_* 兼容兜底）
-            local deckData = type(v.synergyDeck) == "table" and v.synergyDeck or nil
-            if deckData ~= nil then
-                if deckData.scars == nil and type(v.scars) == "table" then
-                    deckData.scars = v.scars
-                end
-                tabContentHost:AddChild(SynergyDeckModal.BuildDeckView(deckData, {
-                    onEquipCard = cbs.onEquipSynergyCard or cbs.onEquipCard,
-                    onUnequipSlot = cbs.onUnequipSynergySlot or cbs.onUnequipSlot,
-                    onUnlockCard = cbs.onUnlockSynergyCard or cbs.onUnlockCard,
-                }))
-            else
-                -- 兼容尚未传入 synergyDeck 的旧路径：展示带伤疤栏的词条盘导览 + 既有蓝图节点
-                tabContentHost:AddChild(SynergyDeckModal.BuildDeckView({
-                    max_slots = 4,
-                    slots = {},
-                    cards = {},
-                    scars = type(v.scars) == "table" and v.scars or {},
-                }, {}))
+            -- 二级切换：「时代风口词条盘」|「经营蓝图树」（复活 BlueprintTreeService 科技树消化蓝图点，同时 100% 保留 life_tab_blueprint 与 bp_node_* 节点）
+            local deckData = type(v.synergyDeck) == "table" and v.synergyDeck or {
+                max_slots = 4,
+                slots = {},
+                cards = {},
+                scars = type(v.scars) == "table" and v.scars or {},
+            }
+            if deckData.scars == nil and type(v.scars) == "table" then
+                deckData.scars = v.scars
             end
 
+            local synergyView = SynergyDeckModal.BuildDeckView(deckData, {
+                onEquipCard = cbs.onEquipSynergyCard or cbs.onEquipCard,
+                onUnequipSlot = cbs.onUnequipSynergySlot or cbs.onUnequipSlot,
+                onUnlockCard = cbs.onUnlockSynergyCard or cbs.onUnlockCard,
+            })
+
             local nodes = type(v.blueprintNodes) == "table" and v.blueprintNodes or {}
-            if #nodes > 0 and deckData == nil then
-                tabContentHost:AddChild(UI.Panel({
+            local bpKids = {
+                UI.Panel({
                     width = "100%",
                     flexDirection = "row",
                     justifyContent = "space-between",
@@ -745,12 +741,14 @@ function LifeArchiveModal.BuildLifePanel(view, callbacks, closeFn)
                             fontColor = COLORS.eraPurple,
                         }),
                         HUDTheme.Text({
-                            text = "点击可解锁节点立即生效",
+                            text = "点击可解锁节点永久生效",
                             fontSize = FONT_SIZE.CAPTION,
                             fontColor = COLORS.textSecondary,
                         }),
                     },
-                }))
+                }),
+            }
+            if #nodes > 0 then
                 local stallNodes, officeNodes = {}, {}
                 for _, nd in ipairs(nodes) do
                     if nd.category == "office" then
@@ -763,7 +761,7 @@ function LifeArchiveModal.BuildLifePanel(view, callbacks, closeFn)
                     if #list == 0 then
                         return
                     end
-                    tabContentHost:AddChild(HUDTheme.Text({
+                    table.insert(bpKids, HUDTheme.Text({
                         text = groupTitle,
                         fontSize = FONT_SIZE.CAPTION,
                         fontWeight = "bold",
@@ -778,7 +776,7 @@ function LifeArchiveModal.BuildLifePanel(view, callbacks, closeFn)
                         if (not unlocked) and type(nd.prereq_name) == "string" and nd.prereq_name ~= "" then
                             sub = sub .. " · 前置：" .. HUDTheme.SafeText(nd.prereq_name)
                         end
-                        tabContentHost:AddChild(HUDTheme.CardButton({
+                        table.insert(bpKids, HUDTheme.CardButton({
                             id = "bp_node_" .. tostring(nd.id),
                             tag = unlocked and "已研发" or (canUnlock and "可解锁" or "待条件"),
                             tagTone = unlocked and "green" or (canUnlock and "amber" or "muted"),
@@ -798,7 +796,102 @@ function LifeArchiveModal.BuildLifePanel(view, callbacks, closeFn)
                 end
                 addNodeGroup("摊位经营研发", COLORS.warmOrange, stallNodes)
                 addNodeGroup("创业公司研发", COLORS.techBlue, officeNodes)
+            else
+                table.insert(bpKids, HUDTheme.MultilineLabel({
+                    text = "完成每日日常与主线里程碑即可获得蓝图点，解锁后永久强化夜市摊位与创业公司。",
+                    fontSize = FONT_SIZE.BODY_SMALL,
+                    fontColor = COLORS.textSecondary,
+                    width = "100%",
+                }))
             end
+
+            local defaultSub = (v.initialBlueprintSubTab == "tree" or (v.synergyDeck == nil and #nodes > 0)) and "tree" or "synergy"
+            local synergyWrap = UI.Panel({
+                id = "life_subview_synergy",
+                width = "100%",
+                visible = (defaultSub == "synergy"),
+                children = { synergyView },
+            })
+            local bpTreeWrap = UI.Panel({
+                id = "life_subview_blueprint_tree",
+                width = "100%",
+                gap = 6,
+                visible = (defaultSub == "tree"),
+                children = bpKids,
+            })
+
+            local lblSyn = HUDTheme.Text({
+                text = "时代风口词条盘",
+                fontSize = FONT_SIZE.BODY_SMALL,
+                fontWeight = "bold",
+                fontColor = defaultSub == "synergy" and COLORS.textGold or COLORS.textSecondary,
+                pointerEvents = "none",
+            })
+            local lblTree = HUDTheme.Text({
+                text = string.format("经营蓝图树（%d点）", blueprint),
+                fontSize = FONT_SIZE.BODY_SMALL,
+                fontWeight = "bold",
+                fontColor = defaultSub == "tree" and COLORS.eraPurple or COLORS.textSecondary,
+                pointerEvents = "none",
+            })
+            local btnSyn = nil ---@type Panel|nil
+            local btnTree = nil ---@type Panel|nil
+
+            local function setSubTab(subKey)
+                local isSyn = (subKey == "synergy")
+                synergyWrap:SetVisible(isSyn)
+                bpTreeWrap:SetVisible(not isSyn)
+                if btnSyn ~= nil then
+                    btnSyn.props.backgroundColor = isSyn and COLORS.warmOrangeSoft or COLORS.glassCard
+                    btnSyn.props.borderColor = isSyn and COLORS.warmOrange or COLORS.glassBorder
+                end
+                if btnTree ~= nil then
+                    btnTree.props.backgroundColor = (not isSyn) and COLORS.eraPurpleSoft or COLORS.glassCard
+                    btnTree.props.borderColor = (not isSyn) and COLORS.eraPurple or COLORS.glassBorder
+                end
+                lblSyn.props.fontColor = isSyn and COLORS.textGold or COLORS.textSecondary
+                lblTree.props.fontColor = (not isSyn) and COLORS.eraPurple or COLORS.textSecondary
+            end
+
+            btnSyn = UI.Panel({
+                id = "life_subtab_synergy",
+                flexGrow = 1,
+                flexBasis = 0,
+                minHeight = 44,
+                borderRadius = 9,
+                backgroundColor = defaultSub == "synergy" and COLORS.warmOrangeSoft or COLORS.glassCard,
+                borderColor = defaultSub == "synergy" and COLORS.warmOrange or COLORS.glassBorder,
+                borderWidth = 1,
+                justifyContent = "center",
+                alignItems = "center",
+                pointerEvents = "auto",
+                onClick = function() setSubTab("synergy") end,
+                children = { lblSyn },
+            })
+            btnTree = UI.Panel({
+                id = "life_subtab_blueprint",
+                flexGrow = 1,
+                flexBasis = 0,
+                minHeight = 44,
+                borderRadius = 9,
+                backgroundColor = defaultSub == "tree" and COLORS.eraPurpleSoft or COLORS.glassCard,
+                borderColor = defaultSub == "tree" and COLORS.eraPurple or COLORS.glassBorder,
+                borderWidth = 1,
+                justifyContent = "center",
+                alignItems = "center",
+                pointerEvents = "auto",
+                onClick = function() setSubTab("tree") end,
+                children = { lblTree },
+            })
+
+            tabContentHost:AddChild(UI.Panel({
+                width = "100%",
+                flexDirection = "row",
+                gap = 7,
+                children = { btnSyn, btnTree },
+            }))
+            tabContentHost:AddChild(synergyWrap)
+            tabContentHost:AddChild(bpTreeWrap)
 
         elseif tabId == "daily" then
             local dailies = type(v.dailyQuests) == "table" and v.dailyQuests or {}

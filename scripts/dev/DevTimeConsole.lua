@@ -16,6 +16,7 @@ local QuestManager = require("core.QuestManager")
 local StallService = require("core.StallService")
 local NarrativeTheaterService = require("core.NarrativeTheaterService")
 local MemoryService = require("core.MemoryService")
+local WorldLayout = require("data.world_layout")
 
 ---@class DevTimeConsoleContext
 ---@field state? table
@@ -39,8 +40,9 @@ local MemoryService = require("core.MemoryService")
 ---@field bindGameState? fun(st: table, syncPlayerPos?: boolean)
 ---@field refreshHUD? fun()
 ---@field openSceneTheater? fun(spec: table, onDone?: fun(res: any, comp: any), onCancel?: fun())
----@field openLifePanel? fun(initialTab?: string)
+---@field openLifePanel? fun(initialTab?: string, initialBlueprintSubTab?: string)
 ---@field openSynergyDeckModal? fun()
+---@field openSynergyDraftModal? fun(title?: string, onDone?: fun()): boolean
 ---@field openEndingReceipt? fun(opts?: table)
 ---@field syncCookBarAndArc? fun(arcState: table|nil)
 
@@ -107,7 +109,7 @@ local function ensureEraBaseline(st, targetYear)
     st.resources.cash = math.max(tonumber(st.resources.cash) or 0.0, (targetYear >= 2023) and 88000.0 or 16800.0)
 end
 
---- 同步全部 3D 场景与 UI 到最新状态
+--- 同步全部 3D 场景、6 大篇章独立舞台、电影光影、环境氛围粒子、差异化 NPC 群像、主角换装与 UI
 ---@param r table
 ---@param h table
 local function syncAllVisuals(r, h)
@@ -116,25 +118,43 @@ local function syncAllVisuals(r, h)
         return
     end
     local yr = math.floor(tonumber(st.year) or 2015)
+    local curHour = tonumber(st.world and st.world.hour) or 19.5
+    local curWeather = tostring(st.world and st.world.weather or "clear")
     if r.street ~= nil then
         r.street:SyncFromState(st)
+        if type(r.street.SwitchChapterEnvironment) == "function" then
+            r.street:SwitchChapterEnvironment(yr)
+        end
     end
     if r.atmosphere ~= nil then
-        r.atmosphere:SetEraLightTint(yr)
-        r.atmosphere:SetTimeOfDay(tonumber(st.world and st.world.hour) or 19.5)
-        r.atmosphere:SetWeather(tostring(st.world and st.world.weather or "clear"))
+        r.atmosphere:SetWeather(curWeather)
+        if type(r.atmosphere.ApplyEraAtmosphere) == "function" then
+            r.atmosphere:ApplyEraAtmosphere(yr, curHour)
+        else
+            r.atmosphere:SetEraLightTint(yr)
+            r.atmosphere:SetTimeOfDay(curHour)
+        end
+    end
+    if r.player ~= nil and type(r.player.ApplyEraOutfit) == "function" then
+        r.player:ApplyEraOutfit(yr)
     end
     if r.npcs ~= nil then
         r.npcs:SetEra(yr)
         if r.player ~= nil then
             r.npcs:RefreshVisibility(r.player:GetPosition())
         end
+        if type(r.npcs.ApplyEraVisuals) == "function" then
+            r.npcs:ApplyEraVisuals(yr)
+        end
     end
     if r.vfx ~= nil then
+        if type(r.vfx.SetEraAmbientVfx) == "function" then
+            r.vfx:SetEraAmbientVfx(yr)
+        end
         if type(r.vfx.SetEraBgm) == "function" then
             r.vfx:SetEraBgm(yr)
         end
-        r.vfx:SetRainActive(st.world ~= nil and st.world.weather == "rain")
+        r.vfx:SetRainActive(curWeather == "rain")
         r.vfx:SetGrillSmokeActive((st.buildings and st.buildings.stall_level or 0) >= 1)
     end
     if r.stallGameplay ~= nil then
@@ -169,8 +189,235 @@ function DevTimeConsole.JumpToEra(ctx, year)
         st.year = targetYear
         st.world.era_year = targetYear
     end
+    local env = (type(WorldLayout.GetChapterEnvironment) == "function")
+        and WorldLayout.GetChapterEnvironment(targetYear) or nil
+    if type(env) == "table" and type(st.world) == "table" then
+        st.world.hour = tonumber(env.default_hour) or st.world.hour or 19.5
+        st.world.weather = tostring(env.default_weather or "clear")
+    end
     syncAllVisuals(r, h)
     return true, string.format("Jumped to %d", targetYear)
+end
+
+local ERA_SHOWCASE_QUESTS = {
+    [2018] = {
+        completed = { "MQ_01", "MQ_02", "MQ_03", "MQ_04", "MQ_05", "MQ_06", "MQ_07", "MQ_08", "MQ_09", "MQ_10" },
+        active = "MQ_02_01",
+    },
+    [2020] = {
+        completed = { "MQ_01", "MQ_02", "MQ_03", "MQ_04", "MQ_05", "MQ_06", "MQ_07", "MQ_08", "MQ_09", "MQ_10", "MQ_02_01", "MQ_02_02", "MQ_02_03" },
+        active = "MQ_03_01",
+    },
+    [2023] = {
+        completed = { "MQ_01", "MQ_02", "MQ_03", "MQ_04", "MQ_05", "MQ_06", "MQ_07", "MQ_08", "MQ_09", "MQ_10", "MQ_02_01", "MQ_02_02", "MQ_02_03", "MQ_03_01", "MQ_03_02" },
+        active = "MQ_04_01",
+    },
+    [2030] = {
+        completed = { "MQ_01", "MQ_02", "MQ_03", "MQ_04", "MQ_05", "MQ_06", "MQ_07", "MQ_08", "MQ_09", "MQ_10", "MQ_02_01", "MQ_02_02", "MQ_02_03", "MQ_03_01", "MQ_03_02", "MQ_04_01", "MQ_04_02" },
+        active = "MQ_05_01",
+    },
+    [2035] = {
+        completed = { "MQ_01", "MQ_02", "MQ_03", "MQ_04", "MQ_05", "MQ_06", "MQ_07", "MQ_08", "MQ_09", "MQ_10", "MQ_02_01", "MQ_02_02", "MQ_02_03", "MQ_03_01", "MQ_03_02", "MQ_04_01", "MQ_04_02", "MQ_05_01" },
+        active = "MQ_05_02",
+    },
+}
+
+--- 将年代实景展示态的任务卡切换为该年代真实主线（彻底消除 2018~2035 挂着「走出大学南门 0/1」穿帮）
+---@param st table
+---@param bucketYear integer
+local function applyShowcaseEraQuest(st, bucketYear)
+    local cfg = ERA_SHOWCASE_QUESTS[bucketYear]
+    if cfg == nil then
+        return
+    end
+    st.quests = st.quests or {}
+    st.quests.states = st.quests.states or {}
+    st.quests.progress = st.quests.progress or {}
+    for i = 1, #cfg.completed do
+        local qid = cfg.completed[i]
+        st.quests.states[qid] = "COMPLETED"
+        local def = QuestManager.GetDef(qid)
+        if def ~= nil then
+            st.quests.progress[qid] = def.target_count or 1
+        end
+    end
+    st.quests.completed_count = #cfg.completed
+    if type(cfg.active) == "string" and cfg.active ~= "" then
+        QuestManager.StartQuest(st, cfg.active)
+        QuestManager.SetTrackedQuest(st, cfg.active)
+    end
+end
+
+--- 1b. 6 大篇章电影级实景展示预设（2015 / 2018 / 2020 / 2023 / 2030 / 2035）
+--- 一次切齐：独立 3D 场景舞台 + 双方向光电影光影/天空/雾效 + 篇章氛围粒子 + 差异化 NPC 群像/服装 + 最佳构图机位
+---@param ctx DevTimeConsoleContext
+---@param year integer
+---@return boolean ok, string msg
+function DevTimeConsole.SetupEraShowcase(ctx, year)
+    local r, h = resolveCtx(ctx)
+    if not r.initialized then
+        return false, "not_initialized"
+    end
+    local targetYear = math.floor(tonumber(year) or 2015)
+    local env = (type(WorldLayout.GetChapterEnvironment) == "function")
+        and WorldLayout.GetChapterEnvironment(targetYear) or nil
+    local bucketYear = (env and env.year) or targetYear
+    local defaultHour = (env and tonumber(env.default_hour)) or 19.8
+    local defaultWeather = (env and tostring(env.default_weather or "clear")) or "clear"
+
+    if type(h.setTestPresetFreeze) == "function" then
+        h.setTestPresetFreeze(true)
+    end
+    if type(h.resetAllUiAndModals) == "function" then
+        h.resetAllUiAndModals()
+    end
+    if r.npcs ~= nil then
+        r.npcs:ClearCustomers()
+        if type(r.npcs.SetSuNianRainRescue) == "function" then
+            r.npcs:SetSuNianRainRescue(false)
+        end
+    end
+
+    local s = GameState.New({ regret_id = "REGRET_01" })
+    s.year = bucketYear
+    s.world.era_year = bucketYear
+    s.world.hour = defaultHour
+    s.world.weather = defaultWeather
+    s.buildings.stall_level = (bucketYear >= 2035) and 4 or ((bucketYear >= 2023) and 3 or ((bucketYear >= 2018) and 2 or 1))
+    s.buildings.stall_stock = 24
+    s.buildings.stall_cashbox = 280.0
+    s.buildings.rain_awning_up = (bucketYear == 2020)
+    s.buildings.has_parttime_helper = (bucketYear >= 2018)
+    if bucketYear >= 2018 then
+        s.buildings.office_rented = true
+        s.buildings.office_prototype_done = true
+        s.buildings.office_slots = { true, true, bucketYear >= 2023, bucketYear >= 2023 }
+        s.startup.active = true
+        s.startup.bp_signed = true
+        s.startup.pmf = (bucketYear >= 2023) and 82.0 or 54.0
+        s.startup.company_cash = (bucketYear >= 2023) and 92000.0 or 26000.0
+    end
+    s.resources.cash = (bucketYear >= 2035) and 288000.0
+        or ((bucketYear >= 2030) and 168000.0
+            or ((bucketYear >= 2023) and 88000.0
+                or ((bucketYear >= 2020) and 36500.0
+                    or ((bucketYear >= 2018) and 18800.0 or 1680.0))))
+    s.resources.reputation = (bucketYear >= 2035) and 210 or ((bucketYear >= 2023) and 150 or ((bucketYear >= 2018) and 92 or 38))
+    QuestManager.Init(s)
+    applyShowcaseEraQuest(s, bucketYear)
+
+    if type(h.setState) == "function" then
+        h.setState(s)
+    end
+    if type(h.bindGameState) == "function" then
+        h.bindGameState(s, false)
+    end
+
+    r, h = resolveCtx(ctx)
+    if r.state ~= nil then
+        applyShowcaseEraQuest(r.state, bucketYear)
+    end
+    if r.worldOverlay ~= nil then
+        r.worldOverlay:ClearAll()
+    end
+
+    -- 显式同步三赛道全部篇章视觉能力（场景舞台 + 电影光影/天空/雾效 + 环境粒子 + NPC 群像 + 主角换装）
+    if r.street ~= nil then
+        r.street:SetEra(bucketYear)
+        if type(r.street.SwitchChapterEnvironment) == "function" then
+            r.street:SwitchChapterEnvironment(bucketYear)
+        end
+        r.street:SetMonumentLit(bucketYear >= 2018)
+    end
+    if r.atmosphere ~= nil then
+        r.atmosphere:SetWeather(defaultWeather)
+        if type(r.atmosphere.ApplyEraAtmosphere) == "function" then
+            r.atmosphere:ApplyEraAtmosphere(bucketYear, defaultHour)
+        else
+            r.atmosphere:SetEraLightTint(bucketYear)
+            r.atmosphere:SetTimeOfDay(defaultHour)
+        end
+    end
+    if r.vfx ~= nil then
+        if type(r.vfx.SetEraAmbientVfx) == "function" then
+            r.vfx:SetEraAmbientVfx(bucketYear)
+        end
+        if type(r.vfx.SetEraBgm) == "function" then
+            r.vfx:SetEraBgm(bucketYear)
+        end
+        r.vfx:SetRainActive(defaultWeather == "rain")
+        r.vfx:SetGrillSmokeActive(true)
+    end
+
+    local pSpot = (env and env.player_spot) or { x = 0.4, z = -18.4, yaw = 172.0 }
+    if r.player ~= nil then
+        if type(r.player.SetCarryingBox) == "function" then
+            r.player:SetCarryingBox(false)
+        end
+        if type(r.player.SetSpatulaVisible) == "function" then
+            r.player:SetSpatulaVisible(false)
+        end
+        if type(r.player.ApplyEraOutfit) == "function" then
+            r.player:ApplyEraOutfit(bucketYear)
+        end
+        r.player:Teleport(pSpot.x or 0.4, pSpot.z or -18.4, pSpot.yaw or 172.0)
+    end
+
+    if r.npcs ~= nil then
+        r.npcs:SetEra(bucketYear)
+        if env and type(env.featured_npcs) == "table" then
+            for _, fn in ipairs(env.featured_npcs) do
+                if type(fn) == "table" and type(fn.id) == "string" then
+                    r.npcs:SetNpcEnabled(fn.id, true)
+                    if type(r.npcs.SetNpcPatrolEnabled) == "function" then
+                        r.npcs:SetNpcPatrolEnabled(fn.id, false)
+                    end
+                    r.npcs:SetNpcPosition(fn.id, fn.x or 0.0, fn.z or -19.5, fn.yaw or 160.0)
+                end
+            end
+        end
+        local focusP = (r.player ~= nil and r.player:GetPosition()) or Vector3(pSpot.x or 0.4, 0.0, pSpot.z or -18.4)
+        r.npcs:RefreshVisibility(focusP)
+        if type(r.npcs.ApplyEraVisuals) == "function" then
+            r.npcs:ApplyEraVisuals(bucketYear)
+        end
+        r.npcs:Update(0.016, focusP, { pausePatience = true })
+    end
+
+    -- 设定最佳篇章电影构图机位（完整展现全新门楼/建筑/地表/天空光影 + 前景主角与差异化 NPC）
+    if r.player ~= nil then
+        local cPos = (env and env.showcase_cam_pos) or { x = 6.8, y = 4.8, z = -10.8 }
+        local cLook = (env and env.showcase_cam_look) or { x = -1.0, y = 2.4, z = -25.8 }
+        local cFov = (env and tonumber(env.showcase_fov)) or 52.0
+        r.player:SetCustomCameraShot(
+            Vector3(cPos.x, cPos.y, cPos.z),
+            Vector3(cLook.x, cLook.y, cLook.z),
+            cFov
+        )
+    end
+
+    if r.minimalHud ~= nil then
+        r.minimalHud:SetVisible(true)
+        r.minimalHud:SetContextAction(nil)
+    end
+    if type(h.syncCookBarAndArc) == "function" then
+        h.syncCookBarAndArc(nil)
+    end
+    if type(h.refreshHUD) == "function" then
+        h.refreshHUD()
+    end
+    if r.atmosphere ~= nil then
+        r.atmosphere:Update(0.016)
+    end
+    if r.vfx ~= nil and r.player ~= nil then
+        r.vfx:Update(0.016, r.player:GetPosition())
+    end
+    if r.worldOverlay ~= nil and r.player ~= nil then
+        r.worldOverlay:PostUpdate(0.016, r.player:GetCamera(), r.player:GetCameraNode())
+    end
+
+    local chName = (env and env.name) or tostring(bucketYear)
+    return true, string.format("era_showcase_%d:%s", bucketYear, chName)
 end
 
 --- 2. 一键触发四大时代黑天鹅大考剧场（2015 / 2018 / 2020 / 2023）
@@ -226,9 +473,16 @@ local function snapTheaterCameraToNpc(r, h, targetNpcId)
         r.worldOverlay:ClearAll()
     end
     local targetPos = nil
+    local curEraYr = math.floor(tonumber(r.state and r.state.year) or 2015)
     if r.npcs ~= nil and type(r.npcs.GetNpcNode) == "function" then
         if targetNpcId == "su_nian" then
             r.npcs:SetSuNianRainRescue(false)
+        end
+        if type(r.npcs.SetNpcEnabled) == "function" then
+            r.npcs:SetNpcEnabled(targetNpcId, true)
+        end
+        if type(r.npcs.ApplyEraVisuals) == "function" then
+            r.npcs:ApplyEraVisuals(curEraYr)
         end
         local n = r.npcs:GetNpcNode(targetNpcId)
         if n ~= nil then
@@ -242,14 +496,22 @@ local function snapTheaterCameraToNpc(r, h, targetNpcId)
         if type(r.player.SetCarryingBox) == "function" then
             r.player:SetCarryingBox(false)
         end
-        local standX = targetPos.x + (targetNpcId == "su_nian" and -0.80 or 1.45)
-        local standZ = targetPos.z + (targetNpcId == "su_nian" and 2.20 or 1.85)
+        if type(r.player.ApplyEraOutfit) == "function" then
+            r.player:ApplyEraOutfit(curEraYr)
+        end
+        -- 苏念位于 (-7.5, -12.5)，西侧 2m 为南门纪念碑 (-9.5, -12.5)；主角站东侧空旷广场 (+0.90, +2.15) 配合 5 射线避障机位彻底通透零遮挡
+        local standX = targetPos.x + (targetNpcId == "su_nian" and 0.90 or 1.45)
+        local standZ = targetPos.z + (targetNpcId == "su_nian" and 2.15 or 1.85)
         local faceNpcYaw = math.deg(math.atan(targetPos.x - standX, targetPos.z - standZ))
         r.player:Teleport(standX, standZ, faceNpcYaw)
         if r.npcs ~= nil and type(r.npcs.SetNpcPosition) == "function" then
             local npcToPlayerYaw = math.deg(math.atan(standX - targetPos.x, standZ - targetPos.z))
             r.npcs:SetNpcPosition(targetNpcId, targetPos.x, targetPos.z, npcToPlayerYaw)
             r.npcs:RefreshVisibility(targetPos)
+            if type(r.npcs.ApplyEraVisuals) == "function" then
+                r.npcs:ApplyEraVisuals(curEraYr)
+            end
+            r.npcs:Update(0.016, Vector3(standX, 0.0, standZ), { pausePatience = true })
         end
         r.player:ClearCustomCameraShot()
         if type(r.player.EnterTheaterCamera) == "function" then
@@ -323,6 +585,12 @@ function DevTimeConsole.TriggerAiExposed2030(ctx, opts)
         r.atmosphere:SetTimeOfDay(19.6)
         r.atmosphere:SetWeather("clear")
     end
+    if r.npcs ~= nil then
+        r.npcs:SetEra(2030)
+        if type(r.npcs.ApplyEraVisuals) == "function" then
+            r.npcs:ApplyEraVisuals(2030)
+        end
+    end
 
     local nt = NarrativeTheaterService --[[@as any]]
     if type(nt.ToggleAiAutoReply) == "function" then
@@ -394,20 +662,86 @@ function DevTimeConsole.OpenSynergyDeck(ctx)
         end
     end
 
-    -- 写入 1 枚伤疤示范（展示「商业归肉鸽，道德归伤疤」红锁伤疤栏）
-    st.memory = st.memory or {}
-    st.memory.scars = st.memory.scars or {}
-    st.memory.scars["scar_ai_reply"] = true
+    -- 写入 1 枚符合当前年代护栏的伤疤示范（展示「商业归肉鸽，道德归伤疤」红锁伤疤栏）
+    local demoScarId = (math.floor(tonumber(st.year) or 2018) >= 2023) and "SCAR_AI_COLD_REPLY" or "SCAR_PREFAB_SHORTCUT"
+    if type(MemoryService.AddScar) == "function" then
+        pcall(MemoryService.AddScar, st, demoScarId, { year = math.floor(tonumber(st.year) or 2018), source = "dev_demo" })
+    else
+        st.memory = st.memory or {}
+        st.memory.scars = st.memory.scars or {}
+        st.memory.scars[demoScarId] = true
+    end
 
     syncAllVisuals(r, h)
     if type(h.openSynergyDeckModal) == "function" then
         h.openSynergyDeckModal()
         return true, "synergy_deck_opened"
     elseif type(h.openLifePanel) == "function" then
-        h.openLifePanel("blueprint")
+        h.openLifePanel("blueprint", "synergy")
         return true, "synergy_deck_opened"
     end
     return false, "no_openSynergyDeckModal"
+end
+
+--- 5b. 一键打开「时代风口 · 商业词条三选一」轻肉鸽发牌弹窗
+---@param ctx DevTimeConsoleContext
+---@return boolean ok, string msg
+function DevTimeConsole.OpenSynergyDraft(ctx)
+    local r, h = resolveCtx(ctx)
+    local st = r.state
+    if type(st) ~= "table" then
+        return false, "no_state"
+    end
+    if type(h.resetAllUiAndModals) == "function" then
+        h.resetAllUiAndModals()
+    end
+    local yr = math.max(2020, math.floor(tonumber(st.year) or 2020))
+    if yr > math.floor(tonumber(st.year) or 2015) then
+        st.year = yr
+        st.world = st.world or {}
+        st.world.era_year = yr
+    end
+    ensureEraBaseline(st, yr)
+
+    -- 预清其余槽位并在第 1 格预装飞轮起点卡 syn_night_lantern_queue，确保展示「1/5 槽位」与候选卡闪金「烟火流量飞轮 x1.65!」预告徽标
+    local synergySvc = tryRequire("core.EraSynergyService")
+    if synergySvc ~= nil and type(synergySvc.EquipCard) == "function" then
+        if type(synergySvc.UnequipSlot) == "function" then
+            for sIdx = 1, 6 do
+                pcall(synergySvc.UnequipSlot, st, sIdx)
+            end
+        end
+        pcall(synergySvc.EquipCard, st, "syn_night_lantern_queue", 1)
+    end
+
+    syncAllVisuals(r, h)
+    if type(h.openSynergyDraftModal) == "function" then
+        local opened = h.openSynergyDraftModal(string.format("%d 时代风口 · 商业词条三选一", yr))
+        return opened == true, opened and "synergy_draft_opened" or "synergy_draft_empty"
+    end
+    return false, "no_openSynergyDraftModal"
+end
+
+--- 5c. 一键直达复活后的「经营蓝图科技树」子页（预置 10 点蓝图点可直观验收集点与解锁）
+---@param ctx DevTimeConsoleContext
+---@return boolean ok, string msg
+function DevTimeConsole.OpenBlueprintTree(ctx)
+    local r, h = resolveCtx(ctx)
+    local st = r.state
+    if type(st) ~= "table" then
+        return false, "no_state"
+    end
+    if type(h.resetAllUiAndModals) == "function" then
+        h.resetAllUiAndModals()
+    end
+    ensureEraBaseline(st, math.max(2018, math.floor(tonumber(st.year) or 2018)))
+    st.resources.blueprint = math.max(tonumber(st.resources.blueprint) or 0, 10)
+    syncAllVisuals(r, h)
+    if type(h.openLifePanel) == "function" then
+        h.openLifePanel("blueprint", "tree")
+        return true, "blueprint_tree_opened"
+    end
+    return false, "no_openLifePanel"
 end
 
 --- 6. 一键注入丰富的真实事迹并打开毒舌「平行人生热敏超市小票」终局页面
@@ -447,6 +781,14 @@ function DevTimeConsole.OpenThermalReceipt(ctx)
     end
     GameState.AddMilestone(st, "stall_lv4", "建成 Lv4 临街玻璃门实体旗舰店")
     GameState.AddMilestone(st, "finale_2035", "2035 大学南门毕业 20 周年重逢")
+
+    -- 写入 4 组实装时代抉择 ID，确保热敏小票右下角「平行宇宙全服选择占比」真实匹配对齐后的玩家选择
+    st.stats = st.stats or {}
+    st.stats.era_choices = st.stats.era_choices or {}
+    st.stats.era_choices.era_2018_viral = "angel_pitch_fasttrack"
+    st.stats.era_choices.era_2020_resilience = "fair_price_supply"
+    st.stats.era_choices.era_2023_ai_wave = "opc_pure_ai"
+    st.stats.era_choices.era_2030_letter = "expand_horizon"
 
     syncAllVisuals(r, h)
     if type(h.openEndingReceipt) == "function" then

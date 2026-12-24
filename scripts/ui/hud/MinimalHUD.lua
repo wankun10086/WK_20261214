@@ -31,6 +31,7 @@ local FONT_SIZE = HUDTheme.FONT_SIZE
 ---@field onOpenStall? fun()
 ---@field onOpenStartup? fun()
 ---@field onOpenLife? fun()
+---@field onOpenSynergy? fun()
 ---@field onOpenPhoneFeed? fun()
 ---@field onOpenTravel? fun()
 ---@field onOpenSettings? fun()
@@ -99,6 +100,9 @@ local FONT_SIZE = HUDTheme.FONT_SIZE
 ---@field travelQuestHighlight? boolean
 ---@field unlockedDistrictCount? integer
 ---@field timedCommission? { title: string, remaining: number, total: number }|nil
+---@field synergyMult? number
+---@field synergyEmptySlots? integer
+---@field synergyComboName? string|nil
 
 ---@class MinimalHUDNoticeItem
 ---@field text string
@@ -158,6 +162,13 @@ local FONT_SIZE = HUDTheme.FONT_SIZE
 ---@field runwayBox_ Panel
 ---@field runwayPill_ Panel
 ---@field runwayLabel_ Label
+---@field synergyBtn_ Panel
+---@field synergyPill_ Panel
+---@field synergyLabel_ Label
+---@field synergyDot_ Panel
+---@field synergyHasEmpty_ boolean
+---@field synergyPulsePhase_ number
+---@field lastSynergyPillKey_ string
 ---@field jumpDuskBtn_ Panel
 ---@field jumpDuskPill_ Panel
 ---@field jumpDuskLabel_ Label
@@ -691,6 +702,70 @@ function MinimalHUD:Init(callbacks)
         children = { self.runwayPill_ },
     })
 
+    -- 一级轻量化「时代风口词条盘」直达胶囊（hud_btn_synergy：空槽亮琥珀呼吸点、飞轮激活亮金色倍率）
+    self.synergyHasEmpty_ = false
+    self.synergyPulsePhase_ = 0.0
+    self.lastSynergyPillKey_ = ""
+    self.synergyLabel_ = HUDTheme.Text({
+        id = "hudSynergyLabel",
+        text = "词条 x1.00",
+        fontSize = FONT_SIZE.CAPTION,
+        fontWeight = "bold",
+        fontColor = COLORS.textGold,
+        flexShrink = 0,
+        pointerEvents = "none",
+    })
+    self.synergyDot_ = UI.Panel({
+        id = "hudSynergyDot",
+        width = 7,
+        height = 7,
+        borderRadius = 999,
+        backgroundColor = COLORS.warmAmber,
+        visible = false,
+        flexShrink = 0,
+        pointerEvents = "none",
+    })
+    self.synergyPill_ = UI.Panel({
+        height = 24,
+        paddingHorizontal = 8,
+        gap = 4,
+        borderRadius = 12,
+        backgroundColor = { 44, 32, 16, 224 },
+        borderColor = { COLORS.warmAmber[1], COLORS.warmAmber[2], COLORS.warmAmber[3], 150 },
+        borderWidth = 1,
+        flexDirection = "row",
+        alignItems = "center",
+        justifyContent = "center",
+        pointerEvents = "none",
+        children = {
+            VectorIcons.Icon("sparkle", { size = 11, color = COLORS.warmAmber }),
+            self.synergyLabel_,
+            self.synergyDot_,
+        },
+    })
+    self.synergyBtn_ = UI.Panel({
+        id = "hud_btn_synergy",
+        minHeight = 44,
+        marginVertical = -10,
+        justifyContent = "center",
+        alignItems = "center",
+        backgroundColor = COLORS.transparent,
+        flexShrink = 0,
+        pointerEvents = "auto",
+        onClick = function()
+            if self.controlsHidden_ or self.topBarDisabled_ or self.modalHidden_ then
+                return
+            end
+            self:CloseDrawers_()
+            if type(self.callbacks_.onOpenSynergy) == "function" then
+                self.callbacks_.onOpenSynergy()
+            elseif type(self.callbacks_.onOpenLife) == "function" then
+                self.callbacks_.onOpenLife()
+            end
+        end,
+        children = { self.synergyPill_ },
+    })
+
     local topSecondaryRow = HUDTheme.GlassPanel({
         id = "hudTopSecondaryRow",
         paddingHorizontal = 9,
@@ -716,6 +791,7 @@ function MinimalHUD:Init(callbacks)
                 },
             }),
             self.staminaBox_,
+            self.synergyBtn_,
             self.runwayBox_,
         },
     })
@@ -1480,6 +1556,39 @@ function MinimalHUD:SetEraYear(year)
     self.topCapsule_.props.borderColor = { pal.accent[1], pal.accent[2], pal.accent[3], 102 }
 end
 
+--- 更新顶栏一级「词条」直达胶囊状态（空槽亮琥珀呼吸点，激活飞轮高亮金色倍率）
+---@param mult number|nil 当前综合/飞轮倍率（如 1.00 / 1.65）
+---@param emptySlots integer|nil 当前未装配空槽数量
+---@param comboName? string|nil 当前已激活主飞轮组合名
+function MinimalHUD:SetSynergyPillState(mult, emptySlots, comboName)
+    local mVal = tonumber(mult) or 1.0
+    local emptyCnt = math.max(0, math.floor(tonumber(emptySlots) or 0))
+    local hasCombo = (type(comboName) == "string" and comboName ~= "") or (mVal >= 1.05)
+    local key = string.format("%" .. ".2f|%d|%s", mVal, emptyCnt, hasCombo and "C" or "N")
+    self.synergyHasEmpty_ = (emptyCnt > 0)
+    self.synergyDot_:SetVisible(self.synergyHasEmpty_)
+    if key == self.lastSynergyPillKey_ then
+        return
+    end
+    self.lastSynergyPillKey_ = key
+    if hasCombo then
+        self.synergyLabel_:SetText(string.format("词条 x%" .. ".2f", mVal))
+        self.synergyLabel_.props.fontColor = COLORS.textGold
+        self.synergyPill_.props.backgroundColor = { 76, 46, 14, 240 }
+        self.synergyPill_.props.borderColor = COLORS.textGold
+    elseif emptyCnt > 0 then
+        self.synergyLabel_:SetText(string.format("词条·空%d", emptyCnt))
+        self.synergyLabel_.props.fontColor = COLORS.warmAmber
+        self.synergyPill_.props.backgroundColor = { 48, 34, 16, 232 }
+        self.synergyPill_.props.borderColor = COLORS.warmAmber
+    else
+        self.synergyLabel_:SetText(string.format("词条 x%" .. ".2f", mVal))
+        self.synergyLabel_.props.fontColor = COLORS.textSecondary
+        self.synergyPill_.props.backgroundColor = { 34, 28, 22, 212 }
+        self.synergyPill_.props.borderColor = COLORS.glassBorderStrong
+    end
+end
+
 --- 更新手机未读数红点状态（可供外部服务直接调用）
 ---@param count integer
 function MinimalHUD:SetUnreadFeedCount(count)
@@ -1923,12 +2032,21 @@ function MinimalHUD:Update(dt)
             self.cookVipBanner_.props.borderColor = { 255, 224, 122, glowA }
         end
     end
+    if self.synergyHasEmpty_ and self.synergyDot_ ~= nil and self.synergyDot_:IsVisible() then
+        self.synergyPulsePhase_ = self.synergyPulsePhase_ + step * 5.2
+        local w = 0.5 + 0.5 * math.sin(self.synergyPulsePhase_)
+        self.synergyDot_.props.backgroundColor = { 255, 206, 84, math.floor(135 + 120 * w + 0.5) }
+    end
 end
 
 ---@param view MinimalHUDStateView
 function MinimalHUD:Refresh(view)
     if type(view) ~= "table" then
         return
+    end
+
+    if view.synergyMult ~= nil or view.synergyEmptySlots ~= nil or view.synergyComboName ~= nil then
+        self:SetSynergyPillState(view.synergyMult, view.synergyEmptySlots, view.synergyComboName)
     end
 
     -- 1. 年代氛围色同步 + 时钟与时段

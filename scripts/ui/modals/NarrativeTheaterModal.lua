@@ -168,24 +168,88 @@ local function isNumericSpoilerTag(text)
     return false
 end
 
---- 截断单行脑内声音微徽章（保持 6.1 寸横屏极克制，避免堆成第二堵字墙）
+local VOICE_PREFIXES = {
+    "2026残响：",
+    "2026残响:",
+    "2026记忆幽灵：",
+    "2026记忆幽灵:",
+    "现实算盘精：",
+    "现实算盘精:",
+    "现实算盘：",
+    "现实算盘:",
+    "22岁少年气：",
+    "22岁少年气:",
+    "少年气：",
+    "少年气:",
+}
+
+---@param raw string
+---@return string
+local function stripVoicePrefix(raw)
+    local s = tostring(raw or "")
+    for _, pref in ipairs(VOICE_PREFIXES) do
+        local plen = #pref
+        if #s >= plen and string.sub(s, 1, plen) == pref then
+            s = string.sub(s, plen + 1)
+            break
+        end
+    end
+    -- 仅剥离首部 ASCII 水平空白（不用 %s+ 避免任何多字节误伤）
+    s = string.gsub(s, "^[ \t]+", "")
+    return s
+end
+
+--- 截断单行脑内声音微徽章（按 UTF-8 首字节安全步进，并彻底剔除任何非法残留续字节确保 NanoVG 完整渲染）
 ---@param raw string
 ---@param maxChars integer
 ---@return string
 local function clampMicroThought(raw, maxChars)
     local clean = HUDTheme.SafeWrapText(raw)
+    local parts = {}
     local count = 0
     local pos = 1
     local len = #clean
     while pos <= len do
-        local nextPos = utf8.offset(clean, 2, pos) or (len + 1)
-        count = count + 1
-        if count > maxChars then
-            return string.sub(clean, 1, pos - 1) .. "…"
+        local b = string.byte(clean, pos) or 0
+        local charLen = 1
+        if b >= 240 then
+            charLen = 4
+        elseif b >= 224 then
+            charLen = 3
+        elseif b >= 192 then
+            charLen = 2
+        elseif b >= 128 then
+            -- 显式剔除残留孤立 UTF-8 续字节（不进入输出串，防止 NanoVG 整段拒渲染）
+            pos = pos + 1
+            charLen = 0
         end
-        pos = nextPos
+        if charLen > 0 then
+            if pos + charLen - 1 > len then
+                break
+            end
+            -- 校验多字节后续字节确为合法 UTF-8 续字节 (128..191)
+            local valid = true
+            for k = 1, charLen - 1 do
+                local cb = string.byte(clean, pos + k) or 0
+                if cb < 128 or cb > 191 then
+                    valid = false
+                    break
+                end
+            end
+            if not valid then
+                pos = pos + 1
+            else
+                count = count + 1
+                if count > maxChars then
+                    table.insert(parts, "…")
+                    break
+                end
+                table.insert(parts, string.sub(clean, pos, pos + charLen - 1))
+                pos = pos + charLen
+            end
+        end
     end
-    return clean
+    return table.concat(parts)
 end
 
 --- 解析 3 声部脑内微徽章视觉配色（youth 钨丝琥珀金 / calc 冷静钛青 / ghost 幽微紫 / ghost_dead 雪花灰信号中断）
@@ -710,10 +774,13 @@ function NarrativeTheaterModal.BuildEmbeddedTheater(spec, opts)
                 npcId = cs.speakerId,
                 portraitKey = cs.portraitKey,
                 name = cs.speakerName,
+                role = cs.role,
+                eraYear = eraYear,
+                tilt = 0,
                 mood = cs.mood or "neutral",
-                mode = "stage",
-                width = 216,
-                height = 324,
+                mode = "polaroid",
+                width = 218,
+                height = 304,
             })
             MotionKit.FocusPortrait(centerWrap, true, fastMode)
             MotionKit.BreathePortrait(centerWrap, { fast = fastMode })
@@ -735,10 +802,13 @@ function NarrativeTheaterModal.BuildEmbeddedTheater(spec, opts)
                     npcId = ls.speakerId,
                     portraitKey = ls.portraitKey,
                     name = ls.speakerName,
+                    role = ls.role,
+                    eraYear = eraYear,
+                    tilt = -2.4,
                     mood = isLeftActive and (beat.mood or ls.mood) or ls.mood,
-                    mode = "stage",
+                    mode = "polaroid",
                     width = 216,
-                    height = 324,
+                    height = 300,
                 })
                 MotionKit.FocusPortrait(leftWrap, isLeftActive, fastMode)
                 if isLeftActive then
@@ -755,10 +825,13 @@ function NarrativeTheaterModal.BuildEmbeddedTheater(spec, opts)
                     npcId = rs.speakerId,
                     portraitKey = rs.portraitKey,
                     name = rs.speakerName,
+                    role = rs.role,
+                    eraYear = eraYear,
+                    tilt = 2.4,
                     mood = isRightActive and (beat.mood or rs.mood) or rs.mood,
-                    mode = "stage",
+                    mode = "polaroid",
                     width = 216,
-                    height = 324,
+                    height = 300,
                 })
                 MotionKit.FocusPortrait(rightWrap, isRightActive, fastMode)
                 if isRightActive then
@@ -862,12 +935,7 @@ function NarrativeTheaterModal.BuildEmbeddedTheater(spec, opts)
         if hasThoughtText or isGhostDead then
             -- 最多 1 枚 <=22 字 3 声部着色脑内微徽章，绝对定位于舞台左下（绝不顶起立绘）
             local vStyle = resolveInnerVoiceStyle(beat, eraYear)
-            local rawThought = hasThoughtText and tostring(beat.innerThought) or ""
-            rawThought = string.gsub(rawThought, "^2026残响[：:]%s*", "")
-            rawThought = string.gsub(rawThought, "^2026记忆幽灵[：:]%s*", "")
-            rawThought = string.gsub(rawThought, "^现实算盘精?[：:]%s*", "")
-            rawThought = string.gsub(rawThought, "^22岁少年气[：:]%s*", "")
-            rawThought = string.gsub(rawThought, "^少年气[：:]%s*", "")
+            local rawThought = hasThoughtText and stripVoicePrefix(beat.innerThought) or ""
             local displayThought = (rawThought ~= "") and clampMicroThought(rawThought, 22) or vStyle.fallbackText
             microThoughtBadge = UI.Panel({
                 id = "theater_inner_voice_badge",

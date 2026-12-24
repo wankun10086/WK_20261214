@@ -813,6 +813,25 @@ function GameState.AdjustNpcRelation(state, npcId, delta, statusText)
     end
 end
 
+--- 计算真实体力消耗（开启 2023+ AI 自动替回时真实减免 20% 体力消耗，至少省 1 点）
+---@param state table|nil
+---@param baseCost number
+---@return number effectiveCost, number savedAmount
+function GameState.CalcEffectiveStaminaCost(state, baseCost)
+    local cost = math.max(0.0, GameState.SafeNum(baseCost, 0.0))
+    if cost <= 0.0 then
+        return 0.0, 0.0
+    end
+    local aiEnabled = (type(state) == "table" and type(state.ai_reply) == "table" and state.ai_reply.enabled == true)
+    if not aiEnabled then
+        return cost, 0.0
+    end
+    local saved = math.max(1.0, math.floor(cost * 0.20 + 0.5))
+    local eff = math.max(0.0, cost - saved)
+    local actualSaved = math.max(0.0, cost - eff)
+    return eff, actualSaved
+end
+
 --- 统一安全施加效果表（兼容 QuestDef.rewards 与通用事件效果）
 ---@param state table
 ---@param effects table|nil
@@ -837,6 +856,13 @@ function GameState.ApplyEffects(state, effects)
     end
     if effects.stamina ~= nil then
         local d = GameState.SafeNum(effects.stamina, 0.0)
+        if d < 0.0 then
+            local effCost, saved = GameState.CalcEffectiveStaminaCost(state, -d)
+            d = -effCost
+            if saved > 0.0 then
+                applied.ai_stamina_saved = saved
+            end
+        end
         res.stamina = GameState.Clamp(res.stamina + d, 0.0, res.stamina_max)
         applied.stamina = d
     end

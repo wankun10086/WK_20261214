@@ -9,6 +9,7 @@
 -- ============================================================================
 
 require("urhox-libs.Camera.ThirdPersonCamera")
+local PropBuilder = require("urhox-libs/Geometry/PropBuilder")
 local GameConfig = require("config.GameConfig")
 local MaterialLibrary = require("world.MaterialLibrary")
 local PropFactory = require("world.PropFactory")
@@ -17,6 +18,13 @@ local PropFactory = require("world.PropFactory")
 ---@field scene_ Scene
 ---@field node_ Node
 ---@field modelNode_ Node
+---@field outfitRoot_ Node|nil
+---@field outfitVariants_ table<string, Node>
+---@field rainUmbrellaNode_ Node|nil
+---@field outfitTarget_ CharacterOutfitTarget|nil
+---@field hairSlots_ { model: AnimatedModel, index: integer }[]
+---@field shoeSlots_ { model: AnimatedModel, index: integer }[]
+---@field currentEraOutfitKey_ string
 ---@field carryBoxNode_ Node
 ---@field spatulaRoot_ Node|nil
 ---@field spatulaFlipTimer_ number
@@ -70,6 +78,110 @@ local OUTER_NORTH_MAX_X = 17.5
 
 ---@class PlayerController
 local PlayerController = {}
+
+---@type table<string, PropBuilderProp>
+local playerOutfitPropCache_ = {}
+
+---@param prop PropBuilderProp
+---@return table<string, Material>
+local function resolvePlayerStyleMaterials(prop)
+    local mats = {}
+    for _, entry in ipairs(prop.models) do
+        for _, name in ipairs(entry.materials) do
+            if mats[name] == nil then
+                mats[name] = MaterialLibrary.Get(name)
+            end
+        end
+    end
+    return mats
+end
+
+---@param parent Node
+---@param cacheKey string
+---@param buildFn fun(b: PropBuilder)
+---@return Node
+local function attachPlayerOutfitMesh(parent, cacheKey, buildFn)
+    local holder = parent:CreateChild("PlayerOutfit_" .. cacheKey)
+    holder:AddTag(GameConfig.NO_STATIC_MERGE_TAG)
+    local prop = playerOutfitPropCache_[cacheKey]
+    if prop == nil then
+        local b = PropBuilder.new()
+        buildFn(b)
+        prop = b:Build()
+        playerOutfitPropCache_[cacheKey] = prop
+    end
+    PropBuilder.Attach(holder, prop, resolvePlayerStyleMaterials(prop))
+    return holder
+end
+
+---@param node Node|nil
+---@param out AnimatedModel[]
+local function collectPlayerAnimatedModels(node, out)
+    if node == nil then
+        return
+    end
+    local am = node:GetComponent("AnimatedModel", false) --[[@as AnimatedModel|nil]]
+    if am ~= nil then
+        table.insert(out, am)
+    end
+    local count = node:GetNumChildren(false)
+    for i = 0, count - 1 do
+        local child = node:GetChild(i)
+        if child ~= nil then
+            collectPlayerAnimatedModels(child, out)
+        end
+    end
+end
+
+---@param b PropBuilder
+---@param apronCol Color
+---@param trimCol Color
+local function addPlayerTailoredApron(b, apronCol, trimCol)
+    -- 贴胸薄布围兜 + 挂颈细带
+    b:Add("vcol_matte", ChamferBoxGeometry(0.24, 0.26, 0.020, 0.007):Translate(0.0, 0.99, 0.118), { color = apronCol })
+    b:Add("vcol_matte", ChamferBoxGeometry(0.020, 0.14, 0.014, 0.004):Translate(-0.082, 1.17, 0.105), { color = trimCol })
+    b:Add("vcol_matte", ChamferBoxGeometry(0.020, 0.14, 0.014, 0.004):Translate(0.082, 1.17, 0.105), { color = trimCol })
+    -- 环腰细系带 + 前片微倾下摆与两侧翼（背部清爽露原衣裤，零短裤穿模）
+    b:Add("vcol_matte", CylinderGeometry(0.212, 0.212, 0.028, 16):Scale(1.04, 1.0, 0.86):Translate(0.0, 0.85, 0.0), { color = trimCol })
+    b:Add("vcol_matte", ChamferBoxGeometry(0.27, 0.34, 0.022, 0.008):ApplyQuaternion(Quaternion(-6.0, Vector3.RIGHT)):Translate(0.0, 0.69, 0.132), { color = apronCol })
+    b:Add("vcol_matte", ChamferBoxGeometry(0.11, 0.33, 0.020, 0.007):ApplyQuaternion(Quaternion(0.0, -44.0, 0.0)):Translate(-0.152, 0.69, 0.095), { color = apronCol })
+    b:Add("vcol_matte", ChamferBoxGeometry(0.11, 0.33, 0.020, 0.007):ApplyQuaternion(Quaternion(0.0, 44.0, 0.0)):Translate(0.152, 0.69, 0.095), { color = apronCol })
+    b:Add("vcol_matte", ChamferBoxGeometry(0.16, 0.11, 0.016, 0.005):Translate(0.0, 0.72, 0.146), { color = trimCol })
+end
+
+-- 主角 5 套跨年代成长装束配置（2015 毕业烟火围裙装 -> 2018 潮酷深蓝夹克 -> 2020 防风外套口罩 -> 2023 利落极简西装 -> 2030/2035 沉稳长风衣）
+local PLAYER_ERA_OUTFITS = {
+    era_2015 = {
+        top = { 0.24, 0.56, 0.86 },
+        bottom = { 0.16, 0.22, 0.34 },
+        hair = { 0.11, 0.10, 0.12 },
+        shoes = { 0.88, 0.88, 0.90 },
+    },
+    era_2018 = {
+        top = { 0.14, 0.30, 0.62 },
+        bottom = { 0.15, 0.17, 0.22 },
+        hair = { 0.12, 0.11, 0.13 },
+        shoes = { 0.92, 0.92, 0.94 },
+    },
+    era_2020 = {
+        top = { 0.28, 0.38, 0.36 },
+        bottom = { 0.16, 0.18, 0.20 },
+        hair = { 0.11, 0.11, 0.13 },
+        shoes = { 0.20, 0.20, 0.22 },
+    },
+    era_2023 = {
+        top = { 0.20, 0.23, 0.28 },
+        bottom = { 0.14, 0.16, 0.20 },
+        hair = { 0.11, 0.11, 0.12 },
+        shoes = { 0.12, 0.12, 0.14 },
+    },
+    era_2030 = {
+        top = { 0.58, 0.50, 0.42 },
+        bottom = { 0.18, 0.17, 0.19 },
+        hair = { 0.16, 0.16, 0.18 },
+        shoes = { 0.18, 0.14, 0.12 },
+    },
+}
 
 --- 创建主角 3D 角色与 5 模式第三人称相机
 ---@param scene Scene
@@ -147,12 +259,106 @@ function PlayerController.Create(scene, spawnPos, spawnYaw)
         animModel.castShadows = true
     end
 
-    -- 赋予主角青春天蓝夹克 + 深靛蓝长裤（精准替换上衣与下装槽位，彻底去除 #30 球衣并保留肤色/发型/鞋履）
-    MaterialLibrary.ApplyCharacterOutfit(
+    -- 赋予主角青春天蓝夹克 + 深靛蓝长裤（缓存全部材质槽位以便 ApplyEraOutfit O(1) 换装）
+    self.outfitTarget_ = MaterialLibrary.ApplyCharacterOutfit(
         modelNode,
-        MaterialLibrary.GetOutfitMaterial(0.22, 0.56, 0.88),
-        MaterialLibrary.GetOutfitMaterial(0.15, 0.22, 0.35)
+        MaterialLibrary.GetOutfitMaterial(0.24, 0.56, 0.86),
+        MaterialLibrary.GetOutfitMaterial(0.16, 0.22, 0.34)
     )
+    self.hairSlots_ = {}
+    self.shoeSlots_ = {}
+    self.currentEraOutfitKey_ = ""
+    ---@type AnimatedModel[]
+    local pModels = {}
+    collectPlayerAnimatedModels(modelNode, pModels)
+    for _, am in ipairs(pModels) do
+        local numGeoms = 0
+        local okN, rawN = pcall(function() return am:GetNumGeometries() end)
+        if okN and type(rawN) == "number" then
+            numGeoms = math.floor(rawN)
+        end
+        for idx = 0, numGeoms - 1 do
+            local matName = ""
+            pcall(function()
+                local curMat = am:GetMaterial(idx)
+                if curMat ~= nil then
+                    matName = string.lower(tostring(curMat:GetName() or ""))
+                end
+            end)
+            if string.find(matName, "hair", 1, true) ~= nil
+                or string.find(matName, "dtbkkdskblvrseorzzugb2rt", 1, true) ~= nil
+                or string.find(matName, "hbd52dlrsmyzdbo4bfvfqqbv", 1, true) ~= nil then
+                table.insert(self.hairSlots_, { model = am, index = idx })
+            elseif string.find(matName, "shoe", 1, true) ~= nil
+                or string.find(matName, "dqcdocetwuqvenmxug7gzpl3", 1, true) ~= nil
+                or string.find(matName, "gqhbqufcbcb_wxjak0v1hvzu", 1, true) ~= nil then
+                table.insert(self.shoeSlots_, { model = am, index = idx })
+            end
+        end
+    end
+
+    -- 1b. 主角 5 篇章差异化 3D 换装挂载点（全部 NoStaticMerge，零碰撞体积干扰）
+    local outfitRoot = objectNode:CreateChild("PlayerEraOutfitRoot")
+    outfitRoot:AddTag(GameConfig.NO_STATIC_MERGE_TAG)
+    self.outfitRoot_ = outfitRoot
+    self.outfitVariants_ = {}
+
+    -- 2015：毕业休闲装 + 贴身烟火卡其摊主围裙（零下肢穿模）
+    self.outfitVariants_.era_2015 = attachPlayerOutfitMesh(outfitRoot, "p_2015_casual_apron", function(b)
+        addPlayerTailoredApron(b, Color(0.84, 0.64, 0.34), Color(0.66, 0.46, 0.22))
+    end)
+
+    -- 2018：创业深蓝潮酷夹克（撞色白领边 + 贴身开放门襟 + 橙色罗纹下摆）
+    self.outfitVariants_.era_2018 = attachPlayerOutfitMesh(outfitRoot, "p_2018_bomber", function(b)
+        local navy = Color(0.12, 0.26, 0.56)
+        b:Add("vcol_matte", CylinderGeometry(0.132, 0.150, 0.078, 12):Translate(0.0, 1.24, 0.0), { color = Color(0.92, 0.94, 0.98) })
+        b:Add("vcol_matte", ChamferBoxGeometry(0.43, 0.07, 0.23, 0.022):Translate(0.0, 1.21, 0.0), { color = navy })
+        b:Add("vcol_matte", ChamferBoxGeometry(0.115, 0.38, 0.028, 0.010):Translate(-0.12, 1.01, 0.114), { color = navy })
+        b:Add("vcol_matte", ChamferBoxGeometry(0.115, 0.38, 0.028, 0.010):Translate(0.12, 1.01, 0.114), { color = navy })
+        b:Add("vcol_matte", CylinderGeometry(0.214, 0.216, 0.052, 14):Scale(1.05, 1.0, 0.85):Translate(0.0, 0.81, 0.0), { color = Color(0.90, 0.54, 0.20) })
+    end)
+
+    -- 2020：实用橄榄灰防风外套 + 立体兜帽领 + 贴合白色防护口罩
+    self.outfitVariants_.era_2020 = attachPlayerOutfitMesh(outfitRoot, "p_2020_windbreaker", function(b)
+        local olive = Color(0.26, 0.36, 0.34)
+        b:Add("vcol_matte", SphereGeometry(0.145, 12, 8):Scale(1.32, 0.58, 0.88):Translate(0.0, 1.24, -0.14), { color = olive })
+        b:Add("vcol_matte", CylinderGeometry(0.142, 0.160, 0.088, 12):Translate(0.0, 1.25, 0.01), { color = olive })
+        b:Add("vcol_matte", ChamferBoxGeometry(0.41, 0.42, 0.045, 0.018):Translate(0.0, 1.00, -0.118), { color = olive })
+        b:Add("vcol_matte", ChamferBoxGeometry(0.105, 0.105, 0.022, 0.006):Translate(-0.11, 0.92, 0.128), { color = Color(0.20, 0.28, 0.26) })
+        b:Add("vcol_matte", ChamferBoxGeometry(0.105, 0.105, 0.022, 0.006):Translate(0.11, 0.92, 0.128), { color = Color(0.20, 0.28, 0.26) })
+        -- 2020 贴面白色防护口罩
+        b:Add("vcol_matte", ChamferBoxGeometry(0.185, 0.088, 0.028, 0.012):Translate(0.0, 1.355, 0.185), { color = Color(0.95, 0.97, 0.99) })
+    end)
+
+    -- 2023：利落极简炭灰西装外套 + 白内搭 + 贴身西装下摆
+    self.outfitVariants_.era_2023 = attachPlayerOutfitMesh(outfitRoot, "p_2023_minimal_blazer", function(b)
+        local slate = Color(0.19, 0.22, 0.27)
+        b:Add("vcol_matte", ChamferBoxGeometry(0.44, 0.075, 0.23, 0.022):Translate(0.0, 1.22, 0.0), { color = slate })
+        b:Add("vcol_matte", ChamferBoxGeometry(0.14, 0.30, 0.024, 0.008):Translate(0.0, 1.06, 0.115), { color = Color(0.94, 0.95, 0.97) })
+        b:Add("vcol_matte", ChamferBoxGeometry(0.115, 0.42, 0.028, 0.010):Translate(-0.12, 0.99, 0.116), { color = slate })
+        b:Add("vcol_matte", ChamferBoxGeometry(0.115, 0.42, 0.028, 0.010):Translate(0.12, 0.99, 0.116), { color = slate })
+        b:Add("vcol_matte", CylinderGeometry(0.222, 0.238, 0.26, 16):Scale(1.06, 1.0, 0.88):Translate(0.0, 0.72, -0.005), { color = slate })
+    end)
+
+    -- 2030 / 2035：沉稳暖驼灰长风衣（宽松包覆过膝修长下摆 + 针织内搭 + 腰带）
+    self.outfitVariants_.era_2030 = attachPlayerOutfitMesh(outfitRoot, "p_2030_trench", function(b)
+        local trench = Color(0.58, 0.50, 0.42)
+        local belt = Color(0.32, 0.26, 0.22)
+        b:Add("vcol_matte", ChamferBoxGeometry(0.44, 0.075, 0.23, 0.022):Translate(0.0, 1.22, 0.0), { color = trench })
+        b:Add("vcol_matte", ChamferBoxGeometry(0.13, 0.28, 0.024, 0.008):Translate(0.0, 1.08, 0.114), { color = Color(0.22, 0.24, 0.28) })
+        b:Add("vcol_matte", ChamferBoxGeometry(0.115, 0.38, 0.028, 0.010):Translate(-0.12, 1.00, 0.116), { color = trench })
+        b:Add("vcol_matte", ChamferBoxGeometry(0.115, 0.38, 0.028, 0.010):Translate(0.12, 1.00, 0.116), { color = trench })
+        b:Add("vcol_matte", CylinderGeometry(0.232, 0.234, 0.048, 16):Scale(1.06, 1.0, 0.90):Translate(0.0, 0.85, 0.0), { color = belt })
+        b:Add("vcol_matte", CylinderGeometry(0.232, 0.305, 0.52, 16):Scale(1.06, 1.0, 0.90):Translate(0.0, 0.56, -0.005), { color = trench })
+    end)
+
+    -- 2020 细雨保供夜通用透明雨伞挂件（复用 PropFactory 现有雨伞资产，零新增资源）
+    self.rainUmbrellaNode_ = PropFactory.CreateNpcAccessory(objectNode, "umbrella")
+    if self.rainUmbrellaNode_ ~= nil then
+        self.rainUmbrellaNode_:SetDeepEnabled(false)
+    end
+
+    self:ApplyEraOutfit(2015)
 
     -- 2. AnimationStateMachine（独占 Pose Provider，不额外调 AnimationController:Play）
     local fsm = modelNode:CreateComponent("AnimationStateMachine") --[[@as AnimationStateMachine]]
@@ -568,7 +774,64 @@ function PlayerControllerInstance:SetCustomCameraShot(camPos, lookTarget, fov)
     end
 end
 
---- 计算过肩电影剧场机位（适配上 66% 3D 透出 + 下 34% 宽银幕字幕带）
+--- 内部：检测候选过肩机位到目标区间及左右视锥边线是否被大墙/纪念碑石墩遮挡
+---@param camPos Vector3
+---@param lookPt Vector3
+---@param rightVec Vector3
+---@return number hitPenalty 0=完全通透，越大表示遮挡越近越重
+function PlayerControllerInstance:_scoreTheaterShotObstruction(camPos, lookPt, rightVec)
+    if self.scene_ == nil then
+        return 0.0
+    end
+    ---@type PhysicsWorld|nil
+    local pw = self.scene_:GetComponent("PhysicsWorld") --[[@as PhysicsWorld|nil]]
+    if pw == nil then
+        return 0.0
+    end
+    local mask = CollisionLayerStatic + CollisionLayerPlatform
+    local penalty = 0.0
+    -- 1. 双向射线检测：中心视线 + 左右 1/3 宽银幕视锥边线（彻底揪出贴镜纪念碑石柱挡屏！）
+    local probes = {
+        { a = lookPt, b = camPos, weight = 10.0 },
+        { a = camPos, b = lookPt + rightVec * 1.15, weight = 6.0 },
+        { a = camPos, b = lookPt - rightVec * 1.15, weight = 4.0 },
+        { a = camPos + rightVec * 0.65, b = lookPt + rightVec * 1.35, weight = 7.0 },
+        { a = camPos - rightVec * 0.65, b = lookPt - rightVec * 1.35, weight = 5.0 },
+    }
+    local rayFn = pw.RaycastSingle
+    if type(rayFn) ~= "function" then
+        return penalty
+    end
+    for i = 1, #probes do
+        local pr = probes[i]
+        local diff = pr.b - pr.a
+        local len = diff:Length()
+        if len > 0.15 then
+            local okRay, res = pcall(function()
+                return rayFn(pw, Ray(pr.a, diff / len), len, mask)
+            end)
+            if okRay and res ~= nil and res.body ~= nil then
+                local hitNode = res.body:GetNode()
+                local hitName = hitNode ~= nil and tostring(hitNode.name or "") or ""
+                -- 忽略玩家自身与地面，严抓建筑/纪念碑石柱/挡墙
+                if hitName ~= "Player" and hitName ~= "Col_MainFloor" then
+                    local closeness = math.max(0.25, 1.0 - (tonumber(res.distance) or len) / math.max(len, 0.2))
+                    penalty = penalty + pr.weight * (1.0 + closeness)
+                end
+            end
+        end
+    end
+    -- 2. 额外距南门纪念碑中心 (-9.5, -12.5) 贴镜安全距离惩罚，杜绝近距灰石块抢占右 1/3 屏幕
+    local mdx = camPos.x - (-9.5)
+    local mdz = camPos.z - (-12.5)
+    local monDist = math.sqrt(mdx * mdx + mdz * mdz)
+    if monDist < 3.4 then
+        penalty = penalty + (3.4 - monDist) * 8.0
+    end
+    return penalty
+end
+
+--- 计算过肩电影剧场机位（适配上 66% 3D 透出 + 下 34% 宽银幕字幕带；自动避开纪念碑石墩与墙体遮挡）
 ---@param targetPos Vector3|table|nil
 function PlayerControllerInstance:_computeTheaterShot(targetPos)
     local pPos = self.node_.position
@@ -597,16 +860,48 @@ function PlayerControllerInstance:_computeTheaterShot(targetPos)
     -- 左手 Y-Up 右向量 = (fz, 0, -fx)
     local rx = fz
     local rz = -fx
+    local rightVec = Vector3(rx, 0.0, rz)
 
-    -- 相机置于主角右后肩 2.65m 处，注视点略低于人物视线中心，使人物自然居中于屏幕上方 66% 黄金框
-    self.theaterDesiredPos_ = Vector3(
-        pPos.x - fx * 2.35 + rx * 1.05,
-        pPos.y + 1.72,
-        pPos.z - fz * 2.35 + rz * 1.05
-    )
     local midX = pPos.x * 0.25 + tPos.x * 0.75
     local midZ = pPos.z * 0.25 + tPos.z * 0.75
-    self.theaterDesiredLook_ = Vector3(midX, math.max(pPos.y, tPos.y) + 1.18, midZ)
+    local baseLook = Vector3(midX, math.max(pPos.y, tPos.y) + 1.20, midZ)
+
+    -- 依次评估 4 组电影过肩候选取景（右肩标准 -> 左肩避障 -> 紧凑左肩微偏开阔侧 -> 紧凑右肩），优先选 0 遮挡机位
+    local candidates = {
+        {
+            pos = Vector3(pPos.x - fx * 2.30 + rx * 1.02, pPos.y + 1.72, pPos.z - fz * 2.30 + rz * 1.02),
+            look = baseLook,
+        },
+        {
+            pos = Vector3(pPos.x - fx * 2.15 - rx * 1.15, pPos.y + 1.74, pPos.z - fz * 2.15 - rz * 1.15),
+            look = Vector3(midX - rx * 0.32, baseLook.y, midZ - rz * 0.32),
+        },
+        {
+            pos = Vector3(pPos.x - fx * 1.72 - rx * 1.38, pPos.y + 1.74, pPos.z - fz * 1.72 - rz * 1.38),
+            look = Vector3(midX - rx * 0.56, baseLook.y + 0.04, midZ - rz * 0.56),
+        },
+        {
+            pos = Vector3(pPos.x - fx * 1.72 + rx * 1.28, pPos.y + 1.74, pPos.z - fz * 1.72 + rz * 1.28),
+            look = Vector3(midX + rx * 0.42, baseLook.y + 0.04, midZ + rz * 0.42),
+        },
+    }
+
+    local best = candidates[1]
+    local bestScore = 1e9
+    for i = 1, #candidates do
+        local c = candidates[i]
+        local sc = self:_scoreTheaterShotObstruction(c.pos, c.look, rightVec)
+        if sc < bestScore then
+            bestScore = sc
+            best = c
+            if sc <= 0.01 then
+                break
+            end
+        end
+    end
+
+    self.theaterDesiredPos_ = best.pos
+    self.theaterDesiredLook_ = best.look
 end
 
 --- 进入宽银幕过肩电影剧场运镜（平滑推进特写，并清零角色移动）
@@ -677,6 +972,48 @@ function PlayerControllerInstance:TriggerScreenShake(intensity, duration)
     end
 end
 
+--- 赛道 C：主角随 6 大篇章成长自动换装（2015 烟火围裙装 -> 2018 深蓝潮酷夹克 -> 2020 防风外套口罩 -> 2023 利落极简西装 -> 2030/2035 沉稳长风衣）
+---@param year integer
+function PlayerControllerInstance:ApplyEraOutfit(year)
+    local yr = math.floor(tonumber(year) or 2015)
+    local key = "era_2015"
+    if yr >= 2030 then
+        key = "era_2030"
+    elseif yr >= 2023 then
+        key = "era_2023"
+    elseif yr >= 2020 then
+        key = "era_2020"
+    elseif yr >= 2018 then
+        key = "era_2018"
+    end
+    self.currentEraOutfitKey_ = key
+
+    local cfg = PLAYER_ERA_OUTFITS[key] or PLAYER_ERA_OUTFITS.era_2015
+    local topMat = MaterialLibrary.GetOutfitMaterial(cfg.top[1], cfg.top[2], cfg.top[3])
+    local botMat = MaterialLibrary.GetOutfitMaterial(cfg.bottom[1], cfg.bottom[2], cfg.bottom[3])
+    local hairMat = MaterialLibrary.GetOutfitMaterial(cfg.hair[1], cfg.hair[2], cfg.hair[3])
+    local shoeMat = MaterialLibrary.GetOutfitMaterial(cfg.shoes[1], cfg.shoes[2], cfg.shoes[3])
+
+    if self.outfitTarget_ ~= nil then
+        MaterialLibrary.SetCachedOutfit(self.outfitTarget_, topMat, botMat)
+    end
+    for _, slot in ipairs(self.hairSlots_ or {}) do
+        pcall(function() slot.model:SetMaterial(slot.index, hairMat) end)
+    end
+    for _, slot in ipairs(self.shoeSlots_ or {}) do
+        pcall(function() slot.model:SetMaterial(slot.index, shoeMat) end)
+    end
+    if type(self.outfitVariants_) == "table" then
+        for k, node in pairs(self.outfitVariants_) do
+            node:SetDeepEnabled(k == key)
+        end
+    end
+    -- 2020 细雨保供篇章为主角自动撑起透明雨伞（不遮脸且雨夜零干站淋雨穿帮）
+    if self.rainUmbrellaNode_ ~= nil then
+        self.rainUmbrellaNode_:SetDeepEnabled(key == "era_2020")
+    end
+end
+
 --- 开关主角右手程序化烤冷面铁铲可见性
 ---@param visible boolean
 function PlayerControllerInstance:SetSpatulaVisible(visible)
@@ -729,6 +1066,9 @@ function PlayerControllerInstance:Update(dt)
         if self.modelNode_ ~= nil then
             local hop = arc * (self.spatulaFeverPunch_ and 0.08 or 0.04)
             self.modelNode_.position = Vector3(0.0, hop, 0.0)
+            if self.outfitRoot_ ~= nil then
+                self.outfitRoot_.position = Vector3(0.0, hop, 0.0)
+            end
         end
     else
         if self.spatulaRoot_ ~= nil then
@@ -737,6 +1077,9 @@ function PlayerControllerInstance:Update(dt)
         end
         if self.modelNode_ ~= nil and self.modelNode_.position.y > 0.001 then
             self.modelNode_.position = Vector3.ZERO
+        end
+        if self.outfitRoot_ ~= nil and self.outfitRoot_.position.y > 0.001 then
+            self.outfitRoot_.position = Vector3.ZERO
         end
     end
 

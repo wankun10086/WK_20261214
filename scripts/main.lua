@@ -50,6 +50,7 @@ if not okMetaProg_ then
     MetaProgressService = nil
 end
 local InteractiveNarratives = require("data.interactive_narratives")
+local StoryEraSlices = require("data.story_era_slices")
 local TestHarness = require("dev.TestHarness")
 
 -- 3D 世界底座层
@@ -164,6 +165,14 @@ local openNegotiationModal
 local openFastTravelModal
 ---@type fun(st: table, notifyUnlock?: boolean)
 local syncWorldDistrictsAndEra
+---@type fun(kind: string, text?: string)
+local pushLiveDanmaku
+---@type fun(title?: string, onDone?: fun(picked?: boolean, cardId?: string), opts?: table): boolean
+local openSynergyDraftModal
+---@type fun()
+local checkPostStateMilestones
+---@type table<string, integer>
+local danmakuCursor_ = {}
 ---@type fun()
 local registerOuterDistrictInteractions
 ---@type fun(): string
@@ -210,7 +219,8 @@ local function refreshHUD()
     if state_ == nil or minimalHud_ == nil then
         return
     end
-    local hudSum = GameState.GetHudSummary(state_) --[[@as any]]
+    ---@type table<string, any>
+    local hudSum = GameState.GetHudSummary(state_) or {}
     local tracked = QuestManager.GetTrackedQuest(state_)
     local trackedView = nil
     local timedView = nil
@@ -334,6 +344,26 @@ local function refreshHUD()
         if ud.east == true then unlockedDistrictCount = unlockedDistrictCount + 1 end
         if ud.north == true then unlockedDistrictCount = unlockedDistrictCount + 1 end
     end
+    local synMult = 1.0
+    local synEmptySlots = 0
+    ---@type string|nil
+    local synComboName = nil
+    local deckView = EraSynergyService.GetDeckView(state_)
+    if type(deckView) == "table" then
+        local m = type(deckView.multipliers) == "table" and deckView.multipliers or {}
+        synMult = math.max(1.0, tonumber(m.flywheel_mult) or 1.0, tonumber(m.stall_price_mult) or 1.0)
+        local maxSlots = math.floor(tonumber(deckView.max_slots) or 0)
+        local eqCnt = math.floor(tonumber(deckView.equipped_count) or 0)
+        synEmptySlots = math.max(0, maxSlots - eqCnt)
+        if type(m.headline_combo_label) == "string" and m.headline_combo_label ~= "" then
+            synComboName = m.headline_combo_label
+        elseif type(deckView.active_combos) == "table" and type(deckView.active_combos[1]) == "table" then
+            synComboName = deckView.active_combos[1].name
+        end
+    end
+    if type(minimalHud_.SetSynergyPillState) == "function" then
+        minimalHud_:SetSynergyPillState(synMult, synEmptySlots, synComboName)
+    end
     minimalHud_:Refresh({
         eraYear = hudSum.year,
         day = hudSum.day,
@@ -361,7 +391,10 @@ local function refreshHUD()
         travelQuestHighlight = (trackedView ~= nil and trackedView.isOuterTarget == true),
         unlockedDistrictCount = unlockedDistrictCount,
         timedCommission = timedView,
-    })
+        synergyMult = synMult,
+        synergyEmptySlots = synEmptySlots,
+        synergyComboName = synComboName,
+    } --[[@as MinimalHUDStateView]])
 end
 
 --- 将 state.stats.milestones（字典或数组）按 year / day 排序转为数组供小票展示
@@ -675,7 +708,7 @@ local function bindGameState(newState, syncPlayerPos)
             end
             contextModal_:ShowEraBanner({
                 eraYear = toYear,
-                headline = eraInfo.screen_title or eraInfo.headline or "2018 · 30秒上热门 · 彩车满街",
+                headline = eraInfo.screen_title or eraInfo.headline or "2018 · 30秒上热门 · 爆单满街",
                 subtitle = eraInfo.subtitle or eraInfo.headline or "2015 里程碑已刻入南门纪念碑 · 探店博主阿柒携补光灯登场！",
             }, function()
                 if street_ ~= nil and type(street_.SyncOfficeStageVisuals) == "function" then
@@ -695,23 +728,68 @@ local function bindGameState(newState, syncPlayerPos)
                         onContinue()
                     end
                 end
-                -- 非 Bot / 正常叙事模式下，按跨年节点自然衔接动态犹大 / 2030 AI 拆穿 / 四大黑天鹅大考
+                -- 非 Bot / 正常叙事模式下，改为有序串行队列：犹大 -> 时代黑天鹅(2020/2023) -> 2030 AI 拆穿 -> 时代三选一发牌，彻底杜绝互吞！
+                -- BLACK_SWAN_2018 延后至 MQ_02_02 爆单后触发，不再在刚跨 2018 第一秒强弹打断探索。
                 if state_ ~= nil and (not isFastStoryMode(state_)) and eraInfo.isFinale2035 ~= true then
-                    if toYear >= 2020 and toYear <= 2024 and NarrativeTheaterService.ShouldTriggerJudas2021(state_) then
-                        local jSpec = NarrativeTheaterService.BuildJudas2021Scene(state_)
-                        if type(jSpec) == "table" then
-                            openSceneTheater(jSpec, finishChain, finishChain)
-                            return
-                        end
-                    elseif toYear >= 2030 and NarrativeTheaterService.ShouldTriggerAiExposed2030(state_) then
-                        local aiSpec = NarrativeTheaterService.BuildAiExposed2030Scene(state_)
-                        if type(aiSpec) == "table" then
-                            openSceneTheater(aiSpec, finishChain, finishChain)
-                            return
-                        end
-                    elseif (toYear == 2018 or toYear == 2020 or toYear == 2023)
+                    ---@type (fun(nextStep: fun()))[]
+                    local steps = {}
+                    if toYear >= 2020 and toYear <= 2025 and NarrativeTheaterService.ShouldTriggerJudas2021(state_) then
+                        table.insert(steps, function(nextStep)
+                            local jSpec = NarrativeTheaterService.BuildJudas2021Scene(state_)
+                            if type(jSpec) == "table" then
+                                openSceneTheater(jSpec, nextStep, nextStep)
+                            else
+                                nextStep()
+                            end
+                        end)
+                    end
+                    if (toYear == 2020 or toYear == 2023)
                         and (not NarrativeTheaterService.HasDoneBlackSwan(state_, toYear)) then
-                        openBlackSwan(toYear, finishChain)
+                        table.insert(steps, function(nextStep)
+                            openBlackSwan(toYear, nextStep)
+                        end)
+                    end
+                    if toYear >= 2030 and NarrativeTheaterService.ShouldTriggerAiExposed2030(state_) then
+                        table.insert(steps, function(nextStep)
+                            local aiSpec = NarrativeTheaterService.BuildAiExposed2030Scene(state_)
+                            if type(aiSpec) == "table" then
+                                openSceneTheater(aiSpec, nextStep, nextStep)
+                            else
+                                nextStep()
+                            end
+                        end)
+                    end
+                    if toYear == 2018 or toYear == 2020 or toYear == 2023 then
+                        local eraDraftFlag = "synergy_draft_era_" .. tostring(toYear)
+                        if not GameState.HasFlag(state_, eraDraftFlag) then
+                            table.insert(steps, function(nextStep)
+                                if state_ == nil or GameState.HasFlag(state_, eraDraftFlag) then
+                                    nextStep()
+                                    return
+                                end
+                                GameState.SetFlag(state_, eraDraftFlag, true)
+                                local opened = openSynergyDraftModal(
+                                    string.format("%d 新纪元风口 · 商业词条三选一", toYear),
+                                    function() nextStep() end
+                                )
+                                if not opened then
+                                    nextStep()
+                                end
+                            end)
+                        end
+                    end
+                    if #steps > 0 then
+                        local idx = 0
+                        local function runNextStep()
+                            idx = idx + 1
+                            local fn = steps[idx]
+                            if type(fn) == "function" then
+                                fn(runNextStep)
+                            else
+                                finishChain()
+                            end
+                        end
+                        runNextStep()
                         return
                     end
                 end
@@ -744,6 +822,15 @@ local function bindGameState(newState, syncPlayerPos)
             end
         end,
         onChapter1WrapUp = function(info)
+            -- 正常游玩下取消 MQ_02_01 拦腰打断的阶段收束弹窗，让 2018 短视频体验一气呵成；Bot 模式保留原路径零回归
+            if state_ ~= nil and (not isFastStoryMode(state_)) then
+                if minimalHud_ ~= nil then
+                    minimalHud_:ShowNotice("阿柒探店特写引爆同城流量！继续营业或前往 2018 网红直播台开播！", 4.0)
+                end
+                pushLiveDanmaku("fever", "阿柒探店爆单! 南门冷面冲上同城榜一")
+                refreshHUD()
+                return
+            end
             local payload = type(info) == "table" and info or {}
             contextModal_:ShowChapter1WrapUp({
                 eraYear = payload.eraYear or (state_ and state_.year) or 2018,
@@ -781,6 +868,76 @@ local function bindGameState(newState, syncPlayerPos)
                     startupGameplay_:SyncOverlayAndGuide(player_:GetPosition())
                 end
                 syncingState_ = false
+            end
+            refreshHUD()
+            checkPostStateMilestones()
+        end,
+        onLiveDanmaku = function(kind, text)
+            pushLiveDanmaku(kind, text)
+        end,
+        openNpcArc = function(npcId, sceneId)
+            if state_ == nil or isFastStoryMode(state_) then
+                return
+            end
+            local arcSpec = NarrativeTheaterService.BuildNpcArcScene(state_, npcId, sceneId)
+            if type(arcSpec) ~= "table" then
+                return
+            end
+            openSceneTheater(arcSpec, function(_, comp)
+                if minimalHud_ ~= nil and type(comp) == "table" and type(comp.msg) == "string" and comp.msg ~= "" then
+                    minimalHud_:ShowNotice("人物剧场完成 · " .. comp.msg, 3.4)
+                end
+                pushEraBreakingNewsIfAny()
+            end)
+        end,
+        openNegotiation = function(scenarioId)
+            if type(openNegotiationModal) == "function" then
+                openNegotiationModal(scenarioId)
+            end
+        end,
+        onTrigger2020LuVisit = function()
+            if stallGameplay_ ~= nil and type(stallGameplay_.Trigger2020LuZhiyuanVisit) == "function" then
+                stallGameplay_:Trigger2020LuZhiyuanVisit()
+            end
+        end,
+        onPromptAiReplyTemptation = function(_reason)
+            if state_ == nil or isFastStoryMode(state_) then
+                return
+            end
+            local curYr = math.floor(tonumber(state_.year) or 2015)
+            if curYr < 2023 then
+                return
+            end
+            local aiSt = NarrativeTheaterService.GetAiAutoReplyState(state_)
+            if type(aiSt) == "table" and aiSt.enabled == true then
+                return
+            end
+            local flagKey = "ai_temptation_prompted_" .. tostring(curYr)
+            if GameState.HasFlag(state_, flagKey) then
+                return
+            end
+            GameState.SetFlag(state_, flagKey, true)
+            if minimalHud_ ~= nil then
+                minimalHud_:ShowNotice("高强度算力太耗神？右滑手机顶栏可开启【AI代回 · 省 20% 体力消耗】！", 4.4)
+            end
+            if type(openPhoneFeedModal) == "function" then
+                openPhoneFeedModal("feed_2023_ai_opc")
+            end
+        end,
+        onMemoryPostcard = function(info)
+            if type(info) ~= "table" then
+                return
+            end
+            if minimalHud_ ~= nil then
+                local titleStr = tostring(info.title or "2030 时光明信片")
+                local subStr = tostring(info.subtitle or "愿你不忘当年铁板初燃的温度。")
+                minimalHud_:ShowNotice(titleStr .. " · " .. subStr, 4.6)
+                if type(minimalHud_.PushBreakingNews) == "function" then
+                    minimalHud_:PushBreakingNews(subStr, titleStr, 4.8)
+                end
+            end
+            if state_ ~= nil then
+                SaveManager.SaveRun(state_, 1)
             end
             refreshHUD()
         end,
@@ -884,29 +1041,45 @@ local function bindGameState(newState, syncPlayerPos)
         ui = commonUi,
     })
 
-    -- 同步 3D 街区外观、外扩区围挡/边界、光照与 NPC（严格复位所有跨局状态，杜绝旧局残留）
+    -- 同步 3D 街区外观、6 大篇章独立场景、电影光影、环境氛围粒子、差异化 NPC 群像与主角换装
     local eraYear = (state_.world and state_.world.era_year) or state_.year or 2015
     if type(street_.SetCoreDistrictFocusMode) == "function" then
         street_:SetCoreDistrictFocusMode(true)
     end
     street_:SyncFromState(state_)
+    if type(street_.SwitchChapterEnvironment) == "function" then
+        street_:SwitchChapterEnvironment(eraYear)
+    end
     if type(street_.SyncOfficeStageVisuals) == "function" then
         street_:SyncOfficeStageVisuals(state_)
     end
     syncWorldDistrictsAndEra(state_, false)
     registerOuterDistrictInteractions()
-    atmosphere_:SetTimeOfDay(state_.world.hour)
     atmosphere_:SetWeather(state_.world.weather)
-    atmosphere_:SetEraLightTint(eraYear)
+    if type(atmosphere_.ApplyEraAtmosphere) == "function" then
+        atmosphere_:ApplyEraAtmosphere(eraYear, state_.world.hour)
+    else
+        atmosphere_:SetTimeOfDay(state_.world.hour)
+        atmosphere_:SetEraLightTint(eraYear)
+    end
     atmosphere_:SetStallBoost(state_.buildings.stall_level)
     atmosphere_:SetOfficeAlert(state_.startup and state_.startup.runway_alert == true)
     npcs_:SetEra(eraYear)
+    if type(npcs_.ApplyEraVisuals) == "function" then
+        npcs_:ApplyEraVisuals(eraYear)
+    end
+    if type(player_.ApplyEraOutfit) == "function" then
+        player_:ApplyEraOutfit(eraYear)
+    end
     npcs_:SetParttimeHelperActive(state_.buildings.has_parttime_helper == true)
     npcs_:SetZhouZijieAtOffice(state_.buildings.office_rented == true)
     npcs_:SetLaoZhouAtTeaCorner(QuestManager.IsCompleted(state_, "MQ_02"))
     npcs_:SetChenXiaomanHired(QuestManager.IsCompleted(state_, "SQ_04"))
     vfx_:SetGrillSmokeActive(state_.buildings.stall_level >= 1)
     vfx_:SetRainActive(state_.world.weather == "rain")
+    if type(vfx_.SetEraAmbientVfx) == "function" then
+        vfx_:SetEraAmbientVfx(eraYear)
+    end
     if type(vfx_.SetEraBgm) == "function" then
         vfx_:SetEraBgm(eraYear)
     end
@@ -1004,15 +1177,23 @@ local function doFinishDay(opts)
             NarrativeTheaterService.TriggerAiAutoReplyTick(state_)
         end
     end
-    atmosphere_:SetTimeOfDay(state_.world.hour)
     atmosphere_:SetWeather(state_.world.weather)
+    local curEraYr = (state_.world and state_.world.era_year) or state_.year or 2015
+    if type(atmosphere_.ApplyEraAtmosphere) == "function" then
+        atmosphere_:ApplyEraAtmosphere(curEraYr, state_.world.hour)
+    else
+        atmosphere_:SetTimeOfDay(state_.world.hour)
+    end
     atmosphere_:SetOfficeAlert(state_.startup ~= nil and state_.startup.runway_alert == true and not state_.startup.bankrupt_sealed)
     if type(street_.SyncOfficeStageVisuals) == "function" then
         street_:SyncOfficeStageVisuals(state_)
     else
         street_:SetOfficeBankruptSeal(state_.startup ~= nil and state_.startup.bankrupt_sealed == true)
     end
-    vfx_:SetRainActive(false)
+    vfx_:SetRainActive(state_.world.weather == "rain")
+    if type(vfx_.SetEraAmbientVfx) == "function" then
+        vfx_:SetEraAmbientVfx(curEraYr)
+    end
     if report.debt_just_cleared then
         QuestManager.Notify(state_, "earn", "resilience_milestone", 1)
     end
@@ -1058,6 +1239,19 @@ local function doFinishDay(opts)
         autoCloseSeconds = 0,
     }, function()
         refreshHUD()
+        -- 非 Bot 模式：MQ_07 完成后进入自由日触发 2015 时代黑天鹅（补贴一夜清零），不打断开局教学
+        if state_ ~= nil and (not isFastStoryMode(state_)) then
+            local curYr = math.floor(tonumber(state_.year) or 2015)
+            if curYr <= 2017
+                and QuestManager.IsCompleted(state_, "MQ_07")
+                and (not NarrativeTheaterService.HasDoneBlackSwan(state_, 2015)) then
+                openBlackSwan(2015, function()
+                    checkPostStateMilestones()
+                end)
+                return
+            end
+            checkPostStateMilestones()
+        end
     end)
     return true
 end
@@ -1376,6 +1570,12 @@ local function buildSynergyCallbacks(onRefreshView)
                 minimalHud_:ShowNotice(msgEq, 2.8)
             end
             if okEq then
+                if stallGameplay_ ~= nil then
+                    stallGameplay_:SyncFromState()
+                end
+                if startupGameplay_ ~= nil then
+                    startupGameplay_:SyncFromState()
+                end
                 refreshHUD()
                 SaveManager.SaveRun(state_, 1)
                 onRefreshView()
@@ -1393,6 +1593,12 @@ local function buildSynergyCallbacks(onRefreshView)
                 minimalHud_:ShowNotice(msgUn, 2.5)
             end
             if okUn then
+                if stallGameplay_ ~= nil then
+                    stallGameplay_:SyncFromState()
+                end
+                if startupGameplay_ ~= nil then
+                    startupGameplay_:SyncFromState()
+                end
                 refreshHUD()
                 SaveManager.SaveRun(state_, 1)
                 onRefreshView()
@@ -1421,6 +1627,123 @@ local function buildSynergyCallbacks(onRefreshView)
             end
         end,
     }
+end
+
+pushLiveDanmaku = function(kind, text)
+    if minimalHud_ == nil or type(minimalHud_.PushBreakingNews) ~= "function" then
+        return
+    end
+    local msg = (type(text) == "string" and text ~= "") and text or nil
+    if msg == nil and type(StoryEraSlices) == "table" and type(StoryEraSlices.live_crowd_danmaku) == "table" then
+        local key = (type(kind) == "string" and kind ~= "") and kind or "fever"
+        local pool = StoryEraSlices.live_crowd_danmaku[key] or StoryEraSlices.live_crowd_danmaku.fever
+        if type(pool) == "table" and #pool > 0 then
+            local idx = (danmakuCursor_[key] or 0) + 1
+            if idx > #pool then
+                idx = 1
+            end
+            danmakuCursor_[key] = idx
+            msg = pool[idx]
+        end
+    end
+    if type(msg) == "string" and msg ~= "" then
+        minimalHud_:PushBreakingNews(msg, "同城热评", 4.2)
+    end
+end
+
+openSynergyDraftModal = function(title, onDone, opts)
+    if state_ == nil or contextModal_ == nil or type(contextModal_.ShowSynergyDraft) ~= "function" then
+        if type(onDone) == "function" then
+            onDone(false, nil)
+        end
+        return false
+    end
+    local choices = EraSynergyService.DrawDraftChoices(state_, 3)
+    if type(choices) ~= "table" or #choices == 0 then
+        if type(onDone) == "function" then
+            onDone(false, nil)
+        end
+        return false
+    end
+    local deckView = EraSynergyService.GetDeckView(state_)
+    local cfg = type(opts) == "table" and opts or {}
+    contextModal_:ShowSynergyDraft({
+        choices = choices,
+        deckView = deckView,
+        eraYear = math.floor(tonumber(state_.year) or 2015),
+        title = title or "时代风口 · 商业词条三选一",
+        subtitle = cfg.subtitle or "挑选一枚商业词条装入词条盘，点亮连乘飞轮！",
+    }, function(cardId, _card)
+        if state_ ~= nil and type(cardId) == "string" and cardId ~= "" then
+            local okEq, msgEq = EraSynergyService.EquipCard(state_, cardId)
+            if not okEq and type(deckView) == "table" then
+                local fallbackSlot = math.max(1, math.floor(tonumber(deckView.max_slots) or 3))
+                okEq, msgEq = EraSynergyService.EquipCard(state_, cardId, fallbackSlot)
+            end
+            if vfx_ ~= nil then
+                if type(vfx_.PlayUiSfx) == "function" then
+                    vfx_:PlayUiSfx(okEq and "wax_seal" or "ui_tick")
+                end
+                if okEq then
+                    vfx_:PlayQuestComplete()
+                end
+            end
+            if minimalHud_ ~= nil and type(msgEq) == "string" and msgEq ~= "" then
+                minimalHud_:ShowNotice(msgEq, 3.2)
+            end
+            if okEq then
+                pushLiveDanmaku("synergy")
+                if stallGameplay_ ~= nil then
+                    stallGameplay_:SyncFromState()
+                end
+                if startupGameplay_ ~= nil then
+                    startupGameplay_:SyncFromState()
+                end
+                refreshHUD()
+                SaveManager.SaveRun(state_, 1)
+            end
+        end
+        if type(onDone) == "function" then
+            onDone(true, cardId)
+        end
+    end, function()
+        refreshHUD()
+        if type(onDone) == "function" then
+            onDone(false, nil)
+        end
+    end)
+    return true
+end
+
+checkPostStateMilestones = function()
+    if state_ == nil or isFastStoryMode(state_) or eraFlyoverLock_ or testPresetFreeze_ then
+        return
+    end
+    if (contextModal_ ~= nil and contextModal_:IsOpen())
+        or (narrativeModal_ ~= nil and narrativeModal_:IsOpen())
+        or (endingModal_ ~= nil and endingModal_:IsOpen()) then
+        return
+    end
+    -- 1. MQ_05 首次出摊爆单完成 -> 触发首轮商业词条三选一发牌
+    if QuestManager.IsCompleted(state_, "MQ_05") and not GameState.HasFlag(state_, "synergy_draft_mq05") then
+        GameState.SetFlag(state_, "synergy_draft_mq05", true)
+        openSynergyDraftModal("首摊开门红 · 商业词条三选一")
+        return
+    end
+    -- 2. MQ_07 霓虹摊升级完成 -> 触发二轮商业词条三选一发牌
+    if QuestManager.IsCompleted(state_, "MQ_07") and not GameState.HasFlag(state_, "synergy_draft_mq07") then
+        GameState.SetFlag(state_, "synergy_draft_mq07", true)
+        openSynergyDraftModal("升级拓店 · 商业词条三选一")
+        return
+    end
+    -- 3. 2018 黑天鹅挪至 MQ_02_02 爆单之后自然爆发，不再刚跨 2018 第一秒强弹！
+    local curYr = math.floor(tonumber(state_.year) or 2015)
+    if curYr >= 2018
+        and QuestManager.IsCompleted(state_, "MQ_02_02")
+        and (not NarrativeTheaterService.HasDoneBlackSwan(state_, 2018)) then
+        openBlackSwan(2018)
+        return
+    end
 end
 
 openSynergyDeckModal = function()
@@ -1462,7 +1785,7 @@ openBlackSwan = function(year, onDone)
     end, onDone)
 end
 
-local function openLifePanel(initialTab)
+local function openLifePanel(initialTab, initialBlueprintSubTab)
     if state_ == nil then
         return
     end
@@ -1578,6 +1901,7 @@ local function openLifePanel(initialTab)
     end)
     contextModal_:ShowLifePanel({
         initialTab = initialTab or "overview",
+        initialBlueprintSubTab = initialBlueprintSubTab,
         eraYear = state_.year or 2015,
         day = w.day or 1,
         cash = r.cash or 0.0,
@@ -1627,7 +1951,7 @@ local function openLifePanel(initialTab)
                 refreshHUD()
                 SaveManager.SaveRun(state_, 1)
                 contextModal_:Close(false)
-                openLifePanel("blueprint")
+                openLifePanel("blueprint", "tree")
             end
         end,
         onVisitParents = function()
@@ -2008,16 +2332,25 @@ syncWorldDistrictsAndEra = function(st, notifyUnlock)
         or { west = false, east = false, north = false }
 
     if street_ ~= nil then
+        local eraY = (st.world and st.world.era_year) or st.year or 2015
         if type(street_.SyncDistrictUnlocks) == "function" then
             pcall(street_.SyncDistrictUnlocks, street_, unlocked)
         end
+        if type(street_.SwitchChapterEnvironment) == "function" then
+            pcall(street_.SwitchChapterEnvironment, street_, eraY)
+        end
         if type(street_.SyncEraVisuals) == "function" then
-            local eraY = (st.world and st.world.era_year) or st.year or 2015
             pcall(street_.SyncEraVisuals, street_, eraY, st.era_archetype)
         end
     end
-    if player_ ~= nil and type(player_.SetUnlockedDistricts) == "function" then
-        pcall(player_.SetUnlockedDistricts, player_, unlocked)
+    if player_ ~= nil then
+        if type(player_.SetUnlockedDistricts) == "function" then
+            pcall(player_.SetUnlockedDistricts, player_, unlocked)
+        end
+        if type(player_.ApplyEraOutfit) == "function" then
+            local eraY = (st.world and st.world.era_year) or st.year or 2015
+            pcall(player_.ApplyEraOutfit, player_, eraY)
+        end
     end
     syncOuterPointLocks(unlocked)
 
@@ -3219,6 +3552,9 @@ function Start()
         onOpenLife = function()
             openLifePanel()
         end,
+        onOpenSynergy = function()
+            openSynergyDeckModal()
+        end,
         onOpenPhoneFeed = function()
             openPhoneFeedModal()
         end,
@@ -3611,8 +3947,9 @@ TestHarness.Install({
     openEraChoice = function(eraKey, cfg, onChosen) openEraChoice(eraKey, cfg, onChosen) end,
     openSceneTheater = function(spec, onDone, onCancel) openSceneTheater(spec, onDone, onCancel) end,
     openEraPocketModal = function() return openEraPocketModal() end,
-    openLifePanel = function(initialTab) openLifePanel(initialTab) end,
+    openLifePanel = function(initialTab, initialBlueprintSubTab) openLifePanel(initialTab, initialBlueprintSubTab) end,
     openSynergyDeckModal = function() openSynergyDeckModal() end,
+    openSynergyDraftModal = function(title, onDone) return openSynergyDraftModal(title, onDone) end,
     openBlackSwan = function(year, onDone) openBlackSwan(year, onDone) end,
     openPhoneFeedModal = function(feedOrId) openPhoneFeedModal(feedOrId) end,
     openNegotiationModal = function(scenarioOrId) openNegotiationModal(scenarioOrId) end,

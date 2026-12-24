@@ -32,8 +32,9 @@ local DevTimeConsole = require("dev.DevTimeConsole")
 ---@field openEraChoice fun(eraKey: string, cfg?: table, onChosen?: fun(opt: table))
 ---@field openSceneTheater fun(spec: table, onDone?: fun(res: any, comp: any), onCancel?: fun())
 ---@field openEraPocketModal fun(): boolean
----@field openLifePanel fun(initialTab?: string)
+---@field openLifePanel fun(initialTab?: string, initialBlueprintSubTab?: string)
 ---@field openSynergyDeckModal? fun()
+---@field openSynergyDraftModal? fun(title?: string, onDone?: fun()): boolean
 ---@field openBlackSwan? fun(year?: integer, onDone?: fun())
 ---@field openPhoneFeedModal fun(feedOrId?: string|table)
 ---@field openNegotiationModal fun(scenarioOrId?: string|table)
@@ -246,6 +247,15 @@ function TestHarness.Install(bridge)
         if presetName == "cook_arc_demo" then
             local okShot = triggerCookStateForShot({ progress = 0.74, combo = 3, feverTimer = 12.4, stage = "flip" })
             return okShot
+        end
+
+        -- 6 大篇章独立 3D 场景与光影/人物实拍展示预设（era_showcase_2015 .. era_showcase_2035）
+        if type(presetName) == "string" and string.sub(presetName, 1, 13) == "era_showcase_" then
+            local yrNum = tonumber(string.sub(presetName, 14))
+            if yrNum ~= nil then
+                local okShow = DevTimeConsole.SetupEraShowcase(bridge --[[@as DevTimeConsoleContext]], math.floor(yrNum))
+                return okShow == true
+            end
         end
 
         bridge.setTestPresetFreeze(true)
@@ -1185,6 +1195,9 @@ function TestHarness.Install(bridge)
                 officeSlot2Enabled = street_ ~= nil and botNodeEnabled(street_.officeSlotNodes_[2]) or false,
                 era2015Enabled = street_ ~= nil and botNodeEnabled(street_.eraGroups_.Era_2015_Graduation) or false,
                 era2018Enabled = street_ ~= nil and botNodeEnabled(street_.eraGroups_.Era_2018_ShortVideo) or false,
+                chapterBucket = (street_ ~= nil and type(street_.GetCurrentChapterBucket) == "function")
+                    and street_:GetCurrentChapterBucket() or nil,
+                classicArchEnabled = street_ ~= nil and botNodeEnabled(street_.southGateArchNode_) or false,
                 monumentGlowEnabled = street_ ~= nil and botNodeEnabled(street_.monumentGlowNode_) or false,
                 redFlagEnabled = street_ ~= nil and botNodeEnabled(street_.redFlagNode_) or false,
                 aqiEnabled = botNodeEnabled(aqiNode),
@@ -1640,6 +1653,18 @@ function TestHarness.Install(bridge)
             return DevTimeConsole.OpenSynergyDeck(bridge --[[@as DevTimeConsoleContext]])
         end,
 
+        --- Phase 2B：一键打开「时代风口 · 商业词条三选一」轻肉鸽发牌弹窗
+        ---@return boolean ok, string msg
+        OpenSynergyDraft = function()
+            return DevTimeConsole.OpenSynergyDraft(bridge --[[@as DevTimeConsoleContext]])
+        end,
+
+        --- Phase 2B：一键直达复活后的「经营蓝图科技树」子页
+        ---@return boolean ok, string msg
+        OpenBlueprintTree = function()
+            return DevTimeConsole.OpenBlueprintTree(bridge --[[@as DevTimeConsoleContext]])
+        end,
+
         --- Sprint 2：一键构造毒舌账单并直达「热敏超市小票」晒图页
         ---@return boolean ok, string msg
         OpenThermalReceipt = function()
@@ -1731,6 +1756,20 @@ function TestHarness.Install(bridge)
         ---@return boolean ok, table|nil arcState
         SetupVipSilentCook = function(who)
             return DevTimeConsole.SetupVipSilentCook(bridge --[[@as DevTimeConsoleContext]], who or "linmo")
+        end,
+
+        --- 6 大篇章电影级实景对比展示钩子（2015 / 2018 / 2020 / 2023 / 2030 / 2035）
+        ---@param year integer
+        ---@return boolean ok, string msg
+        SetupEraShowcase = function(year)
+            return DevTimeConsole.SetupEraShowcase(bridge --[[@as DevTimeConsoleContext]], year or 2015)
+        end,
+
+        --- 一键秒切目标年代实景/光影/粒子/群像
+        ---@param year integer
+        ---@return boolean ok, string msg
+        JumpToEra = function(year)
+            return DevTimeConsole.JumpToEra(bridge --[[@as DevTimeConsoleContext]], year or 2018)
         end,
 
         --- 完整导出 DevTimeConsole 供高级验收脚本直接调用

@@ -162,6 +162,22 @@ function StallService.ClaimRescueSupply(state)
     }
 end
 
+--- 扣除摆摊动作体力（开启 2023+ AI 自动替回时真实减免 20% 体力消耗，至少省 1 点）
+---@param state table
+---@param baseCost number
+---@return number effectiveCost, number savedAmount
+function StallService.ApplyActionStaminaCost(state, baseCost)
+    local eff, saved = GameState.CalcEffectiveStaminaCost(state, baseCost)
+    if eff > 0.0 and type(state) == "table" and type(state.resources) == "table" then
+        state.resources.stamina = GameState.Clamp(
+            GameState.SafeNum(state.resources.stamina, 0.0) - eff,
+            0.0,
+            GameState.SafeNum(state.resources.stamina_max, 100.0)
+        )
+    end
+    return eff, saved
+end
+
 --- 在补给点采购冷面食材（扣现金、增库存、激活手端 3D 货箱状态）
 ---@param state table
 ---@param packId? string 默认 "pack_light"；支持 "pack_rescue" 走老周救济包
@@ -485,8 +501,10 @@ function StallService.ServeOrder(state, order, opts)
     b.stall_today_cogs = GameState.SafeNum(b.stall_today_cogs, 0.0) + unitCost
     state.resources.cash = state.resources.cash + revenue
 
+    local staminaCost = 0.0
+    local aiStaminaSaved = 0.0
     if not opts.is_helper then
-        state.resources.stamina = GameState.Clamp(state.resources.stamina - 2.0, 0.0, state.resources.stamina_max)
+        staminaCost, aiStaminaSaved = StallService.ApplyActionStaminaCost(state, 2.0)
     end
 
     -- 累计经营与口碑成长
@@ -528,6 +546,8 @@ function StallService.ServeOrder(state, order, opts)
         is_crit = isCrit,
         is_helper = opts.is_helper == true,
         stock_left = b.stall_stock,
+        stamina_cost = staminaCost,
+        ai_stamina_saved = aiStaminaSaved,
         cashbox_total = b.stall_cashbox,
         cashbox_tier = StallService.GetCashboxTier(b.stall_cashbox),
     }

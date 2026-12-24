@@ -346,6 +346,51 @@ function StartupService.TriggerOfficeBug(state)
     return true
 end
 
+--- 扣除研发/解 Bug 动作体力（开启 2023+ AI 自动替回时真实减免 20% 体力消耗，至少省 1 点）
+---@param state table
+---@param baseCost number
+---@return number effectiveCost, number savedAmount
+function StartupService.ApplyActionStaminaCost(state, baseCost)
+    local eff, saved = GameState.CalcEffectiveStaminaCost(state, baseCost)
+    if eff > 0.0 and type(state) == "table" and type(state.resources) == "table" then
+        state.resources.stamina = GameState.Clamp(
+            GameState.SafeNum(state.resources.stamina, 0.0) - eff,
+            0.0,
+            GameState.SafeNum(state.resources.stamina_max, 100.0)
+        )
+    end
+    return eff, saved
+end
+
+--- 计算夜市高口碑（>=70）每日反哺创业公司的种子用户回款（强化夜市 <-> 创业双向飞轮）
+---@param state table|nil
+---@param dayRatio? number 默认 1.0（按当日真实经过时长比例折算）
+---@return number dividend
+function StartupService.CalcStallReputationDividend(state, dayRatio)
+    if type(state) ~= "table" or type(state.buildings) ~= "table" or type(state.startup) ~= "table" then
+        return 0.0
+    end
+    local b = state.buildings
+    local su = state.startup
+    if (not b.office_rented) or (not su.active) or su.bankrupt_sealed then
+        return 0.0
+    end
+    if math.floor(GameState.SafeNum(b.stall_level, 0)) < 1 then
+        return 0.0
+    end
+    local shopRep = GameState.SafeNum(state.stall and state.stall.reputation_shop, 0.0)
+    local globalRep = GameState.SafeNum(state.resources and state.resources.reputation, 0.0)
+    local bestRep = math.max(shopRep, globalRep)
+    if bestRep < 70.0 then
+        return 0.0
+    end
+    local ratio = GameState.Clamp(GameState.SafeNum(dayRatio, 1.0), 0.20, 1.0)
+    local eraMult = GameState.GetDaySettlementMult(state.year)
+    local basePerDay = (160.0 + (bestRep - 70.0) * 8.0) * (eraMult / 6.0)
+    local incMult = StartupService.GetOfficeIncomeMult(state)
+    return math.floor(basePerDay * incMult * ratio + 0.5) + 0.0
+end
+
 --- MQ_09 第二步及后续：拍肩帮周子杰解 Bug，首次跑通原型 v0.1 立即入账 +¥2,500
 ---@param state table
 ---@return boolean ok, string msg, table|nil detail
@@ -365,7 +410,7 @@ function StartupService.ResolveOfficeBug(state)
 
     b.office_bug_active = false
     state.stats.bugs_fixed = state.stats.bugs_fixed + 1
-    state.resources.stamina = GameState.Clamp(state.resources.stamina - 4.0, 0.0, state.resources.stamina_max)
+    local staminaCost, aiStaminaSaved = StartupService.ApplyActionStaminaCost(state, 4.0)
     state.skills.tech = GameState.Clamp(state.skills.tech + 2.0, 0.0, 100.0)
 
     local pmfGain = isFirstPrototype and 15.0 or 8.0
@@ -402,6 +447,8 @@ function StartupService.ResolveOfficeBug(state)
         is_first_prototype = isFirstPrototype,
         cash_award = cashAward,
         cash_award_text = GameState.FormatMoney(cashAward, { with_sign = true }),
+        stamina_cost = staminaCost,
+        ai_stamina_saved = aiStaminaSaved,
         pmf = math.floor(su.pmf + 0.5),
     }
 end
@@ -1378,15 +1425,39 @@ function StartupService.PivotToOPC(state)
         end
     end
 
-    -- 显式遣散原有在职员工并结算离职补偿（上限不超过可用公司现金，杜绝 OPC 隐形扣薪）
+    -- 显式遣散原有在职伙伴并结算离职补偿 + 写入体面告别去向至时间轴与记忆（杜绝 4 位具名伙伴无声消失！）
+    local OPC_FAREWELL_DESTS = {
+        zhou_zijie = "周子杰带走核心开源模块期权，转战前沿基础设施架构研发，临别留下一句“有需要随时打我电话”。",
+        chen_xiaoman = "陈小满携多年私域增长 SOP 自立门户创立轻咨询工作室，与你保持长期互推合作。",
+        a_qi = "阿柒扛起全画幅微单转行独立城市纪录片导演，临行拍下孵化楼最后一张合影。",
+        lu_zhiyuan = "陆志远接手海外独立站出海联盟顾问席位，约定在跨境大盘上各自精彩。",
+    }
     local dismissedCount = 0
     local severancePaid = 0.0
+    local farewellNotes = {}
     if type(su.employees) == "table" and #su.employees > 0 then
         dismissedCount = #su.employees
         local rawSev = 0.0
         for i = 1, dismissedCount do
             local e = su.employees[i]
             rawSev = rawSev + GameState.SafeNum(type(e) == "table" and e.daily_salary or 260.0, 260.0)
+            if type(e) == "table" then
+                local nid = tostring(e.npc_id or "")
+                local ename = tostring(e.name or e.id or "伙伴")
+                local destNote = OPC_FAREWELL_DESTS[nid]
+                    or string.format("%s拿齐体面离职补偿奔赴新舞台，江湖再见。", ename)
+                table.insert(farewellNotes, destNote)
+                GameState.AddTimeline(state, "【OPC 告别】" .. destNote, "bond")
+                if nid ~= "" then
+                    MemoryService.Record(state, "MEM_OPC_FAREWELL_" .. string.upper(nid), {
+                        year = math.floor(GameState.SafeNum(state.year, 2023)),
+                        label = string.format("2023 OPC 转型体面送别%s", ename),
+                        summary = destNote,
+                        category = "bond",
+                        npc_id = nid,
+                    })
+                end
+            end
         end
         severancePaid = math.floor(math.min(math.max(0.0, GameState.SafeNum(su.company_cash, 0.0)), rawSev) + 0.5)
         if severancePaid > 0.0 then
@@ -1394,6 +1465,7 @@ function StartupService.PivotToOPC(state)
         end
         su.employees = {}
     end
+    su.opc_farewell_notes = farewellNotes
 
     su.active = true
     su.route_id = "SU-11"
@@ -1520,6 +1592,8 @@ function StartupService.GetView(state)
         can_withdraw_dividend = canWithdraw,
         has_xiaoman = StartupService.HasChenXiaoman(state),
         research_speed_mult = StartupService.GetResearchSpeedMult(state),
+        stall_reputation_dividend = StartupService.CalcStallReputationDividend(state, 1.0),
+        opc_farewell_notes = type(su.opc_farewell_notes) == "table" and su.opc_farewell_notes or {},
         employee_panel = StartupService.GetEmployeePanel(state),
     }
 end

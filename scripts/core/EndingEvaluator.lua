@@ -482,23 +482,27 @@ function EndingEvaluator.BuildThermalReceipt(state, ctx)
         pushItem(endYear, string.format("%d 年终局身家盘点（%s级）", endYear, grade), GameState.FormatMoney(netWorth), "结账")
     end
 
-    -- 3. 毒舌大红章与全服稀有度（严格根据真实行为与伤疤动态判定）
+    -- 3. 毒舌大红章与全服稀有度（严格根据真实行为与伤疤动态判定；同步核查 SCAR_AI_COLD_REPLY 杜绝 AI 敷衍却误盖守夜人！）
     local toxicStamp = "烟火气守夜人"
     local stampRatioText = "全服 18% 走出的烟火气守夜人"
     local stampColor = "#D97706"
     local roastFooter = "谢谢惠顾《如果当年》南门时光便利店：走过的弯路与多打的蛋，一律概不退换。"
+    local hasAiReplySin = (aiCount >= 1) or MemoryService.HasScar(state, "SCAR_AI_COLD_REPLY")
+    local judasSued = (judas.choice_id == "judas_sue")
+        or (judas.choice_id == "judas_cut_ties")
+        or MemoryService.Has(state, "MEM_2021_JUDAS_SUE")
 
-    if aiCount >= 1 and netWorth >= 400000 then
+    if hasAiReplySin and netWorth >= 400000 then
         toxicStamp = "赛博周扒皮"
         stampRatioText = "全服仅 6% 走出的赛博周扒皮"
         stampColor = "#DC2626"
         roastFooter = "账上钞票堆成山，回消息全靠 API——资本听了鼓掌，饭桌听了沉默。"
-    elseif aiCount >= 1 then
+    elseif hasAiReplySin then
         toxicStamp = "AI 替回感情敷衍家"
         stampRatioText = "全服仅 9% 的 AI 替回感情敷衍家"
         stampColor = "#DC2626"
         roastFooter = "为了省 20% 体力把亲友交给机器人，2030 年那顿饭够你脚趾抠出三室一厅。"
-    elseif MemoryService.HasScar(state, "SCAR_SQUEEZE_PARTNER") and judas.choice_id == "judas_sue" then
+    elseif MemoryService.HasScar(state, "SCAR_SQUEEZE_PARTNER") and judasSued then
         toxicStamp = "铁血条款机器"
         stampRatioText = "全服仅 7% 的铁血条款机器"
         stampColor = "#B91C1C"
@@ -525,7 +529,7 @@ function EndingEvaluator.BuildThermalReceipt(state, ctx)
         roastFooter = "别人招五十人内耗开会，你一台终端配铁板活成了全服最爽打工人反面教材。"
     end
 
-    -- 4. 关键岔路口全服占比对照（供热敏小票底部全服占比细条展示）
+    -- 4. 关键岔路口全服占比对照（严格对齐 EraChoiceService 全部真实 optionId，兼容旧别名与二周目先知选项）
     local eraMap = (type(state) == "table" and type(state.stats) == "table" and type(state.stats.era_choices) == "table")
         and state.stats.era_choices
         or {}
@@ -537,7 +541,9 @@ function EndingEvaluator.BuildThermalReceipt(state, ctx)
             options = {
                 craft_word_of_mouth = { label = "拒签快钱守住手艺", pct = 38 },
                 mcn_blitz = { label = "签 MCN 预制冲量", pct = 24 },
+                angel_pitch_fasttrack = { label = "拿数据切资本快轨", pct = 38 },
                 pitch_capital_fast = { label = "拿数据切资本快轨", pct = 38 },
+                ng_2018_prophet = { label = "先知私域轻资产闭环", pct = 11 },
             },
             default_label = "稳步经营熬过流量潮",
             default_pct = 42,
@@ -547,9 +553,11 @@ function EndingEvaluator.BuildThermalReceipt(state, ctx)
             year = 2020,
             title = "2020 停摆寒冬",
             options = {
-                community_group_buy = { label = "转型社区接龙保供", pct = 46 },
-                bottom_fish_shop = { label = "逆势抄底临街旺铺", pct = 29 },
-                cut_cost = { label = "缓薪紧缩硬保现金", pct = 25 },
+                fair_price_supply = { label = "平价保供守住街坊", pct = 41 },
+                community_group_buy = { label = "转型社区接龙保供", pct = 34 },
+                bottom_fish_shop = { label = "逆势抄底临街旺铺", pct = 25 },
+                cut_cost = { label = "缓薪紧缩硬保现金", pct = 19 },
+                ng_2020_prophet = { label = "先知冷链逆势抄底", pct = 10 },
             },
             default_label = "守住铁板微光等天亮",
             default_pct = 36,
@@ -560,8 +568,11 @@ function EndingEvaluator.BuildThermalReceipt(state, ctx)
             title = "2023 AI 浪潮",
             options = {
                 ai_plus_flagship = { label = "算法反哺街区旗舰", pct = 41 },
+                opc_pure_ai = { label = "极致无人化一人公司", pct = 22 },
                 opc_all_in = { label = "极致无人化一人公司", pct = 22 },
+                keep_brotherhood = { label = "全员配外挂不裁一人", pct = 37 },
                 human_ai_team = { label = "全员配外挂不裁一人", pct = 37 },
+                ng_2023_prophet = { label = "先知 AI 实体双核", pct = 12 },
             },
             default_label = "人机共生顺势换挡",
             default_pct = 37,
@@ -573,7 +584,9 @@ function EndingEvaluator.BuildThermalReceipt(state, ctx)
             options = {
                 toast_original_heart = { label = "敬当年敢出发的自己", pct = 44 },
                 mentor_next_gen = { label = "设立南门毕业微基金", pct = 31 },
+                expand_horizon = { label = "把烟火带向十座新城", pct = 25 },
                 expand_ten_cities = { label = "把烟火带向十座新城", pct = 25 },
+                ng_2030_prophet = { label = "两世无憾携手南门", pct = 14 },
             },
             default_label = "和过去的自己握手言和",
             default_pct = 44,
@@ -593,6 +606,16 @@ function EndingEvaluator.BuildThermalReceipt(state, ctx)
         })
     end
 
+    -- 5. 下一周目解锁线索（针对本局缺憾给出重开钩子，驱动多结局与二周目探索）
+    local nextRunHook = "下一周目线索：开启二周目【先知】路线或挑战 2008 / 2020 / 2024 平行毕业年，收集全套 8 大结局！"
+    if #scars > 0 then
+        nextRunHook = "下一周目线索：拒绝一切捷径伤疤 + 暴雨夜多打一颗蛋，解锁【全无疤体面完美档】与隐藏红章！"
+    elseif math.floor(GameState.SafeNum(su.bankrupt_count, 0)) == 0 then
+        nextRunHook = "下一周目线索：尝试高估值连带对赌体验查封，再凭夜市降维打击清债，解锁【清债杀回牌桌狠人】！"
+    elseif not (su.pivoted_to_opc == true and netWorth >= 500000) then
+        nextRunHook = "下一周目线索：2023 切入灵犀 AI 一人公司 (OPC) 并冲刺身家 ¥50万+，解锁【极简一人印钞机】红章！"
+    end
+
     local seedHash = math.abs(math.floor(netWorth) + totalServed * 17 + #deeds * 31 + #scars * 97 + startYear) % 9000 + 1000
     return {
         receipt_no = string.format("RGDN-%d-%04d", endYear, seedHash),
@@ -606,6 +629,7 @@ function EndingEvaluator.BuildThermalReceipt(state, ctx)
         stamp_ratio_text = stampRatioText,
         stamp_color = stampColor,
         roast_footer = roastFooter,
+        next_run_hook = nextRunHook,
         global_choice_ratios = globalRatios,
         barcode_seed = string.format("%d%04d%02d%02d", endYear, seedHash, #lineItems, #scars),
     }

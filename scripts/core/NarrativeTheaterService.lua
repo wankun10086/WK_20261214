@@ -712,6 +712,8 @@ function NarrativeTheaterService.CompleteScene(state, sceneSpec, pickedChoiceId)
             state.judas_state.choice_id = pickedChoice.id
             state.judas_state.trigger_year = math.floor(GameState.SafeNum(state.year, 2021))
             local isForgive = (pickedChoice.id == "judas_forgive")
+                or (pickedChoice.id == "judas_forgive_pay")
+                or (pickedChoice.memoryTag == "MEM_2021_JUDAS_FORGIVE")
             MemoryService.Record(state, isForgive and "MEM_2021_JUDAS_FORGIVE" or "MEM_2021_JUDAS_SUE", { year = state.year })
             MemoryService.RecordDeed(state, "deed_2021_judas", {
                 year = math.floor(GameState.SafeNum(state.year, 2021)),
@@ -728,13 +730,27 @@ function NarrativeTheaterService.CompleteScene(state, sceneSpec, pickedChoiceId)
                 choice_id = pickedChoice.id,
                 year = math.floor(GameState.SafeNum(state.year, 2015)),
             }
+            local bsScarId = pickedChoice.scarId
+            local isCutBleed2020 = (pickedChoice.memoryTag == "MEM_2020_CUT_COST")
+                or (pickedChoice.id == "bs_2020_cut_bleed")
+                or (pickedChoice.id == "bs2020_cut_salary")
+            if isCutBleed2020 then
+                bsScarId = bsScarId or "SCAR_SQUEEZE_PARTNER"
+                if type(state.judas_state) == "table" then
+                    state.judas_state.risk_score = math.floor(GameState.SafeNum(state.judas_state.risk_score, 0)) + 60
+                end
+            elseif pickedChoice.memoryTag == "MEM_2020_KEEP_XIAOMAN" or pickedChoice.id == "bs_2020_hold_line" then
+                if type(state.judas_state) == "table" then
+                    state.judas_state.risk_score = math.max(0, math.floor(GameState.SafeNum(state.judas_state.risk_score, 0)) - 25)
+                end
+            end
             MemoryService.RecordDeed(state, "deed_bs_" .. bsYear, {
                 year = math.floor(GameState.SafeNum(spec.eraYear, state.year or 2015)),
                 label = string.format("%s：%s", tostring(spec.title or "时代黑天鹅"), tostring(pickedChoice.title or "")),
                 priceText = pickedChoice.priceText or "大考硬扛",
                 roastNote = pickedChoice.roastNote or "黑天鹅落地那晚，没人能置身事外。",
-                scarId = pickedChoice.scarId,
-                tag = pickedChoice.scarId and "伤疤" or "大考",
+                scarId = bsScarId,
+                tag = bsScarId and "伤疤" or "大考",
             })
         end
         local tlTitle = (spec and (spec.chapterTag or spec.title)) or sceneId
@@ -1558,7 +1574,7 @@ function NarrativeTheaterService.ShouldTriggerJudas2021(state)
     GameState.EnsureNarrativeState(state)
     local curYear = math.floor(GameState.SafeNum(state.year, 2015))
     local js = state.judas_state
-    if curYear < 2021 or curYear > 2025 then
+    if curYear < 2020 or curYear > 2025 then
         return false
     end
     if js.triggered == true or MemoryService.HasPlayedScene(state, "SCENE_2021_JUDAS_BETRAYAL") then
@@ -1574,12 +1590,12 @@ function NarrativeTheaterService.ShouldTriggerJudas2021(state)
         and (state.startup and state.startup.runway_alert == true)
 
     -- 若 2020 曾撕掉缓薪条力挺小满且无苛待伤疤、信任稳固，则彻底免疫背叛
-    if keptXiaoman and (not hasSqueezeScar) and xmTrust >= 65.0 and riskScore < 50 then
+    if keptXiaoman and (not hasSqueezeScar) and xmTrust >= 65.0 and riskScore < 45 then
         return false
     end
     return hasSqueezeScar
-        or riskScore >= 50
-        or (xmTrust < 50.0 and xmRel < 48.0)
+        or riskScore >= 45
+        or (xmTrust < 52.0 and xmRel < 50.0)
         or (tightOffice and not keptXiaoman)
 end
 

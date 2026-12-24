@@ -359,20 +359,19 @@ function EraSynergyService.UnlockCard(state, cardId)
     return true
 end
 
---- 评估当前已装备词条触发的连乘组合（含「烟火流量飞轮 x1.65」）
----@param state table|nil
+--- 模拟评估给定槽位数组可触发的连乘组合（供 GetActiveCombos 与 DrawDraftChoices 复用）
+---@param slots (string|boolean)[]
+---@param maxSlots integer
 ---@return { id: string, name: string, mult_label: string, mult_value: number, desc: string, badge_color: string, effects: table }[]
-function EraSynergyService.GetActiveCombos(state)
-    local d = ensureDeck(state)
-    if d == nil then
-        return {}
-    end
+local function evaluateCombosForSlots(slots, maxSlots)
+    ---@type table<string, integer>
     local archCount = { grill_assassin = 0, subsidy_leverage = 0, opc_minimalist = 0 }
+    ---@type table<string, integer>
     local tagCount = {}
     local equippedCount = 0
 
-    for i = 1, d.max_slots do
-        local cid = d.slots[i]
+    for i = 1, maxSlots do
+        local cid = slots[i]
         if type(cid) == "string" then
             local def = CARDS_BY_ID[cid]
             if def ~= nil then
@@ -480,6 +479,17 @@ function EraSynergyService.GetActiveCombos(state)
     end
 
     return combos
+end
+
+--- 评估当前已装备词条触发的连乘组合（含「烟火流量飞轮 x1.65」）
+---@param state table|nil
+---@return { id: string, name: string, mult_label: string, mult_value: number, desc: string, badge_color: string, effects: table }[]
+function EraSynergyService.GetActiveCombos(state)
+    local d = ensureDeck(state)
+    if d == nil then
+        return {}
+    end
+    return evaluateCombosForSlots(d.slots, d.max_slots)
 end
 
 --- 计算词条盘全部实时连乘倍率（0 装备时严格返回纯基准 1.0 / 0.0，100% 不干扰既有 Bot 与单测）
@@ -674,6 +684,140 @@ function EraSynergyService.UnequipSlot(state, slotIdx)
     d.slots[idx] = false
     d.equipped_map[oldId] = nil
     return true, string.format("已卸下第 %d 格【%s】。", idx, oldDef and oldDef.name or oldId), EraSynergyService.GetDeckView(state)
+end
+
+--- 抽取当时代「时代风口三选一」局内肉鸽发牌候选（仅抽未装配词条，并实时测算装配后可激活的新连乘飞轮 previewCombo）
+---@param state table|nil
+---@param count? integer 默认 3
+---@return table[] choices
+function EraSynergyService.DrawDraftChoices(state, count)
+    local d = ensureDeck(state)
+    if d == nil then
+        return {}
+    end
+    local want = math.max(1, math.min(6, math.floor(tonumber(count) or 3)))
+    local curYear = math.floor(GameState.SafeNum(state and state.year, 2015))
+    local cap = d.max_slots
+
+    -- 统计当前已激活组合，用于比对哪些候选卡装上就能立刻点亮新飞轮
+    local curCombos = evaluateCombosForSlots(d.slots, cap)
+    local curComboMap = {}
+    for i = 1, #curCombos do
+        curComboMap[curCombos[i].id] = true
+    end
+
+    -- 找首个空槽（若满槽则模拟替换末尾槽位以预览连乘潜力）
+    local simSlot = cap
+    for i = 1, cap do
+        if d.slots[i] == false then
+            simSlot = i
+            break
+        end
+    end
+
+    ---@type { score: number, entry: table }[]
+    local pool = {}
+    for i = 1, #CARDS do
+        local c = CARDS[i]
+        local isUnlocked = (d.unlocked_cards[c.id] == true) or (curYear >= c.unlock_year)
+        local isEquipped = (type(d.equipped_map[c.id]) == "number")
+        if isUnlocked and (not isEquipped) then
+            -- 模拟装备该词条，检测是否点亮新飞轮组合
+            local simSlots = {}
+            for s = 1, cap do
+                simSlots[s] = d.slots[s]
+            end
+            simSlots[simSlot] = c.id
+            local nextCombos = evaluateCombosForSlots(simSlots, cap)
+            ---@type table|nil
+            local newCombo = nil
+            for j = 1, #nextCombos do
+                local cb = nextCombos[j]
+                if not curComboMap[cb.id] then
+                    if newCombo == nil or cb.mult_value > newCombo.mult_value then
+                        newCombo = cb
+                    end
+                end
+            end
+
+            -- 综合权重：点亮新飞轮 (+100) + 当时代高阶卡 (+25) + 确定性微扰保证每次发牌有新鲜感
+            local score = 10.0
+            if newCombo ~= nil then
+                score = score + 100.0 + newCombo.mult_value * 10.0
+            end
+            if c.unlock_year == curYear or (curYear >= c.unlock_year and c.unlock_year >= curYear - 3) then
+                score = score + 25.0
+            end
+            score = score + (c.unlock_year - 2015) * 1.5
+            local jitter = (type(state) == "table" and GameState.Rand(state) * 14.0) or (i * 0.37)
+            score = score + jitter
+
+            local archMeta = ARCHETYPE_META[c.archetype] or { label = c.archetype, color = "#F59E0B" }
+            local previewText = newCombo and string.format("装配可激活：%s %s!", newCombo.name, newCombo.mult_label) or nil
+            table.insert(pool, {
+                score = score,
+                entry = {
+                    id = c.id,
+                    card_id = c.id,
+                    name = c.name,
+                    archetype = c.archetype,
+                    archetype_label = archMeta.label,
+                    color = archMeta.color,
+                    category = c.category,
+                    unlock_year = c.unlock_year,
+                    desc = c.desc,
+                    effect_summary = c.effect_summary,
+                    tags = c.tags,
+                    bonuses = c.bonuses,
+                    previewCombo = previewText,
+                    preview_combo = previewText,
+                    activates_combo = (newCombo ~= nil),
+                    preview_combo_name = newCombo and newCombo.name or nil,
+                    preview_combo_mult = newCombo and newCombo.mult_value or nil,
+                    preview_combo_color = newCombo and newCombo.badge_color or nil,
+                },
+            })
+        end
+    end
+
+    table.sort(pool, function(a, b)
+        if a.score ~= b.score then
+            return a.score > b.score
+        end
+        return tostring(a.entry.id) < tostring(b.entry.id)
+    end)
+
+    -- 优先选入最高分卡，并尽量保证流派多样性（至少覆盖不同流派供玩家与弹幕取舍）
+    ---@type table[]
+    local picked = {}
+    ---@type table<string, boolean>
+    local usedId = {}
+    ---@type table<string, boolean>
+    local usedArch = {}
+
+    -- 第一轮：各流派优先取最高分（确保流派丰富度）
+    for i = 1, #pool do
+        if #picked >= want then break end
+        ---@type table
+        local e = pool[i].entry
+        if not usedId[e.id] and (e.activates_combo or not usedArch[e.archetype]) then
+            usedId[e.id] = true
+            usedArch[e.archetype] = true
+            table.insert(picked, e)
+        end
+    end
+    -- 第二轮：若不足 want 张则按分数顺位补齐
+    for i = 1, #pool do
+        if #picked >= want then break end
+        ---@type table
+        local e = pool[i].entry
+        if not usedId[e.id] then
+            usedId[e.id] = true
+            table.insert(picked, e)
+        end
+    end
+
+    return picked
 end
 
 --- 获取「时代风口词条盘」完整 UI 视图（含 4–6 格槽位、18 枚词条库、已激活连乘组合、以及底部红色锁定「灵魂伤疤栏」）

@@ -17,6 +17,19 @@ local GameConfig = require("config.GameConfig")
 ---@field disableAt number
 ---@field ttl number
 
+---@class AmbientMoteState
+---@field x number
+---@field y number
+---@field z number
+---@field vx number
+---@field vy number
+---@field vz number
+---@field sizeX number
+---@field sizeY number
+---@field phase number
+---@field spin number
+---@field colorIdx integer
+
 ---@class VfxAudioManagerInstance
 ---@field scene_ Scene
 ---@field cameraNode_ Node|nil
@@ -32,6 +45,27 @@ local GameConfig = require("config.GameConfig")
 ---@field rainAnchorNode_ Node|nil
 ---@field rainInst_ CascadeParticleSystemInstance|nil
 ---@field rainActive_ boolean
+---@field weatherRainActive_ boolean
+---@field eraRainForced_ boolean
+---@field eraAmbientYear_ integer
+---@field eraAmbientRoot_ Node|nil
+---@field eraGlowNode_ Node|nil
+---@field eraGlowSet_ BillboardSet|nil
+---@field eraGlowMotes_ AmbientMoteState[]
+---@field eraGlowPalette_ Color[]
+---@field eraGlowSpan_ number
+---@field eraGlowMinY_ number
+---@field eraGlowMaxY_ number
+---@field eraRainNode_ Node|nil
+---@field eraRainSet_ BillboardSet|nil
+---@field eraRainMotes_ AmbientMoteState[]
+---@field eraLeafNode_ Node|nil
+---@field eraLeafSet_ BillboardSet|nil
+---@field eraLeafMotes_ AmbientMoteState[]
+---@field eraPetalNode_ Node|nil
+---@field eraPetalSet_ BillboardSet|nil
+---@field eraPetalMotes_ AmbientMoteState[]
+---@field ambientAnchorPos_ Vector3
 ---@field rainLoop_ SoundPlayerLoop|nil
 ---@field sizzleLoop_ SoundPlayerLoop|nil
 ---@field sizzleLoopActive_ boolean
@@ -458,6 +492,203 @@ local function resolveEraBgmKey(year)
     return "bgm_2015"
 end
 
+--- 将年份归一到 6 大篇章氛围粒子键（2015 / 2018 / 2020 / 2023 / 2030 / 2035）
+---@param year integer|nil
+---@return integer
+local function resolveAmbientChapterKey(year)
+    local y = math.floor(tonumber(year) or 2015)
+    if y >= 2035 then
+        return 2035
+    elseif y >= 2027 then
+        return 2030
+    elseif y >= 2023 then
+        return 2023
+    elseif y >= 2020 then
+        return 2020
+    elseif y >= 2018 then
+        return 2018
+    end
+    return 2015
+end
+
+--- 确定性伪随机（保证 6 大篇章粒子分布均匀稳定、无每帧抖动）
+---@param seed integer
+---@return number
+local function hash01(seed)
+    local x = math.sin(seed * 12.9898 + 78.233) * 43758.5453
+    return x - math.floor(x)
+end
+
+---@type table<string, Material>
+local ambientMatCache_ = {}
+
+--- 程序化生成 32×32 预乘径向柔和圆形辉光贴图（兼容 ONE,ONE 与 SRC_ALPHA,ONE 两种加色混合，四角严格归零绝不出现实心方块！）
+---@return Texture2D|nil
+local function createSoftOrbTexture()
+    local ok, tex = pcall(function()
+        local sz = 32
+        local img = Image:new()
+        img:SetSize(sz, sz, 4)
+        for y = 0, sz - 1 do
+            local ny = ((y + 0.5) / sz) * 2.0 - 1.0
+            for x = 0, sz - 1 do
+                local nx = ((x + 0.5) / sz) * 2.0 - 1.0
+                local r2 = nx * nx + ny * ny
+                local a = 0.0
+                if x >= 2 and x <= sz - 3 and y >= 2 and y <= sz - 3 and r2 < 0.86 then
+                    local edge = math.max(0.0, 1.0 - r2 / 0.86)
+                    local smoothEdge = edge * edge * (3.0 - 2.0 * edge)
+                    local core = math.exp(-r2 * 6.8)
+                    local halo = math.exp(-r2 * 2.6) * 0.35
+                    a = math.min(1.0, (core + halo) * smoothEdge)
+                end
+                -- 严格预乘 RGB = a：确保 DiffUnlitParticleAdd (ONE,ONE) 下圆形外侧绝对纯黑透明，0 方块边缘！
+                img:SetPixel(x, y, Color(a, a, a, a))
+            end
+        end
+        local t = Texture2D:new()
+        t:SetData(img, true)
+        pcall(function()
+            t:SetAddressMode(COORD_U, ADDRESS_CLAMP)
+            t:SetAddressMode(COORD_V, ADDRESS_CLAMP)
+        end)
+        return t
+    end)
+    if ok then
+        return tex --[[@as Texture2D]]
+    end
+    return nil
+end
+
+--- 程序化生成 16×48 预乘细雨流光雨丝贴图（配合 2020 雨夜前景斜雨幕，四边严格归零）
+---@return Texture2D|nil
+local function createRainStreakTexture()
+    local ok, tex = pcall(function()
+        local w, h = 16, 48
+        local img = Image:new()
+        img:SetSize(w, h, 4)
+        for y = 0, h - 1 do
+            local v = (y + 0.5) / h
+            local vFade = math.sin(v * math.pi)
+            for x = 0, w - 1 do
+                local u = ((x + 0.5) / w) * 2.0 - 1.0
+                local s = 0.0
+                if x >= 1 and x <= w - 2 and y >= 1 and y <= h - 2 then
+                    local edgeX = math.max(0.0, 1.0 - u * u)
+                    s = math.min(1.0, vFade * vFade * math.exp(-u * u * 5.2) * edgeX * 0.88)
+                end
+                -- 预乘 RGB 避免加色混合出现竖向矩形亮边
+                img:SetPixel(x, y, Color(0.72 * s, 0.84 * s, 1.0 * s, s))
+            end
+        end
+        local t = Texture2D:new()
+        t:SetData(img, true)
+        pcall(function()
+            t:SetAddressMode(COORD_U, ADDRESS_CLAMP)
+            t:SetAddressMode(COORD_V, ADDRESS_CLAMP)
+        end)
+        return t
+    end)
+    if ok then
+        return tex --[[@as Texture2D]]
+    end
+    return nil
+end
+
+--- 程序化生成 32×32 金黄银杏扇叶 / 淡粉花瓣贴图（四边留 2px 纯透明安全圈，供 2035 破晓晨曦公园飘落）
+---@param kind string "ginkgo"|"petal"
+---@return Texture2D|nil
+local function createFoliageTexture(kind)
+    local ok, tex = pcall(function()
+        local sz = 32
+        local img = Image:new()
+        img:SetSize(sz, sz, 4)
+        for y = 0, sz - 1 do
+            local ny = ((y + 0.5) / sz) * 2.0 - 1.0
+            for x = 0, sz - 1 do
+                local nx = ((x + 0.5) / sz) * 2.0 - 1.0
+                local alpha = 0.0
+                local r, g, b = 0.0, 0.0, 0.0
+                if x >= 2 and x <= sz - 3 and y >= 2 and y <= sz - 3 then
+                    if kind == "ginkgo" then
+                        -- 银杏扇叶轮廓：底部窄柄，上部圆润微裂金扇
+                        local fy = (ny + 0.82) / 1.64
+                        if fy > 0.0 and fy < 1.0 then
+                            local halfW = 0.12 + 0.68 * math.pow(fy, 0.78)
+                            local notch = (fy > 0.70 and math.abs(nx) < 0.13) and (1.0 - (fy - 0.70) * 3.0) or 1.0
+                            local edge = math.max(0.0, 1.0 - (math.abs(nx) / math.max(0.05, halfW)))
+                            local topRound = math.max(0.0, 1.0 - math.max(0.0, fy - 0.74) * 4.2)
+                            alpha = math.min(1.0, math.max(0.0, edge * 3.0) * topRound * math.max(0.0, notch))
+                            r = 0.99
+                            g = 0.76 + 0.14 * fy
+                            b = 0.16 + 0.10 * fy
+                        end
+                    else
+                        -- 淡粉樱花/海棠花瓣：优雅梭形微暖粉白渐变
+                        local dx = nx / 0.48
+                        local dy = ny / 0.82
+                        local d2 = dx * dx + dy * dy
+                        if d2 < 1.0 then
+                            alpha = math.min(1.0, (1.0 - d2) * 2.2)
+                            r = 1.00
+                            g = 0.76 + 0.14 * (1.0 - d2)
+                            b = 0.84 + 0.10 * (1.0 - d2)
+                        end
+                    end
+                end
+                img:SetPixel(x, y, Color(r, g, b, alpha))
+            end
+        end
+        local t = Texture2D:new()
+        t:SetData(img, true)
+        pcall(function()
+            t:SetAddressMode(COORD_U, ADDRESS_CLAMP)
+            t:SetAddressMode(COORD_V, ADDRESS_CLAMP)
+        end)
+        return t
+    end)
+    if ok then
+        return tex --[[@as Texture2D]]
+    end
+    return nil
+end
+
+--- 创建或复用篇章氛围粒子材质（0 外部贴图依赖、兼容移动端与 headless 渲染）
+---@param kind string "glow"|"rain_streak"|"ginkgo"|"petal"
+---@return Material|nil
+local function getAmbientParticleMaterial(kind)
+    if ambientMatCache_[kind] ~= nil then
+        return ambientMatCache_[kind]
+    end
+    local mat = Material:new()
+    if kind == "glow" or kind == "rain_streak" then
+        local tech = cache:GetResource("Technique", "Techniques/DiffUnlitParticleAdd.xml")
+            or cache:GetResource("Technique", "Techniques/DiffUnlitAlpha.xml")
+        if tech ~= nil then
+            mat:SetTechnique(0, tech)
+        end
+        local tex = (kind == "rain_streak") and createRainStreakTexture() or createSoftOrbTexture()
+        if tex ~= nil then
+            mat:SetTexture(TU_DIFFUSE, tex)
+        end
+        mat:SetShaderParameter("MatDiffColor", Variant(Color(1.0, 1.0, 1.0, 1.0)))
+        mat.cullMode = CULL_NONE
+    else
+        local tech = cache:GetResource("Technique", "Techniques/DiffUnlitAlpha.xml")
+        if tech ~= nil then
+            mat:SetTechnique(0, tech)
+        end
+        local tex = createFoliageTexture(kind)
+        if tex ~= nil then
+            mat:SetTexture(TU_DIFFUSE, tex)
+        end
+        mat:SetShaderParameter("MatDiffColor", Variant(Color(1.0, 1.0, 1.0, 0.95)))
+        mat.cullMode = CULL_NONE
+    end
+    ambientMatCache_[kind] = mat
+    return mat
+end
+
 --- 安全加载单份 CascadeParticleSystem 模板
 ---@param path string
 ---@return CascadeParticleSystem|nil
@@ -489,6 +720,27 @@ function VfxAudioManager.Create(scene, cameraNode)
     self.prewarmInsts_ = {}
     self.prewarmFrames_ = 0
     self.rainActive_ = false
+    self.weatherRainActive_ = false
+    self.eraRainForced_ = false
+    self.eraAmbientYear_ = 2015
+    self.eraAmbientRoot_ = nil
+    self.eraGlowNode_ = nil
+    self.eraGlowSet_ = nil
+    self.eraGlowMotes_ = {}
+    self.eraGlowPalette_ = {}
+    self.eraGlowSpan_ = 16.0
+    self.eraGlowMinY_ = 0.45
+    self.eraGlowMaxY_ = 5.8
+    self.eraRainNode_ = nil
+    self.eraRainSet_ = nil
+    self.eraRainMotes_ = {}
+    self.eraLeafNode_ = nil
+    self.eraLeafSet_ = nil
+    self.eraLeafMotes_ = {}
+    self.eraPetalNode_ = nil
+    self.eraPetalSet_ = nil
+    self.eraPetalMotes_ = {}
+    self.ambientAnchorPos_ = Vector3(0.0, 0.0, -8.0)
     self.rainLoop_ = nil
     self.sizzleLoop_ = nil
     self.sizzleLoopActive_ = false
@@ -611,9 +863,508 @@ function VfxAudioManager.Create(scene, cameraNode)
         end
     end
 
+    -- 初始化 6 大篇章环境氛围粒子容器（按 SetEraAmbientVfx(year) 切换）
+    self:_initEraAmbientFields()
+    self:SetEraAmbientVfx(2015)
+
     -- 初始化多层次音频（优先 WAV/OGG/MP3 资产 + SoundSynth 兜底，--nosound 零报错）
     self:_initSound(cameraNode)
     return self
+end
+
+--- 构建 6 大篇章专属 BillboardSet 环境粒子层（零外部资产依赖、单批次合批渲染、默认休眠 0 射线干扰）
+function VfxAudioManagerInstance:_initEraAmbientFields()
+    local root = self.scene_:CreateChild("EraAmbientVfxRoot")
+    root:AddTag(GameConfig.NO_STATIC_MERGE_TAG)
+    root.position = self.ambientAnchorPos_
+    self.eraAmbientRoot_ = root
+
+    ---@param name string
+    ---@param matKind string
+    ---@param count integer
+    ---@return Node, BillboardSet|nil
+    local function makeField(name, matKind, count)
+        local n = root:CreateChild(name)
+        n:AddTag(GameConfig.NO_STATIC_MERGE_TAG)
+        local bb = n:CreateComponent("BillboardSet") --[[@as BillboardSet|nil]]
+        if bb ~= nil then
+            bb.castShadows = false
+            bb:SetNumBillboards(count)
+            bb:SetRelative(true)
+            bb:SetScaled(true)
+            bb:SetSorted(false)
+            bb:SetFaceCameraMode(FC_ROTATE_XYZ)
+            local mat = getAmbientParticleMaterial(matKind)
+            if mat ~= nil then
+                bb:SetMaterial(mat)
+            end
+            for i = 0, count - 1 do
+                local b = bb:GetBillboard(i)
+                if b ~= nil then
+                    b.enabled = false
+                end
+            end
+            bb:Commit()
+        end
+        n:SetDeepEnabled(false)
+        return n, bb
+    end
+
+    self.eraGlowNode_, self.eraGlowSet_ = makeField("EraAmbientGlow", "glow", 110)
+    self.eraRainNode_, self.eraRainSet_ = makeField("EraAmbientRainStreaks", "rain_streak", 90)
+    self.eraLeafNode_, self.eraLeafSet_ = makeField("EraAmbientGinkgo", "ginkgo", 54)
+    self.eraPetalNode_, self.eraPetalSet_ = makeField("EraAmbientPetals", "petal", 40)
+end
+
+--- 内部同步雨幕实机状态（兼容 SetRainActive 天气系统 与 SetEraAmbientVfx(2020) 篇章雨夜）
+function VfxAudioManagerInstance:_syncRainState()
+    local enable = (self.weatherRainActive_ == true) or (self.eraRainForced_ == true)
+    if self.rainActive_ == enable then
+        if not enable and self.rainAnchorNode_ ~= nil and self.rainAnchorNode_.enabled then
+            self.rainAnchorNode_:SetDeepEnabled(false)
+        end
+        return
+    end
+    self.rainActive_ = enable
+    if enable then
+        if self.rainAnchorNode_ ~= nil then
+            self.rainAnchorNode_:SetDeepEnabled(true)
+        end
+        if self.rainInst_ ~= nil then
+            pcall(function()
+                self.rainInst_:SetActive(true, true)
+            end)
+        end
+    else
+        if self.rainInst_ ~= nil then
+            pcall(function()
+                self.rainInst_:SetActive(false)
+            end)
+        end
+        if self.rainAnchorNode_ ~= nil then
+            self.rainAnchorNode_:SetDeepEnabled(false)
+        end
+    end
+    if self.soundReady_ and self.soundPlayer_ ~= nil then
+        pcall(function()
+            if enable then
+                if self.rainLoop_ == nil and self.registeredSounds_.rain_loop then
+                    self.rainLoop_ = self.soundPlayer_.Loop("rain_loop", { gain = 0.34, smoothing = 2.0 })
+                end
+            else
+                if self.rainLoop_ ~= nil then
+                    self.rainLoop_:Stop(0.5)
+                    self.rainLoop_ = nil
+                end
+            end
+        end)
+    end
+end
+
+--- 切换 6 大篇章专属 3D 环境氛围粒子（2015 暖金热尘 / 2018 粉青霓虹流光 / 2020 斜雨雨幕 / 2023 冰青全息数据光尘 / 2030 暮紫玫瑰金浮粒 / 2035 朝阳金尘+银杏花瓣）
+---@param year integer|nil
+function VfxAudioManagerInstance:SetEraAmbientVfx(year)
+    local chKey = resolveAmbientChapterKey(year)
+    self.eraAmbientYear_ = chKey
+
+    -- 1. 2020 雨夜篇章同步激活 CascadeParticle 密集斜雨 + 前景流光雨丝
+    self.eraRainForced_ = (chKey == 2020)
+    self:_syncRainState()
+
+    -- 2. 配置主辉光粒子池（细腻通透 0.05–0.13m，严控亮度与柔和度，绝不糊成大色块！）
+    local glowCfg = {
+        [2015] = {
+            count = 72,
+            span = 16.0,
+            minY = 0.9,
+            maxY = 5.6,
+            minSzX = 0.055,
+            maxSzX = 0.115,
+            aspect = 1.0,
+            vx = 0.16,
+            vyMin = 0.20,
+            vyMax = 0.46,
+            vz = 0.14,
+            palette = {
+                Color(1.00, 0.78, 0.34, 0.54),
+                Color(1.00, 0.58, 0.22, 0.46),
+                Color(1.00, 0.90, 0.60, 0.42),
+            },
+        },
+        [2018] = {
+            count = 96,
+            span = 18.0,
+            minY = 0.9,
+            maxY = 6.8,
+            minSzX = 0.060,
+            maxSzX = 0.130,
+            aspect = 1.0,
+            vx = 0.42,
+            vyMin = 0.30,
+            vyMax = 0.82,
+            vz = 0.32,
+            palette = {
+                Color(1.00, 0.26, 0.58, 0.64),
+                Color(0.14, 0.90, 1.00, 0.64),
+                Color(1.00, 0.76, 0.26, 0.52),
+            },
+        },
+        [2020] = {
+            count = 44,
+            span = 15.0,
+            minY = 0.8,
+            maxY = 4.8,
+            minSzX = 0.045,
+            maxSzX = 0.088,
+            aspect = 1.0,
+            vx = 0.55,
+            vyMin = -0.30,
+            vyMax = 0.12,
+            vz = 0.22,
+            palette = {
+                Color(0.56, 0.78, 0.96, 0.34),
+                Color(1.00, 0.58, 0.22, 0.40),
+            },
+        },
+        [2023] = {
+            count = 96,
+            span = 18.0,
+            minY = 0.7,
+            maxY = 7.4,
+            minSzX = 0.036,
+            maxSzX = 0.062,
+            aspect = 2.4,
+            vx = 0.03,
+            vyMin = 0.50,
+            vyMax = 1.15,
+            vz = 0.03,
+            palette = {
+                Color(0.20, 0.88, 1.00, 0.58),
+                Color(0.76, 0.96, 1.00, 0.52),
+                Color(0.34, 0.70, 1.00, 0.48),
+            },
+        },
+        [2030] = {
+            count = 92,
+            span = 18.0,
+            minY = 0.9,
+            maxY = 6.6,
+            minSzX = 0.060,
+            maxSzX = 0.125,
+            aspect = 1.0,
+            vx = 0.30,
+            vyMin = 0.14,
+            vyMax = 0.42,
+            vz = 0.24,
+            palette = {
+                Color(1.00, 0.60, 0.74, 0.56),
+                Color(0.66, 0.46, 1.00, 0.56),
+                Color(0.38, 0.90, 0.98, 0.50),
+            },
+        },
+        [2035] = {
+            count = 68,
+            span = 17.0,
+            minY = 0.9,
+            maxY = 6.4,
+            minSzX = 0.055,
+            maxSzX = 0.110,
+            aspect = 1.0,
+            vx = 0.24,
+            vyMin = 0.10,
+            vyMax = 0.28,
+            vz = 0.16,
+            palette = {
+                Color(1.00, 0.90, 0.56, 0.46),
+                Color(1.00, 0.82, 0.44, 0.42),
+            },
+        },
+    }
+
+    local cfg = glowCfg[chKey] or glowCfg[2015]
+    self.eraGlowPalette_ = cfg.palette
+    self.eraGlowSpan_ = cfg.span
+    self.eraGlowMinY_ = cfg.minY
+    self.eraGlowMaxY_ = cfg.maxY
+    self.eraGlowMotes_ = {}
+
+    if self.eraGlowNode_ ~= nil and self.eraGlowSet_ ~= nil then
+        local totalSlots = self.eraGlowSet_:GetNumBillboards()
+        local activeCnt = math.min(totalSlots, cfg.count)
+        for i = 1, activeCnt do
+            local seed = chKey * 131 + i * 17
+            local sx = cfg.minSzX + hash01(seed + 1) * (cfg.maxSzX - cfg.minSzX)
+            local mote = {
+                x = (hash01(seed + 2) - 0.5) * cfg.span * 2.0,
+                y = cfg.minY + hash01(seed + 3) * (cfg.maxY - cfg.minY),
+                z = (hash01(seed + 4) - 0.5) * cfg.span * 2.0,
+                vx = (hash01(seed + 5) - 0.5) * 2.0 * cfg.vx,
+                vy = cfg.vyMin + hash01(seed + 6) * (cfg.vyMax - cfg.vyMin),
+                vz = (hash01(seed + 7) - 0.5) * 2.0 * cfg.vz,
+                sizeX = sx,
+                sizeY = sx * cfg.aspect,
+                phase = hash01(seed + 8) * 6.283,
+                spin = 0.0,
+                colorIdx = ((i - 1) % #cfg.palette) + 1,
+            }
+            table.insert(self.eraGlowMotes_, mote)
+        end
+        for i = activeCnt, totalSlots - 1 do
+            local b = self.eraGlowSet_:GetBillboard(i)
+            if b ~= nil then
+                b.enabled = false
+            end
+        end
+        self.eraGlowNode_:SetDeepEnabled(true)
+    end
+
+    -- 3. 2020 前景斜雨流光丝层（与 CascadeParticle SummerRain 双层叠加，截图一眼见斜雨！）
+    self.eraRainMotes_ = {}
+    if self.eraRainNode_ ~= nil and self.eraRainSet_ ~= nil then
+        if chKey == 2020 then
+            local cnt = self.eraRainSet_:GetNumBillboards()
+            for i = 1, cnt do
+                local seed = 20200 + i * 29
+                table.insert(self.eraRainMotes_, {
+                    x = (hash01(seed + 1) - 0.5) * 24.0,
+                    y = 0.4 + hash01(seed + 2) * 8.2,
+                    z = (hash01(seed + 3) - 0.5) * 24.0,
+                    vx = 1.9 + hash01(seed + 4) * 0.6,
+                    vy = -(10.5 + hash01(seed + 5) * 3.5),
+                    vz = 0.5,
+                    sizeX = 0.026 + hash01(seed + 6) * 0.016,
+                    sizeY = 0.58 + hash01(seed + 7) * 0.42,
+                    phase = hash01(seed + 8) * 6.283,
+                    spin = -12.0,
+                    colorIdx = 1,
+                })
+            end
+            self.eraRainNode_:SetDeepEnabled(true)
+        else
+            self.eraRainNode_:SetDeepEnabled(false)
+        end
+    end
+
+    -- 4. 2035 破晓晨曦公园：金黄银杏落叶 + 淡粉樱花花瓣双层漫天飘落
+    self.eraLeafMotes_ = {}
+    self.eraPetalMotes_ = {}
+    if self.eraLeafNode_ ~= nil and self.eraLeafSet_ ~= nil then
+        if chKey == 2035 then
+            local cnt = self.eraLeafSet_:GetNumBillboards()
+            for i = 1, cnt do
+                local seed = 20351 + i * 31
+                local sz = 0.085 + hash01(seed + 6) * 0.055
+                table.insert(self.eraLeafMotes_, {
+                    x = (hash01(seed + 1) - 0.5) * 26.0,
+                    y = 0.6 + hash01(seed + 2) * 7.5,
+                    z = (hash01(seed + 3) - 0.5) * 26.0,
+                    vx = 0.65 + hash01(seed + 4) * 0.55,
+                    vy = -(0.52 + hash01(seed + 5) * 0.46),
+                    vz = (hash01(seed + 7) - 0.5) * 0.60,
+                    sizeX = sz,
+                    sizeY = sz,
+                    phase = hash01(seed + 8) * 6.283,
+                    spin = (hash01(seed + 9) - 0.5) * 140.0,
+                    colorIdx = 1,
+                })
+            end
+            self.eraLeafNode_:SetDeepEnabled(true)
+        else
+            self.eraLeafNode_:SetDeepEnabled(false)
+        end
+    end
+
+    if self.eraPetalNode_ ~= nil and self.eraPetalSet_ ~= nil then
+        if chKey == 2035 then
+            local cnt = self.eraPetalSet_:GetNumBillboards()
+            for i = 1, cnt do
+                local seed = 20359 + i * 37
+                local sz = 0.068 + hash01(seed + 6) * 0.045
+                table.insert(self.eraPetalMotes_, {
+                    x = (hash01(seed + 1) - 0.5) * 26.0,
+                    y = 0.7 + hash01(seed + 2) * 7.2,
+                    z = (hash01(seed + 3) - 0.5) * 26.0,
+                    vx = 0.85 + hash01(seed + 4) * 0.60,
+                    vy = -(0.42 + hash01(seed + 5) * 0.36),
+                    vz = (hash01(seed + 7) - 0.5) * 0.55,
+                    sizeX = sz,
+                    sizeY = sz * 1.15,
+                    phase = hash01(seed + 8) * 6.283,
+                    spin = (hash01(seed + 9) - 0.5) * 180.0,
+                    colorIdx = 1,
+                })
+            end
+            self.eraPetalNode_:SetDeepEnabled(true)
+        else
+            self.eraPetalNode_:SetDeepEnabled(false)
+        end
+    end
+
+    -- 立即提交一帧粒子位置，确保静止截图首帧即清晰可见！
+    self:_updateEraAmbientFields(0.016, self.ambientAnchorPos_)
+end
+
+---@return integer
+function VfxAudioManagerInstance:GetEraAmbientYear()
+    return self.eraAmbientYear_ or 2015
+end
+
+--- 每帧推进 6 大篇章环境氛围粒子动画并锚定在主角/取景前景周围
+---@param dt number
+---@param focusPos Vector3|nil
+function VfxAudioManagerInstance:_updateEraAmbientFields(dt, focusPos)
+    if self.eraAmbientRoot_ == nil then
+        return
+    end
+    if focusPos ~= nil then
+        self.ambientAnchorPos_ = Vector3(focusPos.x, 0.0, focusPos.z)
+    end
+    local ax = self.ambientAnchorPos_.x
+    local az = self.ambientAnchorPos_.z
+    if self.cameraNode_ ~= nil then
+        local camPos = self.cameraNode_.position
+        local dx = camPos.x - ax
+        local dz = camPos.z - az
+        local dist = math.sqrt(dx * dx + dz * dz)
+        if dist > 0.5 then
+            local bias = math.min(2.6, dist * 0.28)
+            ax = ax + (dx / dist) * bias
+            az = az + (dz / dist) * bias
+        end
+    end
+    self.eraAmbientRoot_.position = Vector3(ax, 0.0, az)
+
+    local t = self.elapsed_
+    local step = math.min(0.08, math.max(0.0, dt))
+    local camPos = (self.cameraNode_ ~= nil) and self.cameraNode_.position or nil
+
+    -- 相机贴脸衰减因子（距离镜头 < 2.8m 时柔和淡出，杜绝近景微粒放大抢镜）
+    local function calcNearFade(mx, my, mz)
+        if camPos == nil then
+            return 1.0
+        end
+        local wx = ax + mx
+        local wz = az + mz
+        local ddx = wx - camPos.x
+        local ddy = my - camPos.y
+        local ddz = wz - camPos.z
+        local d = math.sqrt(ddx * ddx + ddy * ddy + ddz * ddz)
+        if d <= 1.8 then
+            return 0.0
+        elseif d >= 3.4 then
+            return 1.0
+        end
+        return (d - 1.8) / 1.6
+    end
+
+    -- 1. 主辉光/光尘层（严格预乘 RGB，确保 ONE,ONE 与 SRC_ALPHA,ONE 混合下都细腻通透！）
+    if self.eraGlowSet_ ~= nil and #self.eraGlowMotes_ > 0 then
+        local span = self.eraGlowSpan_
+        local minY = self.eraGlowMinY_
+        local maxY = self.eraGlowMaxY_
+        local pal = self.eraGlowPalette_
+        local isCyber = (self.eraAmbientYear_ == 2023)
+        for i, m in ipairs(self.eraGlowMotes_) do
+            m.x = m.x + m.vx * step + (isCyber and 0.0 or math.sin(t * 1.1 + m.phase) * 0.14 * step)
+            m.y = m.y + m.vy * step
+            m.z = m.z + m.vz * step + (isCyber and 0.0 or math.cos(t * 0.95 + m.phase) * 0.14 * step)
+            if m.y > maxY then m.y = minY elseif m.y < minY then m.y = maxY end
+            if m.x > span then m.x = -span elseif m.x < -span then m.x = span end
+            if m.z > span then m.z = -span elseif m.z < -span then m.z = span end
+            local bb = self.eraGlowSet_:GetBillboard(i - 1)
+            if bb ~= nil then
+                local nearFade = calcNearFade(m.x, m.y, m.z)
+                bb.position = Vector3(m.x, m.y, m.z)
+                local pulse = 0.78 + 0.22 * math.sin(t * 3.0 + m.phase)
+                bb.size = Vector2(m.sizeX * pulse, m.sizeY * pulse)
+                local baseC = pal[m.colorIdx] or pal[1]
+                if baseC ~= nil then
+                    local k = baseC.a * (0.60 + 0.40 * math.sin(t * 2.5 + m.phase)) * nearFade
+                    bb.color = Color(baseC.r * k, baseC.g * k, baseC.b * k, k)
+                end
+                bb.rotation = 0.0
+                bb.enabled = (nearFade > 0.02)
+            end
+        end
+        self.eraGlowSet_:Commit()
+    end
+
+    -- 2. 2020 前景斜雨流光丝层（预乘亮度 + 近景淡出）
+    if self.eraRainSet_ ~= nil and #self.eraRainMotes_ > 0 and self.eraAmbientYear_ == 2020 then
+        for i, m in ipairs(self.eraRainMotes_) do
+            m.x = m.x + m.vx * step
+            m.y = m.y + m.vy * step
+            m.z = m.z + m.vz * step
+            if m.y < 0.25 then
+                m.y = 8.4 + hash01(i * 19 + math.floor(t * 10.0)) * 0.6
+                m.x = (hash01(i * 23 + math.floor(t * 7.0)) - 0.5) * 24.0
+            end
+            if m.x > 12.0 then m.x = -12.0 end
+            if m.z > 12.0 then m.z = -12.0 end
+            local bb = self.eraRainSet_:GetBillboard(i - 1)
+            if bb ~= nil then
+                local nearFade = calcNearFade(m.x, m.y, m.z)
+                local k = 0.56 * nearFade
+                bb.position = Vector3(m.x, m.y, m.z)
+                bb.size = Vector2(m.sizeX, m.sizeY)
+                bb.color = Color(0.74 * k, 0.86 * k, 1.00 * k, k)
+                bb.rotation = m.spin
+                bb.enabled = (nearFade > 0.02)
+            end
+        end
+        self.eraRainSet_:Commit()
+    end
+
+    -- 3. 2035 破晓晨曦公园：金黄银杏落叶 + 淡粉花瓣双层飘落
+    if self.eraAmbientYear_ == 2035 then
+        if self.eraLeafSet_ ~= nil and #self.eraLeafMotes_ > 0 then
+            for i, m in ipairs(self.eraLeafMotes_) do
+                local sway = math.sin(t * 2.1 + m.phase)
+                m.x = m.x + (m.vx + sway * 0.45) * step
+                m.y = m.y + m.vy * step
+                m.z = m.z + (m.vz + math.cos(t * 1.7 + m.phase) * 0.35) * step
+                if m.y < 0.18 then
+                    m.y = 7.6 + hash01(i * 13 + math.floor(t * 4.0)) * 1.2
+                    m.x = (hash01(i * 29 + math.floor(t * 3.0)) - 0.5) * 26.0
+                end
+                if m.x > 13.0 then m.x = -13.0 elseif m.x < -13.0 then m.x = 13.0 end
+                if m.z > 13.0 then m.z = -13.0 elseif m.z < -13.0 then m.z = 13.0 end
+                local bb = self.eraLeafSet_:GetBillboard(i - 1)
+                if bb ~= nil then
+                    bb.position = Vector3(m.x, m.y, m.z)
+                    bb.size = Vector2(m.sizeX, m.sizeY * (0.72 + 0.28 * math.abs(math.cos(t * 2.4 + m.phase))))
+                    bb.rotation = (m.phase * 57.3 + t * m.spin) % 360.0
+                    bb.color = Color(1.0, 1.0, 1.0, 0.94)
+                    bb.enabled = true
+                end
+            end
+            self.eraLeafSet_:Commit()
+        end
+
+        if self.eraPetalSet_ ~= nil and #self.eraPetalMotes_ > 0 then
+            for i, m in ipairs(self.eraPetalMotes_) do
+                local sway = math.sin(t * 2.6 + m.phase)
+                m.x = m.x + (m.vx + sway * 0.55) * step
+                m.y = m.y + m.vy * step
+                m.z = m.z + (m.vz + math.cos(t * 2.2 + m.phase) * 0.42) * step
+                if m.y < 0.18 then
+                    m.y = 7.4 + hash01(i * 17 + math.floor(t * 4.0)) * 1.0
+                    m.x = (hash01(i * 31 + math.floor(t * 3.0)) - 0.5) * 26.0
+                end
+                if m.x > 13.0 then m.x = -13.0 elseif m.x < -13.0 then m.x = 13.0 end
+                if m.z > 13.0 then m.z = -13.0 elseif m.z < -13.0 then m.z = 13.0 end
+                local bb = self.eraPetalSet_:GetBillboard(i - 1)
+                if bb ~= nil then
+                    bb.position = Vector3(m.x, m.y, m.z)
+                    bb.size = Vector2(m.sizeX, m.sizeY * (0.75 + 0.25 * math.abs(math.sin(t * 2.8 + m.phase))))
+                    bb.rotation = (m.phase * 57.3 + t * m.spin) % 360.0
+                    bb.color = Color(1.0, 1.0, 1.0, 0.92)
+                    bb.enabled = true
+                end
+            end
+            self.eraPetalSet_:Commit()
+        end
+    end
 end
 
 ---@param cameraNode? Node
@@ -1048,47 +1799,8 @@ end
 --- 开关 3D 阵雨雨丝与雨声循环（停雨时彻底 SetDeepEnabled(false) 移除 Octree 包围盒拦截）
 ---@param active boolean
 function VfxAudioManagerInstance:SetRainActive(active)
-    local enable = (active == true)
-    if self.rainActive_ == enable then
-        if not enable and self.rainAnchorNode_ ~= nil and self.rainAnchorNode_.enabled then
-            self.rainAnchorNode_:SetDeepEnabled(false)
-        end
-        return
-    end
-    self.rainActive_ = enable
-    if enable then
-        if self.rainAnchorNode_ ~= nil then
-            self.rainAnchorNode_:SetDeepEnabled(true)
-        end
-        if self.rainInst_ ~= nil then
-            pcall(function()
-                self.rainInst_:SetActive(true, true)
-            end)
-        end
-    else
-        if self.rainInst_ ~= nil then
-            pcall(function()
-                self.rainInst_:SetActive(false)
-            end)
-        end
-        if self.rainAnchorNode_ ~= nil then
-            self.rainAnchorNode_:SetDeepEnabled(false)
-        end
-    end
-    if self.soundReady_ and self.soundPlayer_ ~= nil then
-        pcall(function()
-            if enable then
-                if self.rainLoop_ == nil and self.registeredSounds_.rain_loop then
-                    self.rainLoop_ = self.soundPlayer_.Loop("rain_loop", { gain = 0.34, smoothing = 2.0 })
-                end
-            else
-                if self.rainLoop_ ~= nil then
-                    self.rainLoop_:Stop(0.5)
-                    self.rainLoop_ = nil
-                end
-            end
-        end)
-    end
+    self.weatherRainActive_ = (active == true)
+    self:_syncRainState()
 end
 
 --- 每帧推进预热清理、顿帧/震屏阻尼、回收一次性特效池并让阵雨紧贴玩家前景
@@ -1232,12 +1944,34 @@ function VfxAudioManagerInstance:Update(dt, focusPos)
         end
         self.rainAnchorNode_.position = Vector3(ax, RAIN_ANCHOR_HEIGHT, az)
     end
+
+    -- 4. 更新 6 大篇章环境氛围粒子（暖金热尘 / 霓虹流光 / 斜雨丝 / 冰青数据尘 / 紫金光粒 / 银杏花瓣）
+    self:_updateEraAmbientFields(step, focusPos)
 end
 
 --- 场景退出时清理循环音与粒子引用
 function VfxAudioManagerInstance:Shutdown()
+    self.eraRainForced_ = false
     self:SetRainActive(false)
     self:SetGrillSizzleLoopActive(false)
+    if self.eraAmbientRoot_ ~= nil then
+        self.eraAmbientRoot_:SetDeepEnabled(false)
+        self.eraAmbientRoot_:Remove()
+        self.eraAmbientRoot_ = nil
+    end
+    self.eraGlowNode_ = nil
+    self.eraGlowSet_ = nil
+    self.eraGlowMotes_ = {}
+    self.eraRainNode_ = nil
+    self.eraRainSet_ = nil
+    self.eraRainMotes_ = {}
+    self.eraLeafNode_ = nil
+    self.eraLeafSet_ = nil
+    self.eraLeafMotes_ = {}
+    self.eraPetalNode_ = nil
+    self.eraPetalSet_ = nil
+    self.eraPetalMotes_ = {}
+    ambientMatCache_ = {}
     if self.bgmLoop_ ~= nil then
         local oldBgm = self.bgmLoop_
         self.bgmLoop_ = nil

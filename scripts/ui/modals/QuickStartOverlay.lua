@@ -767,9 +767,9 @@ function QuickStartOverlay:Init(opts)
 
     local configScrollBody = UI.Panel({
         width = "100%",
-        gap = 6,
+        gap = 5,
         paddingRight = 4,
-        paddingBottom = 8,
+        paddingBottom = 14,
         children = {
             -- 1. 2015 毕业单主轴电影明信片与开篇（合并原冗余双顶栏，为首屏第 1 张心愿卡腾出充裕空间）
             self.eraPreviewBox_,
@@ -996,10 +996,12 @@ function QuickStartOverlay:RebuildYearSection_()
 
     self.eraPreviewBox_:ClearChildren()
 
-    -- 时代电影意境明信片（紧凑 82px+ 自适应不压字，同时把首张心愿卡完整留在首屏视口内！）
+    -- 时代电影意境明信片（紧凑 74px+ 自适应不压字，让首张心愿卡底部留白从容舒展！）
     local postcard = PortraitCatalog.CreateEraPostcard(y, {
         id = "quickstart_era_postcard",
-        minHeight = 82,
+        minHeight = 74,
+        paddingVertical = 6,
+        gap = 4,
         borderRadius = 10,
         overlayChildren = {
             UI.Panel({

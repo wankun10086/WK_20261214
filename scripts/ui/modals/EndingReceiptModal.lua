@@ -85,6 +85,32 @@ function EndingReceiptModal:IsOpen()
     return self.isOpen_
 end
 
+local NEXT_RUN_PREFIXES = {
+    "下一周目解锁线索：",
+    "下一周目解锁线索:",
+    "下一周目线索：",
+    "下一周目线索:",
+    "下周目解锁线索：",
+    "下周目解锁线索:",
+    "下周目线索：",
+    "下周目线索:",
+}
+
+--- 剥离重复前置标签，避免与左侧「下周目解锁线索」橙标叠词并确保严格单行利落展示
+---@param s any
+---@return string
+local function stripNextRunPrefix(s)
+    local str = HUDTheme.SafeWrapText(s)
+    str = str:gsub("^[ \t]+", "")
+    for _, pref in ipairs(NEXT_RUN_PREFIXES) do
+        if string.sub(str, 1, #pref) == pref then
+            str = string.sub(str, #pref + 1):gsub("^[ \t]+", "")
+            break
+        end
+    end
+    return str
+end
+
 --- 格式化统一里程碑文案（彻底消除 "[2035·D1]" 与 "2035年·D1" 混杂）
 ---@param m any
 ---@return string
@@ -795,13 +821,14 @@ function EndingReceiptModal:Show(opts)
             table.insert(lineKids, HUDTheme.TagBadge(itemTag, tagTone))
         end
         table.insert(lineKids, HUDTheme.MultilineLabel({
+            -- 不设过窄硬折列宽，搭配 474dp 小票宽度实现常规条目一镜单行、超长条目自然回行
             text = HUDTheme.SafeWrapText(item.label or "人生切片"),
             fontSize = FONT_SIZE.CAPTION,
             fontWeight = "bold",
             fontColor = COLORS.receiptText,
             flexGrow = 1,
             flexShrink = 1,
-            lineHeight = 1.22,
+            lineHeight = 1.20,
         }))
         table.insert(lineKids, HUDTheme.Text({
             text = priceStr,
@@ -813,12 +840,12 @@ function EndingReceiptModal:Show(opts)
         table.insert(thermalItemRows, UI.Panel({
             id = "thermal_line_" .. tostring(li),
             width = "100%",
-            paddingVertical = 4,
+            paddingVertical = 3,
             borderBottomWidth = 1,
             borderBottomColor = COLORS.receiptLineSoft,
             flexDirection = "row",
             alignItems = "center",
-            gap = 5,
+            gap = 4,
             children = lineKids,
         }))
     end
@@ -882,14 +909,14 @@ function EndingReceiptModal:Show(opts)
         rotate = -6,
     })
 
-    -- 左栏：锯齿边真实热敏超市小票（抬头 + 5 条单行账单 + 合计 + 条形码一屏完整呈现）
+    -- 左栏：锯齿边真实热敏超市小票（抬头 + 5 条单行账单 + 合计 + 完整条形码/编号 + 下锯齿一屏完整呈现）
     local thermalLeftPaper = UI.Panel({
         id = "thermalReceiptPaper",
-        width = 458,
+        width = 474,
         flexShrink = 0,
-        paddingHorizontal = 14,
-        paddingVertical = 6,
-        gap = 4,
+        paddingHorizontal = 12,
+        paddingVertical = 5,
+        gap = 3,
         borderRadius = 6,
         backgroundColor = { 250, 246, 236, 255 },
         borderColor = COLORS.receiptLine,
@@ -919,7 +946,7 @@ function EndingReceiptModal:Show(opts)
             RadarChart.CreateReceiptDivider({ style = "dashed", color = COLORS.receiptLine }),
             UI.Panel({
                 width = "100%",
-                gap = 2,
+                gap = 1,
                 children = thermalItemRows,
             }),
             UI.Panel({
@@ -927,8 +954,8 @@ function EndingReceiptModal:Show(opts)
                 flexDirection = "row",
                 justifyContent = "space-between",
                 alignItems = "center",
-                paddingTop = 4,
-                paddingBottom = 2,
+                paddingTop = 3,
+                paddingBottom = 1,
                 children = {
                     HUDTheme.Text({
                         text = "廿载实收总身家",
@@ -947,7 +974,7 @@ function EndingReceiptModal:Show(opts)
             RadarChart.CreateReceiptDivider({ style = "dashed", color = COLORS.receiptLine }),
             VectorIcons.ThermalBarcode({
                 code = barcodeCode,
-                height = 38,
+                height = 46,
             }),
             RadarChart.CreateReceiptDivider({ style = "sawtooth", color = COLORS.receiptLine }),
         },
@@ -1023,8 +1050,8 @@ function EndingReceiptModal:Show(opts)
         flexDirection = "row",
         alignItems = "flex-start",
         gap = 12,
-        paddingVertical = 2,
-        paddingBottom = 8,
+        paddingVertical = 0,
+        paddingBottom = 2,
         visible = false,
         children = {
             thermalLeftPaper,
@@ -1118,13 +1145,46 @@ function EndingReceiptModal:Show(opts)
     local initTab = (type(cfg.initialTab) == "string" and viewMap[cfg.initialTab] ~= nil) and cfg.initialTab or "ticket"
     switchTab(initTab)
 
+    -- 下一周目解锁线索条（消费 thermal_receipt.next_run_hook，去除重复前置词确保单行利落 0 孤立标点！）
+    local nextRunHook = (tr and type(tr.next_run_hook) == "string" and tr.next_run_hook ~= "")
+        and stripNextRunPrefix(tr.next_run_hook)
+        or (isFinale2035
+            and "试着在 2018 签对赌冲榜、2023 拒绝 AI 替回，解锁「零伤疤完美档」或「清债绝地翻身」隐藏印章！"
+            or "继续推进至 2035 毕业廿载，解锁全部 8 大平行人生结局与隐藏毒舌红章！")
+    local nextRunHookStrip = UI.Panel({
+        id = "receipt_next_run_hook",
+        width = "100%",
+        flexShrink = 0,
+        paddingHorizontal = 10,
+        paddingVertical = 5,
+        gap = 7,
+        borderRadius = 8,
+        backgroundColor = COLORS.receiptCardAlt,
+        borderColor = COLORS.inkGold,
+        borderWidth = 1,
+        flexDirection = "row",
+        alignItems = "center",
+        children = {
+            HUDTheme.TagBadge("下周目解锁线索", "paper_amber"),
+            HUDTheme.MultilineLabel({
+                text = nextRunHook,
+                fontSize = FONT_SIZE.CAPTION,
+                fontWeight = "bold",
+                fontColor = COLORS.receiptText,
+                flexGrow = 1,
+                flexShrink = 1,
+                lineHeight = 1.20,
+            }),
+        },
+    })
+
     local headerSeal = PortraitCatalog.CreateWaxSeal({ size = 44, rotate = -8 })
 
     local receiptCard = HUDTheme.PaperPanel({
         id = "endingReceiptCard",
         width = 880,
         maxWidth = "96%",
-        height = 670,
+        height = 678,
         maxHeight = "96%",
         overflow = "hidden",
         paddingHorizontal = 18,
@@ -1200,6 +1260,7 @@ function EndingReceiptModal:Show(opts)
                 },
             }),
             RadarChart.CreateReceiptDivider({ style = "dashed", color = COLORS.receiptLine }),
+            nextRunHookStrip,
             UI.Panel({
                 width = "100%",
                 flexShrink = 0,

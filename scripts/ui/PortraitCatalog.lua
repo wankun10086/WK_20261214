@@ -352,6 +352,133 @@ function PortraitCanvas:Render(nvg)
         return
     end
 
+    -- 复古拍立得 / 电影记忆相框立绘（mode == "polaroid"）：彻底融合 2D 精绘立绘与 3D 街区！
+    -- 暖象牙微倾相纸画框 + 左上胶片年代编号 + 透明人物微破顶框立体层次 + 底部手写人物签条
+    if mode == "polaroid" then
+        local eraYr = math.floor(tonumber(p.eraYear) or 2015)
+        local caption = HUDTheme.SafeText(p.caption or p.name or "")
+        local subCaption = HUDTheme.SafeText(p.subCaption or "")
+        local filmStamp = string.format("FILM '%02d  ·  MEMORY", eraYr % 100)
+
+        -- 卡片外框占下方 86%，留出上方 14% 给人物头部自然微破框，营造顶级立体纵深感
+        local cardTop = l.y + l.h * 0.13
+        local cardX = l.x + 8.0
+        local cardW = l.w - 16.0
+        local cardH = l.h - (cardTop - l.y) - 4.0
+        local padSide = 9.0
+        local padTop = 10.0
+        local chinH = 38.0
+        local photoX = cardX + padSide
+        local photoY = cardTop + padTop
+        local photoW = cardW - padSide * 2.0
+        local photoH = math.max(40.0, cardH - padTop - chinH)
+
+        -- 1. 柔和纸片投影（让记忆相纸自然悬浮在 3D 实景前）
+        nvgBeginPath(nvg)
+        nvgRoundedRect(nvg, cardX - 2.0, cardTop + 3.0, cardW + 4.0, cardH + 4.0, 9.0)
+        nvgFillPaint(nvg, nvgBoxGradient(nvg, cardX, cardTop + 4.0, cardW, cardH, 8.0, 18.0,
+            nvgRGBA(6, 5, 4, 152), nvgRGBA(6, 5, 4, 0)))
+        nvgFill(nvg)
+
+        -- 2. 暖象牙手工相纸底板 + 细金描边
+        nvgBeginPath(nvg)
+        nvgRoundedRect(nvg, cardX, cardTop, cardW, cardH, 7.0)
+        nvgFillPaint(nvg, nvgLinearGradient(nvg, cardX, cardTop, cardX, cardTop + cardH,
+            nvgRGBA(248, 242, 229, 248), nvgRGBA(236, 226, 206, 248)))
+        nvgFill(nvg)
+        nvgStrokeColor(nvg, nvgRGBA(accent[1], accent[2], accent[3], 150))
+        nvgStrokeWidth(nvg, 1.3)
+        nvgStroke(nvg)
+
+        -- 3. 暗房取景内窗（情绪底色渐变 + 暖背光，让立绘自带统一电影光色）
+        nvgBeginPath(nvg)
+        nvgRoundedRect(nvg, photoX, photoY, photoW, photoH, 4.0)
+        nvgFillPaint(nvg, nvgLinearGradient(nvg, photoX, photoY, photoX, photoY + photoH,
+            nvgRGBA(bgTop[1], bgTop[2], bgTop[3], 244),
+            nvgRGBA(bgBot[1], bgBot[2], bgBot[3], 252)))
+        nvgFill(nvg)
+
+        local haloR = math.min(photoW, photoH) * 0.68
+        local haloCx = photoX + photoW * 0.5
+        local haloCy = photoY + photoH * 0.44
+        nvgBeginPath(nvg)
+        nvgRoundedRect(nvg, photoX, photoY, photoW, photoH, 4.0)
+        nvgFillPaint(nvg, nvgRadialGradient(nvg, haloCx, haloCy, 6.0, haloR,
+            nvgRGBA(accent[1], accent[2], accent[3], 86),
+            nvgRGBA(accent[1], accent[2], accent[3], 0)))
+        nvgFill(nvg)
+
+        -- 胶片暗角内框线 + 左上角微光胶片年代编码
+        nvgBeginPath(nvg)
+        nvgRoundedRect(nvg, photoX + 0.5, photoY + 0.5, photoW - 1.0, photoH - 1.0, 4.0)
+        nvgStrokeColor(nvg, nvgRGBA(248, 234, 208, 72))
+        nvgStrokeWidth(nvg, 1.0)
+        nvgStroke(nvg)
+
+        nvgFontFace(nvg, UI.Theme.FontFace("sans", "bold"))
+        nvgFontSize(nvg, UI.Theme.FontSize(10.0))
+        nvgTextAlign(nvg, NVG_ALIGN_LEFT | NVG_ALIGN_TOP)
+        nvgFillColor(nvg, nvgRGBA(245, 208, 134, 212))
+        nvgText(nvg, photoX + 6.0, photoY + 5.0, filmStamp)
+
+        -- 4. 2:3 透明半身立绘（底边严丝合缝落在相窗底边，头顶自然微破顶框！）
+        if imgHandle > 0 then
+            local drawH = photoH * 1.18
+            local drawW = drawH * (2.0 / 3.0)
+            if drawW > l.w - 6.0 then
+                drawW = l.w - 6.0
+                drawH = drawW * 1.5
+            end
+            local ix = cx - drawW * 0.5
+            local iy = (photoY + photoH) - drawH * 0.92
+            nvgSave(nvg)
+            -- 下方严密裁剪在相窗内（绝不压过底部拍立得白边签条），上方放开允许自然微破框！
+            nvgIntersectScissor(nvg, l.x, l.y, l.w, (photoY + photoH) - l.y)
+            nvgBeginPath(nvg)
+            nvgRect(nvg, ix, iy, drawW, drawH)
+            nvgFillPaint(nvg, nvgImagePattern(nvg, ix, iy, drawW, drawH, 0.0, math.floor(imgHandle), 1.0))
+            nvgFill(nvg)
+            nvgRestore(nvg)
+        else
+            nvgFontFace(nvg, UI.Theme.FontFace("sans", "bold"))
+            nvgFontSize(nvg, math.max(18.0, photoW * 0.34))
+            nvgTextAlign(nvg, NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE)
+            nvgFillColor(nvg, nvgRGBA(248, 242, 232, 232))
+            nvgText(nvg, haloCx, haloCy, tostring(p.monogram or "人"))
+        end
+
+        -- 5. 底部拍立得手写风格人物签条 + 年份墨印
+        local chinY = photoY + photoH
+        nvgBeginPath(nvg)
+        nvgMoveTo(nvg, photoX, chinY + 0.5)
+        nvgLineTo(nvg, photoX + photoW, chinY + 0.5)
+        nvgStrokeColor(nvg, nvgRGBA(168, 148, 122, 128))
+        nvgStrokeWidth(nvg, 1.0)
+        nvgStroke(nvg)
+
+        nvgFontFace(nvg, UI.Theme.FontFace("sans", "bold"))
+        nvgFontSize(nvg, UI.Theme.FontSize(13.5))
+        nvgTextAlign(nvg, NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE)
+        nvgFillColor(nvg, nvgRGBA(38, 30, 24, 242))
+        nvgText(nvg, photoX + 2.0, chinY + chinH * 0.42, caption ~= "" and caption or tostring(p.monogram or "人物"))
+
+        if subCaption ~= "" then
+            nvgFontFace(nvg, UI.Theme.FontFace("sans", "normal"))
+            nvgFontSize(nvg, UI.Theme.FontSize(10.5))
+            nvgFillColor(nvg, nvgRGBA(118, 98, 78, 224))
+            nvgText(nvg, photoX + 2.0, chinY + chinH * 0.78, subCaption)
+        end
+
+        nvgFontFace(nvg, UI.Theme.FontFace("sans", "bold"))
+        nvgFontSize(nvg, UI.Theme.FontSize(11.0))
+        nvgTextAlign(nvg, NVG_ALIGN_RIGHT | NVG_ALIGN_MIDDLE)
+        nvgFillColor(nvg, nvgRGBA(186, 48, 42, 220))
+        nvgText(nvg, photoX + photoW - 2.0, chinY + chinH * 0.50, string.format("%d", eraYr))
+
+        nvgRestore(nvg)
+        return
+    end
+
     -- 剧场无框透明半身立绘（mode == "stage"）或卡片胸像（mode == "bust"）
     if mode == "bust" then
         nvgBeginPath(nvg)
@@ -917,16 +1044,16 @@ end
 -- 公共构造器
 -- ============================================================================
 
---- 创建 NPC 半身立绘 / 卡片胸像 / 圆形头像（480×720 真透明底精准适配）
----@param opts { id?: string, npcId?: string, portraitKey?: string, name?: string, mood?: string, mode?: "stage"|"bust"|"avatar", width?: number, height?: number, circle?: boolean, borderRadius?: number, showBorder?: boolean }
+--- 创建 NPC 半身立绘 / 拍立得记忆相框 / 卡片胸像 / 圆形头像（480×720 真透明底精准适配）
+---@param opts { id?: string, npcId?: string, portraitKey?: string, name?: string, role?: string, caption?: string, eraYear?: integer, tilt?: number, mood?: string, mode?: "stage"|"polaroid"|"bust"|"avatar", width?: number, height?: number, circle?: boolean, borderRadius?: number, showBorder?: boolean }
 ---@return Panel
 function M.CreatePortrait(opts)
     M.Prewarm()
     local cfg = opts or {}
     local meta = M.GetNpcMeta(cfg.portraitKey or cfg.npcId, cfg.name)
     local mode = cfg.mode or (cfg.circle == true and "avatar" or "bust")
-    local w = tonumber(cfg.width) or (mode == "avatar" and 48 or (mode == "stage" and 200 or 120))
-    local h = tonumber(cfg.height) or (mode == "avatar" and w or (mode == "stage" and 300 or 150))
+    local w = tonumber(cfg.width) or (mode == "avatar" and 48 or ((mode == "stage" or mode == "polaroid") and 210 or 120))
+    local h = tonumber(cfg.height) or (mode == "avatar" and w or ((mode == "stage" or mode == "polaroid") and 300 or 150))
     local rad = (mode == "avatar") and math.floor(math.min(w, h) * 0.5) or (tonumber(cfg.borderRadius) or 12)
     local moodCol = M.MOOD_COLORS[tostring(cfg.mood or "neutral")] or meta.accent
     local rimCol = (cfg.mood ~= nil and cfg.mood ~= "" and cfg.mood ~= "neutral") and moodCol or meta.accent
@@ -937,6 +1064,7 @@ function M.CreatePortrait(opts)
         id = cfg.id,
         width = w,
         height = h,
+        rotate = tonumber(cfg.tilt) or 0,
         flexShrink = 0,
         pointerEvents = "none",
         children = {
@@ -949,6 +1077,10 @@ function M.CreatePortrait(opts)
                 bgTop = meta.bgTop,
                 bgBottom = meta.bgBottom,
                 monogram = meta.monogram,
+                name = cfg.name or meta.name,
+                caption = cfg.caption or cfg.name or meta.name,
+                subCaption = cfg.role or meta.role or "",
+                eraYear = cfg.eraYear or 2015,
                 borderRadius = rad,
                 showBorder = cfg.showBorder ~= false,
             }),

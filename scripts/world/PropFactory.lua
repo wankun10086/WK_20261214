@@ -14,6 +14,188 @@ local PropFactory = {}
 
 ---@type table<string, PropBuilderProp>
 local propCache_ = {}
+---@type table<string, Material>
+local chapterMatCache_ = {}
+
+--- 安全调用 Track B (MaterialLibrary) 6 大篇章扩展 PBR 材质接口；未落地或返回空时平滑回退到高质感 PBR 材质
+---@param name string
+---@return Material|nil
+function PropFactory.ResolveChapterMaterial(name)
+    if type(name) ~= "string" or string.sub(name, 1, 3) ~= "ch_" then
+        return nil
+    end
+    local cached = chapterMatCache_[name]
+    if cached ~= nil then
+        return cached
+    end
+
+    local ml = MaterialLibrary --[[@as any]]
+    local mat = nil
+    local function tryCall(fn, ...)
+        if type(fn) == "function" then
+            local ok, res = pcall(fn, ...)
+            if ok and res ~= nil then
+                return res --[[@as Material]]
+            end
+        end
+        return nil
+    end
+    local function getChapterField(year, field)
+        local pack = tryCall(ml.GetChapterMaterials, year)
+        if type(pack) == "table" and pack[field] ~= nil then
+            return pack[field] --[[@as Material]]
+        end
+        return nil
+    end
+    local function tryNamedBuiltin(mlKey)
+        -- 仅当 MaterialLibrary.GetChapterMaterials 存在（表示 Track B 扩展键已落地）时直取专属键
+        if type(ml.GetChapterMaterials) == "function" then
+            return tryCall(ml.Get, mlKey)
+        end
+        return nil
+    end
+
+    -- 2015 / 2018 / 2020 / 2023 / 2030 / 2035 篇章主地面材质优先走 Track B GetEraGroundMaterial / GetChapterMaterials
+    if name == "ch_2018_ground" then
+        mat = tryCall(ml.GetEraGroundMaterial, 2018)
+            or MaterialLibrary.CreateSolidPBR(Color(0.15, 0.14, 0.21, 1.0), 0.34, 0.08)
+    elseif name == "ch_2018_plaza_tile" then
+        mat = getChapterField(2018, "sidewalk")
+            or MaterialLibrary.CreateSolidPBR(Color(0.20, 0.18, 0.27, 1.0), 0.28, 0.10)
+    elseif name == "ch_2018_neon_pink" then
+        mat = tryCall(ml.GetNeonEmissiveMaterial, "pink")
+            or tryCall(ml.GetNeonEmissiveMaterial, "magenta")
+            or MaterialLibrary.CreateEmissive(1.0, 0.24, 0.56, 4.8)
+    elseif name == "ch_2018_neon_cyan" then
+        mat = tryCall(ml.GetNeonEmissiveMaterial, "cyan")
+            or MaterialLibrary.CreateEmissive(0.18, 0.92, 1.0, 4.8)
+    elseif name == "ch_2018_neon_gold" then
+        mat = tryCall(ml.GetNeonEmissiveMaterial, "gold")
+            or MaterialLibrary.CreateEmissive(1.0, 0.78, 0.22, 4.6)
+    elseif name == "ch_2018_neon_coral" then
+        mat = tryCall(ml.GetNeonEmissiveMaterial, "coral")
+            or MaterialLibrary.CreateEmissive(1.0, 0.40, 0.24, 4.6)
+    elseif name == "ch_2018_dark_chrome" then
+        mat = getChapterField(2018, "wall")
+            or MaterialLibrary.CreateSolidPBR(Color(0.12, 0.13, 0.18, 1.0), 0.22, 0.84)
+    elseif name == "ch_2018_glass_popup" then
+        mat = getChapterField(2018, "glass")
+            or MaterialLibrary.CreateAlphaEmissive(Color(0.32, 0.78, 0.96, 1.0), 0.44, Vector3(0.16, 0.34, 0.52), true)
+
+    -- 2020 细雨老小区保供街角材质
+    elseif name == "ch_2020_wet_asphalt" then
+        mat = tryCall(ml.GetWetAsphaltMaterial)
+            or tryCall(ml.GetEraGroundMaterial, 2020)
+            or MaterialLibrary.CreateSolidPBR(Color(0.13, 0.15, 0.18, 1.0), 0.18, 0.06)
+    elseif name == "ch_2020_wet_sidewalk" then
+        mat = getChapterField(2020, "sidewalk")
+            or MaterialLibrary.CreateSolidPBR(Color(0.24, 0.26, 0.29, 1.0), 0.22, 0.04)
+    elseif name == "ch_2020_old_concrete" then
+        mat = tryNamedBuiltin("residential_grey_2020")
+            or getChapterField(2020, "wall")
+            or MaterialLibrary.CreateSolidPBR(Color(0.62, 0.63, 0.61, 1.0), 0.88, 0.0)
+    elseif name == "ch_2020_old_plaster" then
+        mat = MaterialLibrary.CreateSolidPBR(Color(0.74, 0.74, 0.71, 1.0), 0.86, 0.0)
+    elseif name == "ch_2020_dark_window" then
+        mat = MaterialLibrary.CreateSolidPBR(Color(0.14, 0.16, 0.20, 1.0), 0.22, 0.08)
+    elseif name == "ch_2020_lonely_window" then
+        mat = tryCall(ml.GetNeonEmissiveMaterial, "amber")
+            or MaterialLibrary.CreateEmissive(1.0, 0.68, 0.30, 2.3)
+    elseif name == "ch_2020_tent_blue" then
+        mat = tryNamedBuiltin("tent_blue_2020")
+            or MaterialLibrary.CreateSolidPBR(Color(0.12, 0.38, 0.76, 1.0), 0.62, 0.02)
+    elseif name == "ch_2020_tent_orange" then
+        mat = MaterialLibrary.CreateSolidPBR(Color(0.92, 0.46, 0.14, 1.0), 0.64, 0.02)
+    elseif name == "ch_2020_hazard_yellow" then
+        mat = tryNamedBuiltin("hazard_yellow_2020")
+            or MaterialLibrary.CreateSolidPBR(Color(0.96, 0.78, 0.10, 1.0), 0.48, 0.02)
+    elseif name == "ch_2020_hazard_black" then
+        mat = MaterialLibrary.CreateSolidPBR(Color(0.12, 0.13, 0.15, 1.0), 0.52, 0.04)
+    elseif name == "ch_2020_crate_red" then
+        mat = tryNamedBuiltin("crate_red_2020")
+            or MaterialLibrary.CreateSolidPBR(Color(0.84, 0.20, 0.18, 1.0), 0.56, 0.0)
+    elseif name == "ch_2020_crate_green" then
+        mat = tryNamedBuiltin("crate_green_2020")
+            or MaterialLibrary.CreateSolidPBR(Color(0.18, 0.64, 0.32, 1.0), 0.56, 0.0)
+
+    -- 2023 科技园玻璃幕墙算力中庭材质
+    elseif name == "ch_2023_tech_marble" then
+        mat = tryNamedBuiltin("tech_marble_dark")
+            or tryCall(ml.GetEraGroundMaterial, 2023)
+            or MaterialLibrary.CreateSolidPBR(Color(0.14, 0.17, 0.22, 1.0), 0.16, 0.14)
+    elseif name == "ch_2023_tech_walk" then
+        mat = getChapterField(2023, "sidewalk")
+            or MaterialLibrary.CreateSolidPBR(Color(0.20, 0.24, 0.30, 1.0), 0.22, 0.12)
+    elseif name == "ch_2023_tech_glass" then
+        mat = tryCall(ml.GetTechGlassMaterial)
+            or MaterialLibrary.CreateSolidPBR(Color(0.14, 0.24, 0.36, 1.0), 0.10, 0.42, Vector3(0.05, 0.14, 0.24))
+    elseif name == "ch_2023_atrium_glass" then
+        mat = MaterialLibrary.CreateAlphaEmissive(Color(0.26, 0.72, 0.94, 1.0), 0.38, Vector3(0.12, 0.42, 0.62), true)
+    elseif name == "ch_2023_titanium" then
+        mat = tryNamedBuiltin("tech_titanium")
+            or MaterialLibrary.CreateSolidPBR(Color(0.28, 0.32, 0.38, 1.0), 0.26, 0.88)
+    elseif name == "ch_2023_ice_cyan" then
+        mat = tryCall(ml.GetNeonEmissiveMaterial, "ice")
+            or tryCall(ml.GetNeonEmissiveMaterial, "cyan")
+            or MaterialLibrary.CreateEmissive(0.24, 0.94, 1.0, 4.8)
+
+    -- 2030 近未来智慧生态连廊材质
+    elseif name == "ch_2030_future_white" then
+        mat = tryCall(ml.GetFutureWhiteMaterial)
+            or MaterialLibrary.CreateSolidPBR(Color(0.92, 0.94, 0.97, 1.0), 0.24, 0.08)
+    elseif name == "ch_2030_ground" then
+        mat = tryCall(ml.GetEraGroundMaterial, 2030)
+            or tryCall(ml.GetFutureWhiteMaterial)
+            or MaterialLibrary.CreateSolidPBR(Color(0.84, 0.87, 0.90, 1.0), 0.28, 0.06)
+    elseif name == "ch_2030_champagne" then
+        mat = getChapterField(2030, "trim")
+            or MaterialLibrary.CreateSolidPBR(Color(0.82, 0.76, 0.64, 1.0), 0.30, 0.48)
+    elseif name == "ch_2030_eco_leaf" then
+        mat = tryNamedBuiltin("future_eco_green")
+            or getChapterField(2030, "foliage")
+            or MaterialLibrary.CreateSolidPBR(Color(0.18, 0.62, 0.34, 1.0), 0.72, 0.0)
+    elseif name == "ch_2030_eco_lawn" then
+        mat = tryNamedBuiltin("future_eco_green")
+            or MaterialLibrary.CreateSolidPBR(Color(0.22, 0.58, 0.32, 1.0), 0.82, 0.0)
+    elseif name == "ch_2030_glass_rail" then
+        mat = MaterialLibrary.CreateAlphaEmissive(Color(0.72, 0.92, 1.0, 1.0), 0.34, Vector3(0.18, 0.34, 0.46), true)
+    elseif name == "ch_2030_drone_lane" then
+        mat = MaterialLibrary.CreateAlphaEmissive(Color(0.32, 0.90, 1.0, 1.0), 0.36, Vector3(0.28, 0.88, 1.05), true)
+    elseif name == "ch_2030_holo_gold" then
+        mat = tryCall(ml.GetNeonEmissiveMaterial, "gold")
+            or MaterialLibrary.CreateEmissive(1.0, 0.84, 0.42, 3.8)
+
+    -- 2035 晨曦南门纪念公园材质
+    elseif name == "ch_2035_golden_park" then
+        mat = tryCall(ml.GetGoldenParkMaterial)
+            or tryCall(ml.GetEraGroundMaterial, 2035)
+            or MaterialLibrary.CreateSolidPBR(Color(0.84, 0.78, 0.66, 1.0), 0.56, 0.02)
+    elseif name == "ch_2035_park_lawn" then
+        mat = MaterialLibrary.CreateSolidPBR(Color(0.32, 0.56, 0.26, 1.0), 0.86, 0.0)
+    elseif name == "ch_2035_time_marble" then
+        mat = tryNamedBuiltin("monument_marble_2035")
+            or MaterialLibrary.CreateSolidPBR(Color(0.93, 0.91, 0.87, 1.0), 0.26, 0.04)
+    elseif name == "ch_2035_ginkgo_gold" then
+        mat = tryNamedBuiltin("ginkgo_gold")
+            or MaterialLibrary.CreateSolidPBR(Color(0.95, 0.74, 0.16, 1.0), 0.70, 0.0, Vector3(0.16, 0.10, 0.01))
+    elseif name == "ch_2035_ginkgo_amber" then
+        mat = MaterialLibrary.CreateSolidPBR(Color(0.90, 0.56, 0.14, 1.0), 0.72, 0.0, Vector3(0.14, 0.06, 0.01))
+    elseif name == "ch_2035_blossom_pink" then
+        mat = tryNamedBuiltin("blossom_pink")
+            or MaterialLibrary.CreateSolidPBR(Color(0.96, 0.72, 0.78, 1.0), 0.74, 0.0, Vector3(0.14, 0.07, 0.09))
+    elseif name == "ch_2035_bench_wood" then
+        mat = tryNamedBuiltin("warm_bench_wood_2035")
+            or MaterialLibrary.CreateSolidPBR(Color(0.62, 0.40, 0.22, 1.0), 0.58, 0.0)
+    elseif name == "ch_2035_sunrise_gold" then
+        mat = tryCall(ml.GetNeonEmissiveMaterial, "gold")
+            or MaterialLibrary.CreateEmissive(1.0, 0.82, 0.36, 3.6)
+    end
+
+    if mat ~= nil then
+        chapterMatCache_[name] = mat
+    end
+    return mat
+end
 
 --- 根据目标朝向旋转 DecalAtlas 平面（原生朝 -Z）
 ---@param geo ProceduralGeometry
@@ -32,7 +214,7 @@ local function orientDecal(geo, faceDir)
     return geo
 end
 
---- 组装材质绑定表（按 PropBuilderProp 需要的名字自动从 MaterialLibrary 取）
+--- 组装材质绑定表（按 PropBuilderProp 需要的名字自动从 MaterialLibrary 取，支持 6 篇章 ch_* 扩展材质）
 ---@param prop PropBuilderProp
 ---@return table<string, Material>
 local function resolveMaterials(prop)
@@ -40,7 +222,7 @@ local function resolveMaterials(prop)
     for _, entry in ipairs(prop.models) do
         for _, name in ipairs(entry.materials) do
             if mats[name] == nil then
-                mats[name] = MaterialLibrary.Get(name)
+                mats[name] = PropFactory.ResolveChapterMaterial(name) or MaterialLibrary.Get(name)
             end
         end
     end
@@ -152,6 +334,7 @@ end
 ---@return Node root, Node banner2015, Node banner2018, table<integer, Node> bannersByEra
 function PropFactory.CreateSouthGateArch(parent, pos)
     local root = parent:CreateChild("SouthGateArch")
+    root:AddTag(GameConfig.NO_STATIC_MERGE_TAG)
     root.position = pos
     buildAndAttach(root, "south_gate_arch_v1", function(b)
         -- 左右主红砖柱 + 石质基座与柱顶帽
@@ -189,6 +372,7 @@ end
 ---@return Node
 function PropFactory.CreateLuggageCluster(parent, pos, yaw)
     local node = parent:CreateChild("LuggageCluster")
+    node:AddTag(GameConfig.NO_STATIC_MERGE_TAG)
     node.position = pos
     node.rotation = Quaternion(0.0, yaw or 0.0, 0.0)
     buildAndAttach(node, "luggage_cluster_v1", function(b)
@@ -304,6 +488,7 @@ end
 ---@return Node
 function PropFactory.CreateStreetTree(parent, pos, scale)
     local node = parent:CreateChild("StreetTree")
+    node:AddTag(GameConfig.NO_STATIC_MERGE_TAG)
     node.position = pos
     local s = scale or 1.0
     node.scale = Vector3(s, s, s)
@@ -323,6 +508,7 @@ end
 ---@return Node
 function PropFactory.CreateStreetLamp(parent, pos, yaw)
     local node = parent:CreateChild("StreetLamp")
+    node:AddTag(GameConfig.NO_STATIC_MERGE_TAG)
     node.position = pos
     node.rotation = Quaternion(0.0, yaw or 0.0, 0.0)
     buildAndAttach(node, "street_lamp_v1", function(b)
@@ -1354,6 +1540,7 @@ end
 ---@return Node
 function PropFactory.CreateBackdropBuilding(parent, pos, size, cacheKey, warmWindows)
     local node = parent:CreateChild("Backdrop_" .. cacheKey)
+    node:AddTag(GameConfig.NO_STATIC_MERGE_TAG)
     node.position = pos
     local winMat = warmWindows and "emissive_window_warm" or "emissive_window_cool"
     buildAndAttach(node, "backdrop_" .. cacheKey, function(b)
@@ -1449,8 +1636,895 @@ function PropFactory.CreateNpcAccessory(parent, accessory)
     return node
 end
 
+-- ============================================================================
+-- 6 大篇章独立 3D 环境英雄地标、天际线与氛围道具（全部打 NoStaticMerge，零阻塞碰撞）
+-- ============================================================================
+
+--- [2015] 夜市与南门广场高空暖黄串灯花环（y = 5.1m，零地面干扰）
+---@param parent Node
+---@return Node
+function PropFactory.CreateNightMarketStringLights(parent)
+    local root = parent:CreateChild("Ch2015_NightMarketStringLights")
+    root:AddTag(GameConfig.NO_STATIC_MERGE_TAG)
+    buildAndAttach(root, "ch2015_string_lights_v1", function(b)
+        -- 夜市上空 4 道斜拉暖光串灯（x=-23..-12）
+        for _, sz in ipairs({ -3.0, 2.0, 7.0, 12.0 }) do
+            b:Add("metal_worn", ChamferBoxGeometry(11.4, 0.04, 0.04, 0.005):Translate(-17.5, 5.15, sz), { castShadows = false })
+            for bx = -22.2, -12.8, 1.55 do
+                local sag = 0.26 * (1.0 - math.abs(bx + 17.5) / 5.5)
+                local matKey = (math.floor(math.abs(bx * 2.0 + sz)) % 3 == 0) and "emissive_neon_orange" or "emissive_warm"
+                b:Add(matKey, SphereGeometry(0.14, 8, 6):Translate(bx, 5.02 - sag, sz), { castShadows = false })
+            end
+        end
+        -- 南门广场两侧路灯间 2 道校园迎新灯串（x=-7.5..7.5, z=-16 / -21）
+        for _, pz in ipairs({ -16.0, -21.0 }) do
+            b:Add("metal_worn", ChamferBoxGeometry(15.2, 0.04, 0.04, 0.005):Translate(0.0, 5.18, pz), { castShadows = false })
+            for bx = -6.6, 6.6, 1.65 do
+                local sag = 0.30 * (1.0 - math.abs(bx) / 7.5)
+                b:Add("emissive_warm", SphereGeometry(0.13, 8, 6):Translate(bx, 5.04 - sag, pz), { castShadows = false })
+            end
+        end
+    end)
+    return root
+end
+
+--- [2015] 大学城红砖暖灯校园宿舍/教学楼远景剪影
+---@param parent Node
+---@param pos Vector3
+---@param size Vector3
+---@param cacheKey string
+---@return Node
+function PropFactory.CreateCampusDormBackdrop(parent, pos, size, cacheKey)
+    local node = parent:CreateChild("Ch2015_Dorm_" .. cacheKey)
+    node:AddTag(GameConfig.NO_STATIC_MERGE_TAG)
+    node.position = pos
+    buildAndAttach(node, "ch2015_dorm_" .. cacheKey, function(b)
+        b:Add("brick_warm", ChamferBoxGeometry(size.x, size.y, size.z, 0.06):Translate(0.0, size.y * 0.5, 0.0))
+        b:Add("plaster", ChamferBoxGeometry(size.x + 0.24, 0.42, size.z + 0.24, 0.04):Translate(0.0, size.y + 0.20, 0.0))
+        local rows = math.max(2, math.min(5, math.floor(size.y / 3.0)))
+        for r = 1, rows do
+            local wy = 2.0 + (r - 1) * 2.65
+            if wy < size.y - 1.1 then
+                b:Add("emissive_window_warm", ChamferBoxGeometry(size.x * 0.72, 0.72, size.z + 0.10, 0.01):Translate(0.0, wy, 0.0), { castShadows = false })
+            end
+        end
+    end, 401)
+    return node
+end
+
+--- [2018] 繁华霓虹网红商业步行街大门（直接替换红砖南门，立柱严守 x=±4.2m、顶梁净高 >= 4.7m 完美兼容碰撞）
+---@param parent Node
+---@param pos Vector3
+---@return Node
+function PropFactory.CreateNeonCommercialGate(parent, pos)
+    local root = parent:CreateChild("Ch2018_NeonCommercialGate")
+    root:AddTag(GameConfig.NO_STATIC_MERGE_TAG)
+    root.position = pos
+    buildAndAttach(root, "ch2018_neon_gate_v1", function(b)
+        -- 左右深色镀铬霓虹双塔门柱
+        for _, sx in ipairs({ -4.2, 4.2 }) do
+            b:Add("ch_2018_dark_chrome", ChamferBoxGeometry(1.70, 6.80, 1.75, 0.06):Translate(sx, 3.40, 0.0))
+            b:Add("ch_2018_neon_pink", ChamferBoxGeometry(0.18, 6.10, 1.86, 0.02):Translate(sx * 0.81, 3.45, 0.0), { castShadows = false })
+            b:Add("ch_2018_neon_cyan", ChamferBoxGeometry(0.18, 6.10, 1.86, 0.02):Translate(sx * 1.19, 3.45, 0.0), { castShadows = false })
+            -- 侧挂发光霓虹圆环
+            b:Add("ch_2018_neon_gold", TorusGeometry(0.68, 0.075, 10, 24):ApplyQuaternion(Quaternion(90.0, Vector3.RIGHT)):Translate(sx, 7.35, 0.0), { castShadows = false })
+        end
+        -- 跨街巨型双层流光商业霓虹横廊（底部 y >= 4.82m，绝不压头）
+        b:Add("ch_2018_dark_chrome", ChamferBoxGeometry(11.4, 1.55, 1.55, 0.06):Translate(0.0, 5.65, 0.0))
+        b:Add("ch_2018_neon_pink", ChamferBoxGeometry(11.6, 0.22, 1.70, 0.02):Translate(0.0, 6.52, 0.0), { castShadows = false })
+        b:Add("ch_2018_neon_cyan", ChamferBoxGeometry(11.6, 0.20, 1.70, 0.02):Translate(0.0, 4.86, 0.0), { castShadows = false })
+        b:Add("ch_2018_neon_coral", ChamferBoxGeometry(8.6, 0.86, 1.66, 0.03):Translate(0.0, 5.68, 0.0), { castShadows = false })
+        -- 顶部悬空网红霓虹装饰冠与流光环
+        b:Add("ch_2018_neon_cyan", TorusGeometry(1.35, 0.09, 10, 28):ApplyQuaternion(Quaternion(90.0, Vector3.RIGHT)):Translate(0.0, 7.65, 0.0), { castShadows = false })
+        b:Add("ch_2018_neon_pink", TorusGeometry(0.90, 0.07, 10, 24):ApplyQuaternion(Quaternion(90.0, Vector3.RIGHT)):Translate(0.0, 7.65, 0.0), { castShadows = false })
+    end, 409)
+    PropFactory.AttachSignBoard(root, "NeonGateBannerF", "era_screen_2018", 1.32, Vector3(0.0, 5.68, 0.88), "+Z")
+    PropFactory.AttachSignBoard(root, "NeonGateBannerB", "era_screen_2018", 1.32, Vector3(0.0, 5.68, -0.88), "-Z")
+    return root
+end
+
+--- [2018] 巨型霓虹潮流广告灯柱（替代旧校园路灯）
+---@param parent Node
+---@param pos Vector3
+---@param yaw? number
+---@param accentKey? string
+---@return Node
+function PropFactory.CreateNeonAdPylon(parent, pos, yaw, accentKey)
+    local ak = accentKey or "pink"
+    local root = parent:CreateChild("Ch2018_NeonPylon_" .. ak)
+    root:AddTag(GameConfig.NO_STATIC_MERGE_TAG)
+    root.position = pos
+    root.rotation = Quaternion(0.0, yaw or 0.0, 0.0)
+    local primaryMat = (ak == "cyan") and "ch_2018_neon_cyan"
+        or ((ak == "gold") and "ch_2018_neon_gold" or "ch_2018_neon_pink")
+    local secondaryMat = (ak == "cyan") and "ch_2018_neon_pink" or "ch_2018_neon_cyan"
+    buildAndAttach(root, "ch2018_neon_pylon_" .. ak .. "_v1", function(b)
+        b:Add("ch_2018_dark_chrome", ChamferBoxGeometry(0.86, 0.28, 0.86, 0.03):Translate(0.0, 0.14, 0.0))
+        b:Add("ch_2018_dark_chrome", ChamferBoxGeometry(0.56, 4.95, 0.56, 0.04):Translate(0.0, 2.72, 0.0))
+        -- 竖向主发光潮流灯箱与双侧霓虹光刃
+        b:Add(primaryMat, ChamferBoxGeometry(0.64, 3.55, 0.36, 0.02):Translate(0.0, 3.05, 0.0), { castShadows = false })
+        b:Add(secondaryMat, ChamferBoxGeometry(0.14, 4.35, 0.68, 0.01):Translate(0.0, 2.85, 0.0), { castShadows = false })
+        -- 悬臂霓虹招牌框
+        b:Add("ch_2018_dark_chrome", ChamferBoxGeometry(1.18, 0.88, 0.14, 0.02):Translate(0.76, 4.18, 0.0))
+        b:Add(secondaryMat, ChamferBoxGeometry(1.06, 0.72, 0.18, 0.01):Translate(0.76, 4.18, 0.0), { castShadows = false })
+        b:Add("ch_2018_neon_gold", TorusGeometry(0.46, 0.055, 8, 20):Translate(0.0, 5.42, 0.0), { castShadows = false })
+    end, 419)
+    return root
+end
+
+--- [2018] 网红玻璃快闪旗舰店立面（无碰撞装饰壳，置于非通道广场外沿）
+---@param parent Node
+---@param pos Vector3
+---@param yaw? number
+---@return Node
+function PropFactory.CreatePopupFlagshipFacade(parent, pos, yaw)
+    local root = parent:CreateChild("Ch2018_PopupFlagship")
+    root:AddTag(GameConfig.NO_STATIC_MERGE_TAG)
+    root.position = pos
+    root.rotation = Quaternion(0.0, yaw or 0.0, 0.0)
+    buildAndAttach(root, "ch2018_popup_flagship_v1", function(b)
+        b:Add("ch_2018_dark_chrome", ChamferBoxGeometry(5.8, 0.24, 3.2, 0.03):Translate(0.0, 0.12, 0.0))
+        b:Add("ch_2018_dark_chrome", ChamferBoxGeometry(5.4, 3.9, 2.8, 0.05):Translate(0.0, 2.18, 0.0))
+        -- 落地玻璃橱窗 + 内部潮流暖白陈列墙
+        b:Add("ch_2018_glass_popup", ChamferBoxGeometry(4.6, 2.85, 2.94, 0.02):Translate(0.0, 1.95, 0.0), { castShadows = false })
+        b:Add("ch_2018_neon_pink", ChamferBoxGeometry(5.75, 0.16, 3.15, 0.02):Translate(0.0, 4.18, 0.0), { castShadows = false })
+        b:Add("ch_2018_neon_cyan", ChamferBoxGeometry(5.65, 0.12, 3.05, 0.02):Translate(0.0, 3.65, 0.0), { castShadows = false })
+        -- 屋顶悬浮巨大发光潮流灯牌
+        b:Add("ch_2018_dark_chrome", ChamferBoxGeometry(4.4, 1.15, 0.26, 0.03):Translate(0.0, 5.05, 1.25))
+        b:Add("ch_2018_neon_gold", ChamferBoxGeometry(4.1, 0.88, 0.30, 0.02):Translate(0.0, 5.05, 1.25), { castShadows = false })
+    end, 421)
+    return root
+end
+
+--- [2018] 步行街高空霓虹光廊 + 地面流光霓虹导引灯带 + 商业楼顶霓虹冠（零地面阻挡）
+---@param parent Node
+---@return Node
+function PropFactory.CreateNeonStreetArchAndStrips(parent)
+    local root = parent:CreateChild("Ch2018_NeonBoulevardAccents")
+    root:AddTag(GameConfig.NO_STATIC_MERGE_TAG)
+    buildAndAttach(root, "ch2018_boulevard_accents_v1", function(b)
+        -- 主步行街 3 道高空跨街霓虹光肋（y = 5.45m）
+        for idx, az in ipairs({ -19.5, -12.0, 11.5 }) do
+            local ribMat = (idx % 2 == 1) and "ch_2018_neon_cyan" or "ch_2018_neon_pink"
+            local subMat = (idx % 2 == 1) and "ch_2018_neon_pink" or "ch_2018_neon_gold"
+            b:Add("ch_2018_dark_chrome", ChamferBoxGeometry(10.6, 0.26, 0.28, 0.03):Translate(0.0, 5.60, az), { castShadows = false })
+            b:Add(ribMat, ChamferBoxGeometry(10.2, 0.14, 0.36, 0.01):Translate(0.0, 5.42, az), { castShadows = false })
+            b:Add(subMat, TorusGeometry(0.76, 0.06, 8, 22):ApplyQuaternion(Quaternion(90.0, Vector3.RIGHT)):Translate(0.0, 6.22, az), { castShadows = false })
+        end
+        -- 地面霓虹流光步行道边线（y = 0.034m，贴地纯视觉）
+        for _, lx in ipairs({ -4.2, 4.2 }) do
+            b:Add("ch_2018_neon_cyan", BoxGeometry(0.18, 0.014, 38.0):Translate(lx, 0.034, -5.0), { castShadows = false })
+        end
+        for _, lz in ipairs({ -4.2, 4.2 }) do
+            b:Add("ch_2018_neon_pink", BoxGeometry(44.0, 0.014, 0.18):Translate(0.0, 0.034, lz), { castShadows = false })
+        end
+        -- 十字路口中央霓虹流光圆环（y = 0.036m，水平平铺）
+        b:Add("ch_2018_neon_gold", TorusGeometry(3.85, 0.06, 6, 36):ApplyQuaternion(Quaternion(90.0, Vector3.RIGHT)):Translate(0.0, 0.036, 0.0), { castShadows = false })
+        -- 既有核心建筑（极光咖啡馆/自习室/房产中介）屋顶霓虹商业灯带冠
+        b:Add("ch_2018_neon_pink", ChamferBoxGeometry(10.2, 0.20, 7.2, 0.02):Translate(22.0, 4.38, -4.0), { castShadows = false })
+        b:Add("ch_2018_neon_cyan", ChamferBoxGeometry(9.2, 0.20, 6.2, 0.02):Translate(-17.0, 4.18, 23.0), { castShadows = false })
+        b:Add("ch_2018_neon_gold", ChamferBoxGeometry(7.2, 0.20, 5.2, 0.02):Translate(19.0, 3.85, 23.5), { castShadows = false })
+    end)
+    return root
+end
+
+--- [2018] 繁华霓虹商业高楼天际线
+---@param parent Node
+---@param pos Vector3
+---@param size Vector3
+---@param cacheKey string
+---@param variant integer
+---@return Node
+function PropFactory.CreateNeonCommercialTower(parent, pos, size, cacheKey, variant)
+    local node = parent:CreateChild("Ch2018_NeonTower_" .. cacheKey)
+    node:AddTag(GameConfig.NO_STATIC_MERGE_TAG)
+    node.position = pos
+    local neonA = (variant % 3 == 0) and "ch_2018_neon_pink" or ((variant % 3 == 1) and "ch_2018_neon_cyan" or "ch_2018_neon_gold")
+    local neonB = (variant % 3 == 0) and "ch_2018_neon_cyan" or "ch_2018_neon_pink"
+    buildAndAttach(node, "ch2018_neon_tower_" .. cacheKey, function(b)
+        b:Add("ch_2018_dark_chrome", ChamferBoxGeometry(size.x, size.y, size.z, 0.08):Translate(0.0, size.y * 0.5, 0.0))
+        b:Add(neonA, ChamferBoxGeometry(size.x + 0.18, 0.24, size.z + 0.18, 0.02):Translate(0.0, size.y - 0.30, 0.0), { castShadows = false })
+        b:Add(neonB, ChamferBoxGeometry(0.22, size.y * 0.82, size.z + 0.14, 0.02):Translate(size.x * 0.34, size.y * 0.50, 0.0), { castShadows = false })
+        b:Add(neonA, ChamferBoxGeometry(size.x * 0.62, 1.65, size.z + 0.16, 0.03):Translate(-size.x * 0.10, size.y * 0.66, 0.0), { castShadows = false })
+        local rows = math.max(2, math.min(5, math.floor(size.y / 3.4)))
+        for r = 1, rows do
+            local wy = 2.2 + (r - 1) * 3.0
+            if wy < size.y - 1.6 then
+                b:Add("emissive_window_cool", ChamferBoxGeometry(size.x * 0.72, 0.52, size.z + 0.08, 0.01):Translate(0.0, wy, 0.0), { castShadows = false })
+            end
+        end
+    end)
+    return node
+end
+
+--- [2020] 老小区管控卡口大门（替换红砖拱门，立柱对齐 x=±4.2m、顶梁高 >= 4.7m，零路径阻挡）
+---@param parent Node
+---@param pos Vector3
+---@return Node
+function PropFactory.CreateCheckpointGate(parent, pos)
+    local root = parent:CreateChild("Ch2020_CheckpointGate")
+    root:AddTag(GameConfig.NO_STATIC_MERGE_TAG)
+    root.position = pos
+    buildAndAttach(root, "ch2020_checkpoint_gate_v1", function(b)
+        -- 斑驳灰白水泥老小区双门柱 + 顶部防雨金属架
+        for _, sx in ipairs({ -4.2, 4.2 }) do
+            b:Add("ch_2020_old_concrete", ChamferBoxGeometry(1.65, 5.20, 1.68, 0.04):Translate(sx, 2.60, 0.0))
+            b:Add("ch_2020_old_plaster", ChamferBoxGeometry(1.82, 0.34, 1.84, 0.03):Translate(sx, 5.36, 0.0))
+            -- 柱身醒目黄黑警示带
+            b:Add("ch_2020_hazard_yellow", ChamferBoxGeometry(1.72, 0.42, 1.74, 0.01):Translate(sx, 1.35, 0.0))
+            b:Add("ch_2020_hazard_black", ChamferBoxGeometry(1.74, 0.16, 1.76, 0.01):Translate(sx, 1.35, 0.0))
+            -- 顶部暖橙警示灯
+            b:Add("emissive_neon_orange", SphereGeometry(0.20, 10, 8):Translate(sx, 5.74, 0.0), { castShadows = false })
+        end
+        -- 跨街社区管控与暖心保供横梁（y = 4.95..5.65m）
+        b:Add("ch_2020_old_concrete", ChamferBoxGeometry(10.4, 0.92, 1.10, 0.03):Translate(0.0, 5.20, 0.0))
+        b:Add("ch_2020_hazard_yellow", ChamferBoxGeometry(10.5, 0.18, 1.18, 0.01):Translate(0.0, 4.76, 0.0))
+        -- 横梁下垂挂防雨暖光照明条
+        b:Add("emissive_warm", ChamferBoxGeometry(7.2, 0.08, 0.16, 0.01):Translate(0.0, 4.66, 0.0), { castShadows = false })
+        -- 门柱外侧黄黑隔离水马/防撞栏（仅在 |x| >= 5.5m 绝不占中轴通道）
+        for _, side in ipairs({ -1.0, 1.0 }) do
+            b:Add("ch_2020_hazard_yellow", ChamferBoxGeometry(2.6, 0.82, 0.45, 0.03):Translate(side * 6.6, 0.41, 0.25))
+            b:Add("ch_2020_hazard_black", ChamferBoxGeometry(0.45, 0.84, 0.48, 0.01):Translate(side * 6.0, 0.41, 0.25))
+            b:Add("ch_2020_hazard_black", ChamferBoxGeometry(0.45, 0.84, 0.48, 0.01):Translate(side * 7.2, 0.41, 0.25))
+            b:Add("ch_2020_tent_orange", ConeGeometry(0.22, 0.62, 10):Translate(side * 5.2, 0.31, 0.85))
+        end
+    end, 431)
+    PropFactory.AttachSignBoard(root, "CheckpointSignF", "arch_2020", 0.98, Vector3(0.0, 5.20, 0.60), "+Z")
+    PropFactory.AttachSignBoard(root, "CheckpointSignB", "arch_2020", 0.98, Vector3(0.0, 5.20, -0.60), "-Z")
+    return root
+end
+
+--- [2020] 标志性蓝色顶棚应急社区保供帐篷（内挂孤独暖橙工作灯泡 + 折叠桌 + 矿泉水箱）
+---@param parent Node
+---@param pos Vector3
+---@param yaw? number
+---@param isOrangeRoof? boolean
+---@return Node
+function PropFactory.CreateEmergencySupplyTent(parent, pos, yaw, isOrangeRoof)
+    local tag = isOrangeRoof and "orange" or "blue"
+    local root = parent:CreateChild("Ch2020_SupplyTent_" .. tag)
+    root:AddTag(GameConfig.NO_STATIC_MERGE_TAG)
+    root.position = pos
+    root.rotation = Quaternion(0.0, yaw or 0.0, 0.0)
+    local roofMat = isOrangeRoof and "ch_2020_tent_orange" or "ch_2020_tent_blue"
+    buildAndAttach(root, "ch2020_supply_tent_" .. tag .. "_v1", function(b)
+        for _, sx in ipairs({ -1.75, 1.75 }) do
+            for _, sz in ipairs({ -1.45, 1.45 }) do
+                b:Add("metal_steel", CylinderGeometry(0.036, 0.04, 2.38, 8):Translate(sx, 1.19, sz))
+            end
+        end
+        -- 醒目蓝顶 / 暖橙顶防雨尖棚 + 白色檐边
+        b:Add(roofMat, ChamferBoxGeometry(3.85, 0.34, 3.25, 0.03):Translate(0.0, 2.42, 0.0))
+        b:Add(roofMat, ConeGeometry(2.15, 0.95, 4):ApplyQuaternion(Quaternion(0.0, 45.0, 0.0)):Translate(0.0, 3.04, 0.0))
+        b:Add("ch_2020_old_plaster", ChamferBoxGeometry(3.88, 0.14, 3.28, 0.01):Translate(0.0, 2.24, 0.0))
+        -- 帐篷内悬垂的温暖工作灯（细雨夜最戳心的微光）
+        b:Add("metal_worn", CylinderGeometry(0.015, 0.015, 0.45, 6):Translate(0.0, 2.22, 0.0))
+        b:Add("emissive_warm", SphereGeometry(0.16, 10, 8):Translate(0.0, 1.98, 0.0), { castShadows = false })
+        -- 折叠物资桌 + 应急物资纸箱
+        b:Add("wood", ChamferBoxGeometry(2.45, 0.08, 0.92, 0.02):Translate(0.0, 0.80, -0.35))
+        b:Add("metal_steel", ChamferBoxGeometry(2.25, 0.76, 0.78, 0.02):Translate(0.0, 0.38, -0.35))
+        b:Add("cardboard", ChamferBoxGeometry(0.58, 0.44, 0.48, 0.02):Translate(-0.72, 1.06, -0.35))
+        b:Add("ch_2020_crate_green", ChamferBoxGeometry(0.62, 0.34, 0.48, 0.02):Translate(0.10, 1.01, -0.35))
+        b:Add("ch_2020_crate_red", ChamferBoxGeometry(0.58, 0.34, 0.48, 0.02):Translate(0.82, 1.01, -0.35))
+    end, 439)
+    PropFactory.AttachSignBoard(root, "TentSign", "community_pickup_sign", 0.56, Vector3(0.0, 2.40, 1.66), "+Z")
+    return root
+end
+
+--- [2020] 整齐码放的红绿社区蔬菜周转箱栈板堆
+---@param parent Node
+---@param pos Vector3
+---@param yaw? number
+---@return Node
+function PropFactory.CreateVeggieCrateStack(parent, pos, yaw)
+    local root = parent:CreateChild("Ch2020_VeggieCrateStack")
+    root:AddTag(GameConfig.NO_STATIC_MERGE_TAG)
+    root.position = pos
+    root.rotation = Quaternion(0.0, yaw or 0.0, 0.0)
+    buildAndAttach(root, "ch2020_veggie_crates_v1", function(b)
+        -- 木质防潮地垫栈板
+        b:Add("wood", ChamferBoxGeometry(1.75, 0.14, 1.35, 0.02):Translate(0.0, 0.07, 0.0))
+        -- 下层 4 只红绿塑料蔬菜筐
+        b:Add("ch_2020_crate_green", ChamferBoxGeometry(0.72, 0.38, 0.54, 0.02):Translate(-0.42, 0.34, -0.32))
+        b:Add("ch_2020_crate_red", ChamferBoxGeometry(0.72, 0.38, 0.54, 0.02):Translate(0.42, 0.34, -0.32))
+        b:Add("ch_2020_crate_red", ChamferBoxGeometry(0.72, 0.38, 0.54, 0.02):Translate(-0.42, 0.34, 0.32))
+        b:Add("ch_2020_crate_green", ChamferBoxGeometry(0.72, 0.38, 0.54, 0.02):Translate(0.42, 0.34, 0.32))
+        -- 上层 3 只堆叠周转箱与封箱胶带纸箱
+        b:Add("ch_2020_crate_red", ChamferBoxGeometry(0.70, 0.36, 0.52, 0.02):Translate(-0.40, 0.72, -0.28))
+        b:Add("ch_2020_crate_green", ChamferBoxGeometry(0.70, 0.36, 0.52, 0.02):Translate(0.42, 0.72, -0.26))
+        b:Add("cardboard", ChamferBoxGeometry(0.66, 0.44, 0.52, 0.02):Translate(0.02, 0.76, 0.30))
+        b:Add("ch_2020_crate_green", ChamferBoxGeometry(0.68, 0.34, 0.50, 0.02):Translate(-0.38, 1.08, -0.26))
+    end, 443)
+    return root
+end
+
+--- [2020] 黄黑社区隔离围栏 + 橙色锥筒 + 防疫通知展板
+---@param parent Node
+---@param pos Vector3
+---@param yaw? number
+---@return Node
+function PropFactory.CreateQuarantineBarrierSet(parent, pos, yaw)
+    local root = parent:CreateChild("Ch2020_QuarantineBarrier")
+    root:AddTag(GameConfig.NO_STATIC_MERGE_TAG)
+    root.position = pos
+    root.rotation = Quaternion(0.0, yaw or 0.0, 0.0)
+    buildAndAttach(root, "ch2020_quarantine_barrier_v1", function(b)
+        b:Add("metal_worn", ChamferBoxGeometry(0.08, 1.05, 0.48, 0.01):Translate(-1.10, 0.52, 0.0))
+        b:Add("metal_worn", ChamferBoxGeometry(0.08, 1.05, 0.48, 0.01):Translate(1.10, 0.52, 0.0))
+        b:Add("ch_2020_hazard_yellow", ChamferBoxGeometry(2.45, 0.32, 0.10, 0.02):Translate(0.0, 0.84, 0.0))
+        b:Add("ch_2020_hazard_black", ChamferBoxGeometry(0.36, 0.34, 0.13, 0.01):Translate(-0.72, 0.84, 0.0))
+        b:Add("ch_2020_hazard_black", ChamferBoxGeometry(0.36, 0.34, 0.13, 0.01):Translate(0.0, 0.84, 0.0))
+        b:Add("ch_2020_hazard_black", ChamferBoxGeometry(0.36, 0.34, 0.13, 0.01):Translate(0.72, 0.84, 0.0))
+        -- 左侧社区立式通知板 + 右侧橙色路锥
+        b:Add("metal_steel", CylinderGeometry(0.035, 0.04, 1.85, 8):Translate(-1.45, 0.92, 0.0))
+        b:Add("ch_2020_old_plaster", ChamferBoxGeometry(0.92, 0.72, 0.08, 0.02):Translate(-1.45, 1.62, 0.0))
+        b:Add("ch_2020_crate_red", ChamferBoxGeometry(0.86, 0.16, 0.10, 0.01):Translate(-1.45, 1.90, 0.0))
+        b:Add("ch_2020_tent_orange", ConeGeometry(0.20, 0.56, 10):Translate(1.42, 0.28, 0.18))
+    end, 449)
+    return root
+end
+
+--- [2020] 斑驳灰白老旧居民楼（零星几扇温暖微光窗户，绝大多数窗户熄灯，克制寂静氛围）
+---@param parent Node
+---@param pos Vector3
+---@param size Vector3
+---@param cacheKey string
+---@param litSeed integer
+---@return Node
+function PropFactory.CreateOldResidentialFacade(parent, pos, size, cacheKey, litSeed)
+    local node = parent:CreateChild("Ch2020_OldApt_" .. cacheKey)
+    node:AddTag(GameConfig.NO_STATIC_MERGE_TAG)
+    node.position = pos
+    buildAndAttach(node, "ch2020_old_apt_" .. cacheKey, function(b)
+        local wallMat = (litSeed % 2 == 0) and "ch_2020_old_plaster" or "ch_2020_old_concrete"
+        b:Add(wallMat, ChamferBoxGeometry(size.x, size.y, size.z, 0.05):Translate(0.0, size.y * 0.5, 0.0))
+        -- 斑驳深灰勒脚 + 屋顶女儿墙与水箱轮廓
+        b:Add("concrete_dark", ChamferBoxGeometry(size.x + 0.14, 1.25, size.z + 0.14, 0.03):Translate(0.0, 0.62, 0.0))
+        b:Add("concrete_dark", ChamferBoxGeometry(size.x + 0.16, 0.34, size.z + 0.16, 0.03):Translate(0.0, size.y + 0.17, 0.0))
+        b:Add("ch_2020_old_concrete", ChamferBoxGeometry(size.x * 0.26, 1.35, size.z * 0.26, 0.03):Translate(-size.x * 0.22, size.y + 0.85, 0.0))
+        -- 6 层格栅窗户：每栋仅零星 2-3 扇暖窗亮着，其余全部冷暗窗，强烈烘托 2020 细雨寂静感
+        local rows = math.max(3, math.min(6, math.floor(size.y / 2.4)))
+        local cols = 3
+        for r = 1, rows do
+            local wy = 2.0 + (r - 1) * 2.25
+            if wy < size.y - 1.0 then
+                for c = 1, cols do
+                    local wx = ((c - 2) * size.x * 0.26)
+                    local hVal = (r * 7 + c * 13 + litSeed * 5) % 11
+                    local isWarm = (hVal == 2 or hVal == 8)
+                    local wMat = isWarm and "ch_2020_lonely_window" or "ch_2020_dark_window"
+                    b:Add(wMat, ChamferBoxGeometry(size.x * 0.18, 0.96, size.z + 0.10, 0.01):Translate(wx, wy, 0.0), { castShadows = false })
+                end
+            end
+        end
+    end, 457 + litSeed)
+    return node
+end
+
+--- [2023] 科技园玻璃幕墙算力中庭大门（替换红砖拱门，立柱对齐 x=±4.2m、净高 >= 4.8m）
+---@param parent Node
+---@param pos Vector3
+---@return Node
+function PropFactory.CreateTechAtriumGate(parent, pos)
+    local root = parent:CreateChild("Ch2023_TechAtriumGate")
+    root:AddTag(GameConfig.NO_STATIC_MERGE_TAG)
+    root.position = pos
+    buildAndAttach(root, "ch2023_tech_gate_v1", function(b)
+        for _, sx in ipairs({ -4.2, 4.2 }) do
+            b:Add("ch_2023_titanium", ChamferBoxGeometry(1.68, 7.20, 1.72, 0.04):Translate(sx, 3.60, 0.0))
+            b:Add("ch_2023_tech_glass", ChamferBoxGeometry(1.32, 6.60, 1.82, 0.02):Translate(sx, 3.60, 0.0))
+            b:Add("ch_2023_ice_cyan", ChamferBoxGeometry(0.12, 6.80, 1.88, 0.01):Translate(sx * 0.80, 3.60, 0.0), { castShadows = false })
+            b:Add("ch_2023_ice_cyan", ChamferBoxGeometry(0.12, 6.80, 1.88, 0.01):Translate(sx * 1.20, 3.60, 0.0), { castShadows = false })
+        end
+        -- 几何玻璃钢构悬挑门廊（底部 y >= 4.85m）
+        b:Add("ch_2023_titanium", ChamferBoxGeometry(11.8, 1.35, 1.85, 0.04):Translate(0.0, 5.70, 0.0))
+        b:Add("ch_2023_atrium_glass", ChamferBoxGeometry(12.2, 0.55, 2.40, 0.02):Translate(0.0, 6.65, 0.0), { castShadows = false })
+        b:Add("ch_2023_ice_cyan", ChamferBoxGeometry(11.9, 0.14, 1.92, 0.01):Translate(0.0, 4.96, 0.0), { castShadows = false })
+        b:Add("ch_2023_ice_cyan", ChamferBoxGeometry(11.9, 0.12, 1.92, 0.01):Translate(0.0, 6.38, 0.0), { castShadows = false })
+    end, 461)
+    PropFactory.AttachSignBoard(root, "TechGateSignF", "ai_hub_sign", 1.28, Vector3(0.0, 5.70, 0.98), "+Z")
+    PropFactory.AttachSignBoard(root, "TechGateSignB", "ai_hub_sign", 1.28, Vector3(0.0, 5.70, -0.98), "-Z")
+    return root
+end
+
+--- [2023] 冰青全息算力矩阵立柱（替代传统路灯，内部冰青核芯 + 玻璃外壳 + 悬浮算力环）
+---@param parent Node
+---@param pos Vector3
+---@param yaw? number
+---@return Node
+function PropFactory.CreateComputeMatrixPillar(parent, pos, yaw)
+    local root = parent:CreateChild("Ch2023_ComputeMatrixPillar")
+    root:AddTag(GameConfig.NO_STATIC_MERGE_TAG)
+    root.position = pos
+    root.rotation = Quaternion(0.0, yaw or 0.0, 0.0)
+    buildAndAttach(root, "ch2023_compute_matrix_v1", function(b)
+        b:Add("ch_2023_titanium", ChamferBoxGeometry(1.05, 0.30, 1.05, 0.03):Translate(0.0, 0.15, 0.0))
+        -- 钛灰服务器骨架 + 半透玻璃外壳
+        b:Add("ch_2023_titanium", ChamferBoxGeometry(0.72, 4.45, 0.72, 0.03):Translate(0.0, 2.52, 0.0))
+        b:Add("ch_2023_atrium_glass", ChamferBoxGeometry(0.86, 4.20, 0.86, 0.02):Translate(0.0, 2.55, 0.0), { castShadows = false })
+        -- 5 层冰青算力发光切片 + 2 道悬浮全息数据环
+        for i = 1, 5 do
+            local cy = 0.95 + (i - 1) * 0.76
+            b:Add("ch_2023_ice_cyan", ChamferBoxGeometry(0.78, 0.14, 0.78, 0.01):Translate(0.0, cy, 0.0), { castShadows = false })
+        end
+        b:Add("ch_2023_ice_cyan", TorusGeometry(0.68, 0.045, 8, 24):ApplyQuaternion(Quaternion(90.0, Vector3.RIGHT)):Translate(0.0, 4.88, 0.0), { castShadows = false })
+        b:Add("emissive_window_cool", OctahedronGeometry(0.24, 0):Translate(0.0, 5.32, 0.0), { castShadows = false })
+    end, 467)
+    return root
+end
+
+--- [2023] 科技园高空玻璃钢构空中连廊（y >= 6.2m，跨越主轴绝不遮挡视角或碰撞）
+---@param parent Node
+---@param pos Vector3
+---@param spanX number
+---@param heightY number
+---@return Node
+function PropFactory.CreateTechSkybridge(parent, pos, spanX, heightY)
+    local span = math.max(12.0, tonumber(spanX) or 22.0)
+    local hY = tonumber(heightY) or 6.6
+    local root = parent:CreateChild("Ch2023_TechSkybridge")
+    root:AddTag(GameConfig.NO_STATIC_MERGE_TAG)
+    root.position = pos
+    local key = string.format("ch2023_skybridge_%d_%d", math.floor(span), math.floor(hY * 10))
+    buildAndAttach(root, key, function(b)
+        -- 钢构底梁与顶盖
+        b:Add("ch_2023_titanium", ChamferBoxGeometry(span, 0.42, 3.10, 0.04):Translate(0.0, hY, 0.0))
+        b:Add("ch_2023_titanium", ChamferBoxGeometry(span, 0.34, 3.25, 0.04):Translate(0.0, hY + 2.55, 0.0))
+        -- 两侧通透蓝青玻璃连廊幕墙 + 冰青底边灯刃
+        b:Add("ch_2023_atrium_glass", ChamferBoxGeometry(span - 0.6, 2.15, 0.14, 0.01):Translate(0.0, hY + 1.28, 1.48), { castShadows = false })
+        b:Add("ch_2023_atrium_glass", ChamferBoxGeometry(span - 0.6, 2.15, 0.14, 0.01):Translate(0.0, hY + 1.28, -1.48), { castShadows = false })
+        b:Add("ch_2023_ice_cyan", ChamferBoxGeometry(span, 0.12, 0.14, 0.01):Translate(0.0, hY - 0.24, 1.50), { castShadows = false })
+        b:Add("ch_2023_ice_cyan", ChamferBoxGeometry(span, 0.12, 0.14, 0.01):Translate(0.0, hY - 0.24, -1.50), { castShadows = false })
+        -- 两侧落地落地撑柱（严格落在 ±span*0.48 外侧非行走区）
+        for _, sx in ipairs({ -span * 0.46, span * 0.46 }) do
+            b:Add("ch_2023_titanium", ChamferBoxGeometry(0.95, hY, 1.15, 0.04):Translate(sx, hY * 0.5, 0.0))
+            b:Add("ch_2023_ice_cyan", ChamferBoxGeometry(0.12, hY - 0.8, 1.22, 0.01):Translate(sx, hY * 0.5, 0.0), { castShadows = false })
+        end
+    end, 479)
+    return root
+end
+
+--- [2023] 极简工业风科技咖啡岛与多屏共享办公舱
+---@param parent Node
+---@param pos Vector3
+---@param yaw? number
+---@return Node
+function PropFactory.CreateMinimalCoffeeIsland(parent, pos, yaw)
+    local root = parent:CreateChild("Ch2023_MinimalCoffeeIsland")
+    root:AddTag(GameConfig.NO_STATIC_MERGE_TAG)
+    root.position = pos
+    root.rotation = Quaternion(0.0, yaw or 0.0, 0.0)
+    buildAndAttach(root, "ch2023_coffee_island_v1", function(b)
+        b:Add("ch_2023_tech_marble", ChamferBoxGeometry(3.8, 0.16, 2.2, 0.03):Translate(0.0, 0.08, 0.0))
+        b:Add("ch_2023_titanium", ChamferBoxGeometry(2.8, 0.96, 1.05, 0.03):Translate(0.0, 0.64, 0.0))
+        b:Add("ch_2023_ice_cyan", ChamferBoxGeometry(2.86, 0.06, 1.10, 0.01):Translate(0.0, 1.12, 0.0), { castShadows = false })
+        -- 工业意式咖啡机 + 三联冰青代码屏
+        b:Add("metal_steel", ChamferBoxGeometry(0.68, 0.46, 0.44, 0.02):Translate(-0.85, 1.38, 0.0))
+        for idx, mx in ipairs({ 0.05, 0.56, 1.04 }) do
+            b:Add("ch_2023_titanium", ChamferBoxGeometry(0.46, 0.34, 0.05, 0.01):Translate(mx, 1.42, 0.06 - (idx == 2 and 0.04 or 0.0)))
+            b:Add("ch_2023_ice_cyan", ChamferBoxGeometry(0.42, 0.28, 0.02, 0.005):Translate(mx, 1.42, 0.09 - (idx == 2 and 0.04 or 0.0)), { castShadows = false })
+        end
+        -- 悬挑极简冷白照明框架
+        for _, px in ipairs({ -1.65, 1.65 }) do
+            b:Add("ch_2023_titanium", CylinderGeometry(0.055, 0.06, 2.85, 10):Translate(px, 1.52, -0.82))
+        end
+        b:Add("ch_2023_titanium", ChamferBoxGeometry(3.6, 0.18, 1.55, 0.03):Translate(0.0, 2.95, -0.22))
+        b:Add("emissive_white", ChamferBoxGeometry(3.1, 0.06, 0.18, 0.01):Translate(0.0, 2.84, 0.12), { castShadows = false })
+    end, 487)
+    return root
+end
+
+--- [2023] 科技园高耸暗色玻璃幕墙写字楼群
+---@param parent Node
+---@param pos Vector3
+---@param size Vector3
+---@param cacheKey string
+---@return Node
+function PropFactory.CreateGlassSkyscraperFacade(parent, pos, size, cacheKey)
+    local node = parent:CreateChild("Ch2023_TechSkyscraper_" .. cacheKey)
+    node:AddTag(GameConfig.NO_STATIC_MERGE_TAG)
+    node.position = pos
+    buildAndAttach(node, "ch2023_tech_skyscraper_" .. cacheKey, function(b)
+        b:Add("ch_2023_tech_glass", ChamferBoxGeometry(size.x, size.y, size.z, 0.06):Translate(0.0, size.y * 0.5, 0.0))
+        -- 钛灰金属竖梃与顶部停机坪/算力冠
+        b:Add("ch_2023_titanium", ChamferBoxGeometry(size.x + 0.28, 0.45, size.z + 0.28, 0.04):Translate(0.0, size.y + 0.22, 0.0))
+        for _, mx in ipairs({ -size.x * 0.46, 0.0, size.x * 0.46 }) do
+            b:Add("ch_2023_titanium", ChamferBoxGeometry(0.24, size.y, size.z + 0.18, 0.02):Translate(mx, size.y * 0.5, 0.0))
+        end
+        -- 冰青横贯灯带
+        b:Add("ch_2023_ice_cyan", ChamferBoxGeometry(size.x + 0.20, 0.16, size.z + 0.20, 0.01):Translate(0.0, size.y - 0.35, 0.0), { castShadows = false })
+        local rows = math.max(3, math.min(6, math.floor(size.y / 3.2)))
+        for r = 1, rows do
+            local wy = 2.4 + (r - 1) * 2.95
+            if wy < size.y - 1.5 then
+                b:Add("emissive_window_cool", ChamferBoxGeometry(size.x * 0.84, 0.22, size.z + 0.10, 0.01):Translate(0.0, wy, 0.0), { castShadows = false })
+            end
+        end
+    end)
+    return node
+end
+
+--- [2030] 近未来浅色流线智慧生态拱门（替换红砖拱门，立柱对齐 x=±4.2m、顶弧净高 >= 4.9m）
+---@param parent Node
+---@param pos Vector3
+---@return Node
+function PropFactory.CreateEcoFutureArch(parent, pos)
+    local root = parent:CreateChild("Ch2030_EcoFutureArch")
+    root:AddTag(GameConfig.NO_STATIC_MERGE_TAG)
+    root.position = pos
+    buildAndAttach(root, "ch2030_eco_arch_v1", function(b)
+        -- 珠光白流线双柱 + 底部立体绿植花槽
+        for _, sx in ipairs({ -4.2, 4.2 }) do
+            b:Add("ch_2030_future_white", CylinderGeometry(0.72, 0.92, 5.5, 16):Translate(sx, 2.75, 0.0))
+            b:Add("ch_2030_eco_leaf", CylinderGeometry(0.84, 0.88, 0.72, 14):Translate(sx, 0.85, 0.0))
+            b:Add("ch_2030_eco_leaf", IcosahedronGeometry(0.74, 1):Translate(sx * 1.08, 2.25, 0.0))
+            b:Add("ch_2030_holo_gold", TorusGeometry(0.86, 0.06, 8, 24):ApplyQuaternion(Quaternion(90.0, Vector3.RIGHT)):Translate(sx, 4.35, 0.0), { castShadows = false })
+        end
+        -- 顶部宽弧流线白翼冠 + 青金光能流带
+        b:Add("ch_2030_future_white", ChamferBoxGeometry(11.6, 1.05, 1.95, 0.35):Translate(0.0, 5.75, 0.0))
+        b:Add("ch_2030_champagne", ChamferBoxGeometry(10.2, 0.22, 2.10, 0.06):Translate(0.0, 6.32, 0.0))
+        b:Add("ch_2023_ice_cyan", ChamferBoxGeometry(10.6, 0.14, 2.06, 0.02):Translate(0.0, 5.18, 0.0), { castShadows = false })
+        -- 拱顶立体空中花园绿植带
+        for _, gx in ipairs({ -3.2, -1.6, 0.0, 1.6, 3.2 }) do
+            b:Add("ch_2030_eco_leaf", SphereGeometry(0.55, 10, 8):Scale(1.35, 0.65, 1.0):Translate(gx, 6.62, 0.0))
+        end
+    end, 491)
+    PropFactory.AttachSignBoard(root, "EcoArchSignF", "arch_2030", 0.96, Vector3(0.0, 5.75, 1.02), "+Z")
+    PropFactory.AttachSignBoard(root, "EcoArchSignB", "arch_2030", 0.96, Vector3(0.0, 5.75, -1.02), "-Z")
+    return root
+end
+
+--- [2030] 垂直立体绿植生态柱（白色流线立柱 + 螺旋生态花坛 + 青金氛围环）
+---@param parent Node
+---@param pos Vector3
+---@param yaw? number
+---@return Node
+function PropFactory.CreateEcoGreenPillar(parent, pos, yaw)
+    local root = parent:CreateChild("Ch2030_EcoGreenPillar")
+    root:AddTag(GameConfig.NO_STATIC_MERGE_TAG)
+    root.position = pos
+    root.rotation = Quaternion(0.0, yaw or 0.0, 0.0)
+    buildAndAttach(root, "ch2030_eco_pillar_v1", function(b)
+        b:Add("ch_2030_future_white", CylinderGeometry(0.62, 0.76, 0.36, 16):Translate(0.0, 0.18, 0.0))
+        b:Add("ch_2030_future_white", CylinderGeometry(0.36, 0.44, 4.45, 14):Translate(0.0, 2.52, 0.0))
+        -- 3 层水平环绕绿植生态托盘 + 郁郁葱葱垂吊叶冠
+        for i = 1, 3 do
+            local ly = 1.15 + (i - 1) * 1.18
+            local rad = 0.66 - (i - 1) * 0.06
+            b:Add("ch_2030_champagne", CylinderGeometry(rad, rad * 0.86, 0.22, 14):Translate(0.0, ly, 0.0))
+            b:Add("ch_2030_eco_leaf", TorusGeometry(rad * 0.82, 0.22, 8, 16):ApplyQuaternion(Quaternion(90.0, Vector3.RIGHT)):Translate(0.0, ly + 0.18, 0.0))
+        end
+        -- 顶冠白伞与水平柔光环
+        b:Add("ch_2030_future_white", CylinderGeometry(1.15, 0.38, 0.28, 16):Translate(0.0, 4.86, 0.0))
+        b:Add("ch_2030_holo_gold", TorusGeometry(1.06, 0.055, 8, 24):ApplyQuaternion(Quaternion(90.0, Vector3.RIGHT)):Translate(0.0, 4.72, 0.0), { castShadows = false })
+        b:Add("ch_2023_ice_cyan", TorusGeometry(0.54, 0.04, 8, 20):ApplyQuaternion(Quaternion(90.0, Vector3.RIGHT)):Translate(0.0, 4.45, 0.0), { castShadows = false })
+    end, 499)
+    return root
+end
+
+--- [2030] 低空无人机智慧物流航道 + 悬停配送无人机群（y = 6.8m 高空，零地面碰撞）
+---@param parent Node
+---@param heightY? number
+---@return Node
+function PropFactory.CreateSkyDroneLane(parent, heightY)
+    local hY = tonumber(heightY) or 6.9
+    local root = parent:CreateChild("Ch2030_SkyDroneLane")
+    root:AddTag(GameConfig.NO_STATIC_MERGE_TAG)
+    buildAndAttach(root, "ch2030_sky_drone_lane_v1", function(b)
+        -- 纵横双条半透发光低空航道光轨
+        for _, rx in ipairs({ -1.35, 1.35 }) do
+            b:Add("ch_2030_drone_lane", BoxGeometry(0.16, 0.08, 46.0):Translate(rx, hY, -2.0), { castShadows = false })
+        end
+        for _, rz in ipairs({ -1.35, 1.35 }) do
+            b:Add("ch_2030_drone_lane", BoxGeometry(44.0, 0.08, 0.16):Translate(0.0, hY + 0.55, rz), { castShadows = false })
+        end
+        -- 6 架沿航道悬停的洁白四旋翼物流无人机（附发光货舱 + 柔和引导光环）
+        local drones = {
+            Vector3(-0.6, hY + 0.18, -19.5),
+            Vector3(0.8, hY + 0.26, -12.5),
+            Vector3(-0.7, hY + 0.22, -2.5),
+            Vector3(0.6, hY + 0.20, 8.5),
+            Vector3(-12.5, hY + 0.72, 0.5),
+            Vector3(12.8, hY + 0.76, -0.5),
+        }
+        for _, dp in ipairs(drones) do
+            b:Add("ch_2030_future_white", ChamferBoxGeometry(0.92, 0.24, 0.92, 0.08):Translate(dp.x, dp.y, dp.z), { castShadows = false })
+            b:Add("ch_2030_holo_gold", ChamferBoxGeometry(0.52, 0.32, 0.52, 0.04):Translate(dp.x, dp.y - 0.28, dp.z), { castShadows = false })
+            for _, rx in ipairs({ -0.58, 0.58 }) do
+                for _, rz in ipairs({ -0.58, 0.58 }) do
+                    b:Add("ch_2023_ice_cyan", TorusGeometry(0.24, 0.03, 6, 14):ApplyQuaternion(Quaternion(90.0, Vector3.RIGHT)):Translate(dp.x + rx, dp.y + 0.12, dp.z + rz), { castShadows = false })
+                end
+            end
+        end
+    end)
+    return root
+end
+
+--- [2030] 全息智慧路标导视塔
+---@param parent Node
+---@param pos Vector3
+---@param yaw? number
+---@return Node
+function PropFactory.CreateHoloWayfinderTower(parent, pos, yaw)
+    local root = parent:CreateChild("Ch2030_HoloWayfinder")
+    root:AddTag(GameConfig.NO_STATIC_MERGE_TAG)
+    root.position = pos
+    root.rotation = Quaternion(0.0, yaw or 0.0, 0.0)
+    buildAndAttach(root, "ch2030_holo_wayfinder_v1", function(b)
+        b:Add("ch_2030_future_white", CylinderGeometry(0.45, 0.58, 0.24, 16):Translate(0.0, 0.12, 0.0))
+        b:Add("ch_2030_future_white", ChamferBoxGeometry(0.28, 2.85, 0.62, 0.08):Translate(0.0, 1.62, 0.0))
+        b:Add("ch_2030_drone_lane", ChamferBoxGeometry(0.08, 1.55, 1.15, 0.02):Translate(0.0, 2.35, 0.0), { castShadows = false })
+        b:Add("ch_2030_holo_gold", TorusGeometry(0.52, 0.04, 8, 20):ApplyQuaternion(Quaternion(90.0, Vector3.RIGHT)):Translate(0.0, 3.35, 0.0), { castShadows = false })
+        b:Add("ch_2023_ice_cyan", OctahedronGeometry(0.20, 0):Translate(0.0, 3.72, 0.0), { castShadows = false })
+    end, 503)
+    return root
+end
+
+--- [2030] 玻璃护栏「2015 青春纪念角」——在未来洁白连廊里温柔珍藏那辆生锈的 2015 老铁板烤冷面推车
+---@param parent Node
+---@param pos Vector3
+---@param yaw? number
+---@return Node
+function PropFactory.CreateMemoryCartEnclosure(parent, pos, yaw)
+    local root = parent:CreateChild("Ch2030_MemoryCartCorner")
+    root:AddTag(GameConfig.NO_STATIC_MERGE_TAG)
+    root.position = pos
+    root.rotation = Quaternion(0.0, yaw or -25.0, 0.0)
+    buildAndAttach(root, "ch2030_memory_cart_corner_v1", function(b)
+        -- 洁白圆形博物馆展台 + 水平暖金纪念地环
+        b:Add("ch_2030_future_white", CylinderGeometry(2.35, 2.55, 0.24, 24):Translate(0.0, 0.12, 0.0))
+        b:Add("ch_2030_holo_gold", TorusGeometry(2.38, 0.045, 8, 32):ApplyQuaternion(Quaternion(90.0, Vector3.RIGHT)):Translate(0.0, 0.26, 0.0), { castShadows = false })
+        -- 4 面透明博物馆玻璃护栏 + 金属立柱
+        for deg = 0, 270, 90 do
+            b:Push(Vector3.ZERO, Quaternion(0.0, deg, 0.0))
+            b:Add("metal_steel", CylinderGeometry(0.035, 0.04, 1.05, 8):Translate(-1.42, 0.74, 1.42))
+            b:Add("ch_2030_glass_rail", ChamferBoxGeometry(2.70, 0.86, 0.06, 0.01):Translate(0.0, 0.72, 1.42), { castShadows = false })
+            b:Add("ch_2030_champagne", ChamferBoxGeometry(2.78, 0.06, 0.09, 0.01):Translate(0.0, 1.18, 1.42))
+            b:Pop()
+        end
+        -- 展台正中：饱经岁月风霜的 2015 老铁板推车（斑驳锈铁 + 木台面 + 温情暖黄旧灯泡）
+        b:Add("metal_worn", ChamferBoxGeometry(1.48, 0.68, 0.86, 0.03):Translate(0.0, 0.82, 0.0))
+        b:Add("wood", ChamferBoxGeometry(1.58, 0.08, 0.94, 0.02):Translate(0.0, 1.20, 0.0))
+        b:Add("metal_brushed", ChamferBoxGeometry(0.78, 0.06, 0.56, 0.01):Translate(0.10, 1.26, 0.0))
+        local wheel = CylinderGeometry(0.24, 0.24, 0.10, 14):ApplyQuaternion(Quaternion(90.0, Vector3.RIGHT))
+        b:Add("rubber", wheel:Clone():Translate(0.38, 0.48, 0.46))
+        b:Add("rubber", wheel:Clone():Translate(0.38, 0.48, -0.46))
+        b:Add("rubber", wheel:Clone():Translate(-0.46, 0.48, 0.46))
+        b:Add("rubber", wheel:Clone():Translate(-0.46, 0.48, -0.46))
+        -- 老铁灯杆 + 记忆暖光球
+        b:Add("metal_worn", CylinderGeometry(0.028, 0.03, 1.35, 8):Translate(-0.56, 1.88, -0.34))
+        b:Add("emissive_warm", SphereGeometry(0.15, 10, 8):Translate(-0.20, 2.48, 0.0), { castShadows = false })
+    end, 509)
+    PropFactory.AttachSignBoard(root, "MemoryPlaque", "monument_plaque", 0.52, Vector3(0.0, 0.82, 1.50), "+Z")
+    return root
+end
+
+--- [2030] 浅色流线近未来生态高楼天际线
+---@param parent Node
+---@param pos Vector3
+---@param size Vector3
+---@param cacheKey string
+---@return Node
+function PropFactory.CreateEcoFutureTower(parent, pos, size, cacheKey)
+    local node = parent:CreateChild("Ch2030_EcoTower_" .. cacheKey)
+    node:AddTag(GameConfig.NO_STATIC_MERGE_TAG)
+    node.position = pos
+    buildAndAttach(node, "ch2030_eco_tower_" .. cacheKey, function(b)
+        b:Add("ch_2030_future_white", ChamferBoxGeometry(size.x, size.y, size.z, 0.45):Translate(0.0, size.y * 0.5, 0.0))
+        b:Add("ch_2030_champagne", ChamferBoxGeometry(size.x + 0.26, 0.36, size.z + 0.26, 0.12):Translate(0.0, size.y - 0.18, 0.0))
+        b:Add("ch_2023_ice_cyan", ChamferBoxGeometry(size.x + 0.14, 0.14, size.z + 0.14, 0.02):Translate(0.0, size.y - 0.72, 0.0), { castShadows = false })
+        -- 2 层空中生态绿植露台
+        for _, ratio in ipairs({ 0.38, 0.70 }) do
+            local ty = size.y * ratio
+            b:Add("ch_2030_eco_leaf", ChamferBoxGeometry(size.x + 0.34, 0.65, size.z + 0.34, 0.14):Translate(0.0, ty, 0.0))
+        end
+    end)
+    return node
+end
+
+--- [2035] 晨曦纪念公园秋日金色银杏树 / 淡粉花树
+---@param parent Node
+---@param pos Vector3
+---@param scale? number
+---@param isBlossom? boolean
+---@return Node
+function PropFactory.CreateGoldenGinkgoTree(parent, pos, scale, isBlossom)
+    local kind = isBlossom and "blossom" or "ginkgo"
+    local node = parent:CreateChild("Ch2035_ParkTree_" .. kind)
+    node:AddTag(GameConfig.NO_STATIC_MERGE_TAG)
+    node.position = pos
+    local s = scale or 1.0
+    node.scale = Vector3(s, s, s)
+    local matMain = isBlossom and "ch_2035_blossom_pink" or "ch_2035_ginkgo_gold"
+    local matSub = isBlossom and "ch_2035_ginkgo_gold" or "ch_2035_ginkgo_amber"
+    buildAndAttach(node, "ch2035_park_tree_" .. kind .. "_v1", function(b)
+        b:Add("ch_2035_time_marble", CylinderGeometry(0.68, 0.74, 0.24, 12):Translate(0.0, 0.12, 0.0))
+        b:Add("wood", CylinderGeometry(0.15, 0.24, 2.55, 8):Translate(0.0, 1.38, 0.0))
+        b:Add(matMain, IcosahedronGeometry(1.42, 1):Translate(0.0, 3.05, 0.0))
+        b:Add(matSub, IcosahedronGeometry(1.06, 1):Translate(0.55, 3.72, -0.25))
+        b:Add(matMain, IcosahedronGeometry(0.95, 1):Translate(-0.58, 3.45, 0.32))
+    end, 521)
+    return node
+end
+
+--- [2035] 纪念公园暖木长椅 + 晨曦低矮草坪暖光柱灯
+---@param parent Node
+---@param pos Vector3
+---@param yaw? number
+---@return Node
+function PropFactory.CreateParkWoodBench(parent, pos, yaw)
+    local root = parent:CreateChild("Ch2035_ParkBench")
+    root:AddTag(GameConfig.NO_STATIC_MERGE_TAG)
+    root.position = pos
+    root.rotation = Quaternion(0.0, yaw or 0.0, 0.0)
+    buildAndAttach(root, "ch2035_park_bench_v1", function(b)
+        -- 铸铁椅腿与扶手
+        for _, lx in ipairs({ -0.82, 0.82 }) do
+            b:Add("metal_brushed", ChamferBoxGeometry(0.10, 0.48, 0.56, 0.01):Translate(lx, 0.24, 0.0))
+            b:Add("metal_brushed", ChamferBoxGeometry(0.10, 0.56, 0.10, 0.01):Translate(lx, 0.74, -0.24))
+        end
+        -- 暖木座板与靠背条
+        b:Add("ch_2035_bench_wood", ChamferBoxGeometry(1.92, 0.08, 0.52, 0.02):Translate(0.0, 0.48, 0.04))
+        b:Add("ch_2035_bench_wood", ChamferBoxGeometry(1.92, 0.34, 0.08, 0.02):ApplyQuaternion(Quaternion(-10.0, Vector3.RIGHT)):Translate(0.0, 0.84, -0.24))
+        -- 旁侧晨曦暖光花园矮柱灯
+        b:Add("ch_2035_time_marble", CylinderGeometry(0.14, 0.16, 0.88, 10):Translate(1.36, 0.44, 0.0))
+        b:Add("ch_2035_sunrise_gold", SphereGeometry(0.15, 10, 8):Translate(1.36, 0.98, 0.0), { castShadows = false })
+    end, 523)
+    return root
+end
+
+--- [2035] 晨曦南门二十周年庆典花环装饰 + 白色大理石时光同心圆地雕
+---@param parent Node
+---@param archPos Vector3
+---@param monumentPos Vector3
+---@return Node
+function PropFactory.CreateSunriseParkArchDecor(parent, archPos, monumentPos)
+    local root = parent:CreateChild("Ch2035_SunriseParkDecor")
+    root:AddTag(GameConfig.NO_STATIC_MERGE_TAG)
+    buildAndAttach(root, "ch2035_sunrise_decor_v1", function(b)
+        -- 回归的红砖南门上方点缀金色二十周年庆典晨曦光环与两侧花坛
+        b:Add("ch_2035_sunrise_gold", TorusGeometry(1.12, 0.09, 10, 28):ApplyQuaternion(Quaternion(90.0, Vector3.RIGHT)):Translate(archPos.x, 7.15, archPos.z), { castShadows = false })
+        for _, fx in ipairs({ -6.4, 6.4 }) do
+            b:Add("ch_2035_time_marble", ChamferBoxGeometry(2.4, 0.42, 1.5, 0.04):Translate(archPos.x + fx, 0.21, archPos.z + 0.35))
+            b:Add("ch_2035_ginkgo_gold", SphereGeometry(0.58, 10, 8):Scale(1.6, 0.65, 1.0):Translate(archPos.x + fx, 0.62, archPos.z + 0.35))
+            b:Add("ch_2035_blossom_pink", SphereGeometry(0.38, 10, 8):Translate(archPos.x + fx * 0.96, 0.86, archPos.z + 0.55))
+        end
+        -- 纪念碑四周白色大理石水平同心时光广场地环（y = 0.036m，贴地纯视觉）
+        b:Add("ch_2035_time_marble", CylinderGeometry(5.6, 5.8, 0.025, 32):Translate(monumentPos.x, 0.032, monumentPos.z), { castShadows = false })
+        b:Add("ch_2035_sunrise_gold", TorusGeometry(4.2, 0.07, 6, 36):ApplyQuaternion(Quaternion(90.0, Vector3.RIGHT)):Translate(monumentPos.x, 0.044, monumentPos.z), { castShadows = false })
+        b:Add("ch_2035_sunrise_gold", TorusGeometry(5.5, 0.07, 6, 40):ApplyQuaternion(Quaternion(90.0, Vector3.RIGHT)):Translate(monumentPos.x, 0.044, monumentPos.z), { castShadows = false })
+        -- 南门中轴晨曦时光大道金色镶边
+        for _, bx in ipairs({ -3.8, 3.8 }) do
+            b:Add("ch_2035_sunrise_gold", BoxGeometry(0.14, 0.012, 18.0):Translate(bx, 0.036, -18.5), { castShadows = false })
+        end
+    end, 541)
+    return root
+end
+
+--- [2035] 晨曦阳光暖金纪念公园远景天际线
+---@param parent Node
+---@param pos Vector3
+---@param size Vector3
+---@param cacheKey string
+---@return Node
+function PropFactory.CreateSunriseParkTower(parent, pos, size, cacheKey)
+    local node = parent:CreateChild("Ch2035_SunriseTower_" .. cacheKey)
+    node:AddTag(GameConfig.NO_STATIC_MERGE_TAG)
+    node.position = pos
+    buildAndAttach(node, "ch2035_sunrise_tower_" .. cacheKey, function(b)
+        b:Add("ch_2035_time_marble", ChamferBoxGeometry(size.x, size.y, size.z, 0.08):Translate(0.0, size.y * 0.5, 0.0))
+        b:Add("ch_2035_bench_wood", ChamferBoxGeometry(size.x + 0.24, 0.42, size.z + 0.24, 0.04):Translate(0.0, size.y + 0.20, 0.0))
+        b:Add("ch_2035_sunrise_gold", ChamferBoxGeometry(size.x + 0.14, 0.14, size.z + 0.14, 0.01):Translate(0.0, size.y - 0.32, 0.0), { castShadows = false })
+        local rows = math.max(2, math.min(5, math.floor(size.y / 3.2)))
+        for r = 1, rows do
+            local wy = 2.2 + (r - 1) * 2.85
+            if wy < size.y - 1.2 then
+                b:Add("emissive_window_warm", ChamferBoxGeometry(size.x * 0.72, 0.68, size.z + 0.08, 0.01):Translate(0.0, wy, 0.0), { castShadows = false })
+            end
+        end
+    end)
+    return node
+end
+
+--- [2018] 篇章专属互动台：网红直播爆单台（零碰撞，直通直播爆单与 MCN 对赌条款博弈）
+---@param parent Node
+---@param pos Vector3
+---@param yaw? number
+---@return Node
+function PropFactory.CreateEraStation2018LiveDesk(parent, pos, yaw)
+    local root = parent:CreateChild("EraStation_2018_LiveDesk")
+    root:AddTag(GameConfig.NO_STATIC_MERGE_TAG)
+    root.position = pos
+    root.rotation = Quaternion(0.0, yaw or 25.0, 0.0)
+    buildAndAttach(root, "era_station_2018_live_desk_v1", function(b)
+        b:Add("ch_2018_dark_chrome", ChamferBoxGeometry(1.65, 0.92, 0.78, 0.04):Translate(0.0, 0.46, 0.0))
+        b:Add("ch_2018_neon_pink", ChamferBoxGeometry(1.70, 0.08, 0.84, 0.02):Translate(0.0, 0.94, 0.0), { castShadows = false })
+        b:Add("ch_2018_neon_cyan", ChamferBoxGeometry(1.50, 0.06, 0.06, 0.01):Translate(0.0, 0.22, 0.40), { castShadows = false })
+        -- 桌面双直播补光环 + 手机夹 + 话筒
+        b:Add("metal_steel", CylinderGeometry(0.025, 0.03, 0.95, 8):Translate(-0.46, 1.42, -0.14))
+        b:Add("emissive_white", TorusGeometry(0.24, 0.035, 8, 20):Translate(-0.46, 1.98, -0.14), { castShadows = false })
+        b:Add("metal_steel", CylinderGeometry(0.025, 0.03, 0.85, 8):Translate(0.46, 1.38, -0.14))
+        b:Add("ch_2018_neon_pink", TorusGeometry(0.20, 0.03, 8, 18):Translate(0.46, 1.88, -0.14), { castShadows = false })
+        b:Add("ch_2018_neon_gold", OctahedronGeometry(0.16, 0):Translate(0.0, 1.48, 0.0), { castShadows = false })
+    end, 551)
+    return root
+end
+
+--- [2020] 篇章专属互动台：蓝棚社区保供蔬菜打包台（零碰撞，一键保供打包并召唤陆志远）
+---@param parent Node
+---@param pos Vector3
+---@param yaw? number
+---@return Node
+function PropFactory.CreateEraStation2020SupplyBench(parent, pos, yaw)
+    local root = parent:CreateChild("EraStation_2020_SupplyBench")
+    root:AddTag(GameConfig.NO_STATIC_MERGE_TAG)
+    root.position = pos
+    root.rotation = Quaternion(0.0, yaw or -35.0, 0.0)
+    buildAndAttach(root, "era_station_2020_supply_bench_v1", function(b)
+        b:Add("wood", ChamferBoxGeometry(1.88, 0.10, 0.88, 0.02):Translate(0.0, 0.82, 0.0))
+        for _, lx in ipairs({ -0.82, 0.82 }) do
+            for _, lz in ipairs({ -0.34, 0.34 }) do
+                b:Add("metal_steel", CylinderGeometry(0.03, 0.03, 0.80, 8):Translate(lx, 0.40, lz))
+            end
+        end
+        b:Add("ch_2020_crate_green", ChamferBoxGeometry(0.56, 0.32, 0.46, 0.02):Translate(-0.54, 1.03, 0.0))
+        b:Add("ch_2020_crate_red", ChamferBoxGeometry(0.56, 0.32, 0.46, 0.02):Translate(0.08, 1.03, 0.0))
+        b:Add("cardboard", ChamferBoxGeometry(0.48, 0.38, 0.44, 0.02):Translate(0.66, 1.06, 0.0))
+        -- 悬垂暖橘保供小灯架
+        b:Add("metal_worn", CylinderGeometry(0.025, 0.028, 1.55, 8):Translate(-0.82, 1.58, -0.36))
+        b:Add("emissive_warm", SphereGeometry(0.15, 10, 8):Translate(-0.42, 2.26, -0.10), { castShadows = false })
+    end, 557)
+    return root
+end
+
+--- [2023] 篇章专属互动台：灵犀 AI 智能体算力排单终端（零碰撞，算力批处理与 2023 体力压力联动）
+---@param parent Node
+---@param pos Vector3
+---@param yaw? number
+---@return Node
+function PropFactory.CreateEraStation2023AiTerminal(parent, pos, yaw)
+    local root = parent:CreateChild("EraStation_2023_AiTerminal")
+    root:AddTag(GameConfig.NO_STATIC_MERGE_TAG)
+    root.position = pos
+    root.rotation = Quaternion(0.0, yaw or -30.0, 0.0)
+    buildAndAttach(root, "era_station_2023_ai_terminal_v1", function(b)
+        b:Add("ch_2023_titanium", CylinderGeometry(0.42, 0.56, 0.16, 14):Translate(0.0, 0.08, 0.0))
+        b:Add("ch_2023_titanium", ChamferBoxGeometry(0.46, 1.08, 0.42, 0.03):Translate(0.0, 0.68, 0.0))
+        b:Add("ch_2023_titanium", ChamferBoxGeometry(1.52, 0.10, 0.72, 0.03):Translate(0.0, 1.24, 0.05))
+        -- 三联悬浮冰青算力全息屏
+        for idx, sx in ipairs({ -0.48, 0.0, 0.48 }) do
+            local ang = (idx == 1) and 16.0 or ((idx == 3) and -16.0 or 0.0)
+            b:Add("ch_2023_ice_cyan", ChamferBoxGeometry(0.42, 0.34, 0.04, 0.01):ApplyQuaternion(Quaternion(0.0, ang, 0.0)):Translate(sx, 1.54, -0.08), { castShadows = false })
+        end
+        b:Add("ch_2023_ice_cyan", TorusGeometry(0.38, 0.035, 8, 20):ApplyQuaternion(Quaternion(90.0, Vector3.RIGHT)):Translate(0.0, 1.98, 0.0), { castShadows = false })
+    end, 563)
+    return root
+end
+
+--- [2030] 篇章专属互动台：玻璃纪念角时光明信片台（零碰撞，驻足重温 2015 青春铁皮车）
+---@param parent Node
+---@param pos Vector3
+---@param yaw? number
+---@return Node
+function PropFactory.CreateEraStation2030MemoryKiosk(parent, pos, yaw)
+    local root = parent:CreateChild("EraStation_2030_MemoryKiosk")
+    root:AddTag(GameConfig.NO_STATIC_MERGE_TAG)
+    root.position = pos
+    root.rotation = Quaternion(0.0, yaw or -26.0, 0.0)
+    buildAndAttach(root, "era_station_2030_memory_kiosk_v1", function(b)
+        b:Add("ch_2030_future_white", CylinderGeometry(0.40, 0.50, 0.16, 16):Translate(0.0, 0.08, 0.0))
+        b:Add("ch_2030_future_white", CylinderGeometry(0.18, 0.24, 1.12, 14):Translate(0.0, 0.70, 0.0))
+        b:Add("ch_2030_champagne", ChamferBoxGeometry(0.88, 0.08, 0.56, 0.02):ApplyQuaternion(Quaternion(-24.0, Vector3.RIGHT)):Translate(0.0, 1.30, 0.04))
+        b:Add("ch_2030_holo_gold", ChamferBoxGeometry(0.74, 0.04, 0.44, 0.01):ApplyQuaternion(Quaternion(-24.0, Vector3.RIGHT)):Translate(0.0, 1.35, 0.06), { castShadows = false })
+        b:Add("ch_2023_ice_cyan", TorusGeometry(0.32, 0.03, 8, 20):ApplyQuaternion(Quaternion(90.0, Vector3.RIGHT)):Translate(0.0, 1.72, 0.0), { castShadows = false })
+        b:Add("ch_2030_holo_gold", OctahedronGeometry(0.14, 0):Translate(0.0, 1.88, 0.0), { castShadows = false })
+    end, 569)
+    return root
+end
+
 function PropFactory.ClearCache()
     propCache_ = {}
+    chapterMatCache_ = {}
 end
 
 return PropFactory

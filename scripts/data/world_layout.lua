@@ -622,6 +622,56 @@ M.POINTS = {
         zone = "E",
     },
 
+    -- 4 大篇章专属 3D 实操互动台（严格位于非阻塞侧位，仅在对应年代激活）
+    era_station_2018 = {
+        id = "era_station_2018",
+        interact_id = "era_station_2018",
+        name = "2018网红直播爆单台",
+        x = -6.4,
+        y = 0.0,
+        z = -20.5,
+        yaw = 25.0,
+        radius = 2.3,
+        size = { w = 1.8, d = 1.0, h = 2.1 },
+        zone = "A",
+    },
+    era_station_2020 = {
+        id = "era_station_2020",
+        interact_id = "era_station_2020",
+        name = "2020蓝棚社区保供打包台",
+        x = 7.2,
+        y = 0.0,
+        z = -13.6,
+        yaw = -35.0,
+        radius = 2.3,
+        size = { w = 2.0, d = 1.0, h = 1.6 },
+        zone = "A",
+    },
+    era_station_2023 = {
+        id = "era_station_2023",
+        interact_id = "era_station_2023",
+        name = "2023灵犀AI智能体排单终端",
+        x = 6.2,
+        y = 0.0,
+        z = -12.6,
+        yaw = -30.0,
+        radius = 2.3,
+        size = { w = 1.8, d = 1.0, h = 1.9 },
+        zone = "A",
+    },
+    era_station_2030 = {
+        id = "era_station_2030",
+        interact_id = "era_station_2030",
+        name = "2030玻璃纪念角时光明信片台",
+        x = 5.4,
+        y = 0.0,
+        z = -20.2,
+        yaw = -26.0,
+        radius = 2.3,
+        size = { w = 1.2, d = 0.9, h = 1.8 },
+        zone = "A",
+    },
+
     -- 外扩西区（x -48..-30, z -14..14）：老城居民社区 & 售楼中心
     outer_w_community = {
         id = "outer_w_community",
@@ -903,6 +953,140 @@ M.REGRET_MONUMENTS = {
     REGRET_04 = { x = -11.5, y = 0.0, z = -11.0, prop_name = "Monument_Regret_RestartStone" },
     REGRET_05 = { x = -12.0, y = 0.0, z = 12.0, prop_name = "Monument_Regret_NightLantern" },
 }
+
+-- 6 大篇章独立 3D 环境视觉主题与实拍展示机位表（2015 / 2018 / 2020 / 2023 / 2030 / 2035）
+-- 严格复用既有核心地标与交互锚点，确保 Bot 寻路与所有主线零回归
+M.CHAPTER_ENVIRONMENTS = {
+    [2015] = {
+        year = 2015,
+        id = "chapter_2015_campus_nightmarket",
+        name = "大学城南门烟火夜市",
+        subtitle = "红砖校门 · 梧桐串灯 · 炭火烟火气",
+        default_hour = 20.2,
+        default_weather = "clear",
+        showcase_cam_pos = { x = 6.2, y = 4.6, z = -11.2 },
+        showcase_cam_look = { x = -1.2, y = 2.2, z = -25.8 },
+        showcase_fov = 50.0,
+        player_spot = { x = 0.4, z = -18.5, yaw = 172.0 },
+        featured_npcs = {
+            { id = "lao_zhou", x = -3.4, z = -20.2, yaw = 135.0 },
+            { id = "su_nian", x = 3.2, z = -19.8, yaw = -145.0 },
+            { id = "zhou_zijie", x = -6.2, z = -17.6, yaw = 90.0 },
+        },
+    },
+    [2018] = {
+        year = 2018,
+        id = "chapter_2018_neon_commercial",
+        name = "繁华霓虹网红商业步行街",
+        subtitle = "双柱霓虹门楼 · 巨型广告灯柱 · 网红玻璃快闪店",
+        default_hour = 20.6,
+        default_weather = "clear",
+        showcase_cam_pos = { x = 6.8, y = 4.9, z = -10.5 },
+        showcase_cam_look = { x = -0.5, y = 2.6, z = -26.2 },
+        showcase_fov = 52.0,
+        player_spot = { x = 0.6, z = -18.2, yaw = 175.0 },
+        featured_npcs = {
+            { id = "a_qi", x = -3.0, z = -19.5, yaw = 140.0 },
+            { id = "zhou_zijie", x = 3.5, z = -19.0, yaw = -145.0 },
+            { id = "gu_mingchuan", x = -5.8, z = -17.0, yaw = 95.0 },
+        },
+    },
+    [2020] = {
+        year = 2020,
+        id = "chapter_2020_rainy_supply_corner",
+        name = "细雨老小区保供街角",
+        subtitle = "灰白旧楼零星暖窗 · 蓝色保供帐篷 · 湿润反光沥青",
+        default_hour = 21.0,
+        default_weather = "rain",
+        showcase_cam_pos = { x = 5.4, y = 4.4, z = -11.0 },
+        showcase_cam_look = { x = -1.6, y = 2.1, z = -25.2 },
+        showcase_fov = 52.0,
+        player_spot = { x = 0.5, z = -18.0, yaw = 170.0 },
+        featured_npcs = {
+            { id = "lao_chen", x = -3.4, z = -20.0, yaw = 140.0 },
+            { id = "su_nian", x = 3.4, z = -19.4, yaw = -140.0 },
+            { id = "lu_zhiyuan", x = -6.0, z = -17.2, yaw = 110.0 },
+        },
+    },
+    [2023] = {
+        year = 2023,
+        id = "chapter_2023_tech_park_atrium",
+        name = "科技园玻璃幕墙算力中庭",
+        subtitle = "玻璃幕墙写字楼 · 冰青全息算力矩阵 · 空中连廊",
+        default_hour = 19.4,
+        default_weather = "clear",
+        showcase_cam_pos = { x = 7.4, y = 5.0, z = -10.2 },
+        showcase_cam_look = { x = -0.6, y = 2.8, z = -26.0 },
+        showcase_fov = 52.0,
+        player_spot = { x = 0.4, z = -18.2, yaw = 175.0 },
+        featured_npcs = {
+            { id = "zhou_zijie", x = -3.2, z = -19.6, yaw = 135.0 },
+            { id = "chen_xiaoman", x = 3.4, z = -19.2, yaw = -140.0 },
+            { id = "gu_mingchuan", x = -5.6, z = -16.8, yaw = 100.0 },
+        },
+    },
+    [2030] = {
+        year = 2030,
+        id = "chapter_2030_future_eco_corridor",
+        name = "近未来智慧生态连廊",
+        subtitle = "浅色流线建筑 · 垂直绿植柱 · 低空无人机航道 · 玻璃护栏2015纪念角",
+        default_hour = 17.8,
+        default_weather = "clear",
+        showcase_cam_pos = { x = 5.6, y = 4.8, z = -11.2 },
+        showcase_cam_look = { x = 1.4, y = 2.5, z = -24.5 },
+        showcase_fov = 55.0,
+        player_spot = { x = 1.0, z = -18.4, yaw = 165.0 },
+        featured_npcs = {
+            { id = "su_nian", x = -2.2, z = -19.8, yaw = 132.0 },
+            { id = "zhou_zijie", x = 3.4, z = -19.0, yaw = -138.0 },
+            { id = "lu_zhiyuan", x = -5.6, z = -17.4, yaw = 98.0 },
+        },
+    },
+    [2035] = {
+        year = 2035,
+        id = "chapter_2035_sunrise_memorial_park",
+        name = "晨曦南门纪念公园",
+        subtitle = "红砖老南门重逢 · 金色秋日银杏林荫 · 白色大理石时光广场",
+        default_hour = 7.4,
+        default_weather = "clear",
+        showcase_cam_pos = { x = 4.6, y = 4.6, z = -11.0 },
+        showcase_cam_look = { x = -1.2, y = 2.4, z = -25.2 },
+        showcase_fov = 53.0,
+        player_spot = { x = 0.2, z = -18.4, yaw = 175.0 },
+        featured_npcs = {
+            { id = "su_nian", x = -2.8, z = -19.8, yaw = 138.0 },
+            { id = "lao_zhou", x = 3.2, z = -19.6, yaw = -142.0 },
+            { id = "zhou_zijie", x = -5.6, z = -17.5, yaw = 100.0 },
+        },
+    },
+}
+
+--- 将任意年份映射到 6 大独立篇章槽位 (2015 / 2018 / 2020 / 2023 / 2030 / 2035)
+---@param year integer|nil
+---@return integer bucketYear
+function M.GetChapterBucket(year)
+    local y = math.floor(tonumber(year) or 2015)
+    if y >= 2035 then
+        return 2035
+    elseif y >= 2030 then
+        return 2030
+    elseif y >= 2023 then
+        return 2023
+    elseif y >= 2020 then
+        return 2020
+    elseif y >= 2018 then
+        return 2018
+    end
+    return 2015
+end
+
+--- 获取指定年份对应的篇章环境配置
+---@param year integer|nil
+---@return table
+function M.GetChapterEnvironment(year)
+    local bucket = M.GetChapterBucket(year)
+    return M.CHAPTER_ENVIRONMENTS[bucket] or M.CHAPTER_ENVIRONMENTS[2015]
+end
 
 ---根据水平坐标 (x, z) 判定当前所属分区 ID ("A"|"B"|"C"|"D"|"E"|"west"|"east"|"north")
 ---核心内环 [-30..30] 判定逻辑与原版 100% 保持一致

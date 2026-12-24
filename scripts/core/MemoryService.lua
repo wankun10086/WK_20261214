@@ -371,14 +371,14 @@ local SCAR_CATALOG = {
     SCAR_SQUEEZE_PARTNER = {
         id = "SCAR_SQUEEZE_PARTNER",
         label = "寒冬苛待伙伴伤疤",
-        desc = "危机中把压力转嫁给并肩队友，研发士气永久 -8%，埋下 2021 信任裂痕引信。",
-        penalty_hint = "研发提速 -8% · 诱发 2021 犹大危机",
+        desc = "危机中把压力转嫁给并肩队友，研发士气永久 -8%，工位间的信任裂痕悄然蔓延。",
+        penalty_hint = "研发提速 -8% · 团队信任暗雷",
     },
     SCAR_AI_COLD_REPLY = {
         id = "SCAR_AI_COLD_REPLY",
         label = "AI 模板托管温情伤疤",
-        desc = "用冰冷的自动模板回复最亲近的人的深夜倾诉，将在 2030 重逢饭桌上彻底引爆。",
-        penalty_hint = "2030 当面拆穿核爆引信",
+        desc = "冰冷的自动敷衍已悄悄留档，最亲近的人总有一天会察觉字里行间的温度差，迟早要面对面算这笔账。",
+        penalty_hint = "信任暗裂 · 账迟早要算",
     },
     SCAR_GAMBLE_SOUL = {
         id = "SCAR_GAMBLE_SOUL",
@@ -400,10 +400,28 @@ local SCAR_ALIASES = {
     scar_gamble_soul = "SCAR_GAMBLE_SOUL",
 }
 
+---@type table<string, integer>
+local SCAR_MIN_YEAR = {
+    SCAR_PREFAB_SHORTCUT = 2018,
+    SCAR_SQUEEZE_PARTNER = 2020,
+    SCAR_AI_COLD_REPLY = 2023,
+    SCAR_GAMBLE_SOUL = 2015,
+}
+
 ---@param rawId string
 ---@return string
 local function normalizeScarId(rawId)
     return SCAR_ALIASES[rawId] or rawId
+end
+
+---@param canonId string
+---@param rawYear number|nil
+---@param fallbackYear number|nil
+---@return integer
+local function clampScarYear(canonId, rawYear, fallbackYear)
+    local minY = SCAR_MIN_YEAR[canonId] or 2008
+    local baseY = math.floor(GameState.SafeNum(rawYear, fallbackYear or 2015))
+    return math.max(minY, baseY)
 end
 
 --- 确保记忆存储结构存在且已与旧 flag 表对齐
@@ -761,7 +779,7 @@ function MemoryService.AddScar(state, scarId, opts)
     local cfg = type(opts) == "table" and opts or {}
     local scar = {
         id = canonId,
-        year = math.floor(GameState.SafeNum(cfg.year, state.year or 2015)),
+        year = clampScarYear(canonId, cfg.year, state.year),
         label = cfg.label or (def and def.label) or canonId,
         desc = cfg.desc or (def and def.desc) or "一道无法从记忆里抹去的捷径烙印。",
         penalty_hint = cfg.penalty_hint or (def and def.penalty_hint) or "永久锁定 · 不可卸下",
@@ -813,7 +831,7 @@ function MemoryService.GetScars(state)
                 local def = SCAR_CATALOG[cid]
                 table.insert(out, {
                     id = cid,
-                    year = math.floor(GameState.SafeNum(v.year, curYear)),
+                    year = clampScarYear(cid, v.year, curYear),
                     label = v.label or (def and def.label) or cid,
                     desc = v.desc or (def and def.desc) or "",
                     penalty_hint = v.penalty_hint or (def and def.penalty_hint) or "永久锁定",
@@ -828,7 +846,7 @@ function MemoryService.GetScars(state)
                 local def = SCAR_CATALOG[cid]
                 table.insert(out, {
                     id = cid,
-                    year = curYear,
+                    year = clampScarYear(cid, curYear, curYear),
                     label = (def and def.label) or cid,
                     desc = (def and def.desc) or "一道无法从记忆里抹去的捷径烙印。",
                     penalty_hint = (def and def.penalty_hint) or "永久锁定 · 不可卸下",
